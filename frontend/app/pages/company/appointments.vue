@@ -13,7 +13,7 @@
         <button
           type="button"
           :disabled="syncing"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#F5B700] px-4 py-2.5 text-xs font-black text-[#181A1F] shadow-xs transition hover:bg-[#E2A800] disabled:opacity-60 sm:text-sm"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
           @click="syncFromSheet"
         >
           <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': syncing }" />
@@ -36,7 +36,7 @@
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <select
           v-model="filters.channel"
-          class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#F5B700] focus:bg-white focus:outline-none sm:text-sm"
+          class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
           @change="loadAppointments"
         >
           <option value="all">جميع القنوات</option>
@@ -49,14 +49,14 @@
           <input
             v-model="filters.date_from"
             type="date"
-            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#F5B700] focus:bg-white focus:outline-none"
+            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
             @change="loadAppointments"
           />
           <span class="text-xs font-bold text-slate-400">إلى</span>
           <input
             v-model="filters.date_to"
             type="date"
-            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#F5B700] focus:bg-white focus:outline-none"
+            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
             @change="loadAppointments"
           />
         </div>
@@ -79,7 +79,7 @@
             v-model="filters.search"
             type="text"
             placeholder="ابحث باسم العميل، رقم الجوال، أو كود الحجز..."
-            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium text-[#181A1F] focus:border-[#F5B700] focus:bg-white focus:outline-none sm:text-sm"
+            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium text-[#181A1F] focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
             @input="debouncedSearch"
           />
         </div>
@@ -91,7 +91,7 @@
             type="button"
             class="flex shrink-0 items-center gap-2 border-b-2 pb-2 text-xs font-extrabold transition sm:text-sm"
             :class="filters.status === tab.key
-              ? 'border-[#F5B700] text-[#181A1F]'
+              ? 'border-[#10B981] text-[#181A1F]'
               : 'border-transparent text-slate-400 hover:text-slate-700'"
             @click="filters.status = tab.key; loadAppointments()"
           >
@@ -99,7 +99,7 @@
             <span
               class="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-black"
               :class="filters.status === tab.key
-                ? 'bg-[#F5B700]/20 text-[#996E00]'
+                ? 'bg-emerald-50 text-emerald-700'
                 : 'bg-slate-100 text-slate-500'"
             >
               {{ counts[tab.key] ?? 0 }}
@@ -141,7 +141,7 @@
               <tr v-for="a in appointments" :key="a.id" class="transition hover:bg-slate-50/60">
                 <td class="px-4 py-3.5 font-extrabold text-[#181A1F] whitespace-nowrap">{{ a.booking_code }}</td>
                 <td class="px-4 py-3.5 text-center">
-                  <span class="inline-flex rounded-lg bg-amber-50 px-2.5 py-0.5 text-xs font-black text-amber-700">#{{ a.queue_number }}</span>
+                  <span class="inline-flex rounded-lg bg-emerald-50 px-2.5 py-0.5 text-xs font-black text-emerald-700">#{{ a.queue_number }}</span>
                 </td>
                 <td class="px-4 py-3.5">
                   <p class="font-bold text-[#181A1F]">{{ a.customer_name || 'عميل' }}</p>
@@ -306,7 +306,7 @@
           v-model="rejectReason"
           rows="3"
           placeholder="مثال: الطبيب غير متاح في هذا الوقت..."
-          class="w-full rounded-xl border border-gray-200 p-3 text-sm focus:border-[#F5B700] focus:outline-none"
+          class="w-full rounded-xl border border-gray-200 p-3 text-sm focus:border-[#10B981] focus:outline-none"
         ></textarea>
       </div>
       <template #footer>

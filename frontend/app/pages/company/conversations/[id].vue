@@ -18,7 +18,7 @@
         <button
           type="button"
           class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition"
-          :class="conversation.ai_paused ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-[#F5B700] text-[#181A1F] hover:bg-[#E2A800]'"
+          :class="conversation.ai_paused ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-[#10B981] text-white hover:bg-[#059669]'"
           @click="togglePause"
         >
           <Play v-if="conversation.ai_paused" class="h-4 w-4" />
@@ -82,7 +82,7 @@
             >
               <p
                 class="mb-1 text-[11px] font-extrabold"
-                :class="msg.sender === 'customer' ? 'text-slate-500' : 'text-[#F5B700]'"
+                :class="msg.sender === 'customer' ? 'text-slate-500' : 'text-emerald-400'"
               >
                 {{ msg.sender === 'customer' ? 'العميل' : 'البوت الذكي' }}
               </p>

@@ -749,4 +749,191 @@ class DynamicBookingAndSheetsTest extends TestCase
             Carbon::setTestNow();
         }
     }
+
+    public function test_stale_booking_draft_expires_automatically_for_returning_customers(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-11-28 18:27:00', 'Asia/Riyadh'));
+
+        try {
+            $company = $this->createBookingCompany([
+                'booking_sheet_id' => null,
+                'booking_sheet_url' => null,
+                'booking_custom_fields' => ['الاسم', 'العمر', 'التاريخ', 'الوقت'],
+            ]);
+
+            $phone = '967774897909';
+            $conv = Conversation::create([
+                'company_id' => $company->id,
+                'channel' => 'whatsapp',
+                'customer_phone' => $phone,
+                'customer_name' => 'محمد بن ناصر',
+                'status' => 'active',
+                'conversation_state' => 'booking',
+                'context_data' => [
+                    // Legacy draft with no updated_at and 2-day-old last_interaction_at
+                    'booking_draft' => [
+                        'collected' => [],
+                        'parsed_date' => null,
+                        'parsed_time' => null,
+                        'suggested_date' => null,
+                        'last_asked_field' => null,
+                    ],
+                ],
+                'last_interaction_at' => Carbon::now('Asia/Riyadh')->subDays(2),
+            ]);
+
+            $ai = app(AiChatService::class);
+            $res = $ai->handleCustomerMessage($company, $phone, 'الو');
+
+            $this->assertNotEquals('booking_engine', $res['engine']);
+            $this->assertStringNotContainsString('لإتمام الحجز، يرجى تزويدي', $res['reply']);
+
+            $conv->refresh();
+            $this->assertEmpty($conv->context_data['booking_draft'] ?? null);
+            $this->assertNotEquals('booking', $conv->conversation_state);
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_cancel_booking_and_refusal_abandon_active_draft_when_no_appointment_exists(): void
+    {
+        $company = $this->createBookingCompany([
+            'booking_sheet_id' => null,
+            'booking_sheet_url' => null,
+            'booking_custom_fields' => ['الاسم', 'العمر', 'التاريخ', 'الوقت'],
+        ]);
+
+        $ai = app(AiChatService::class);
+
+        // Case 1: Customer sends "الغاء الحجز" during an active draft
+        $phone1 = '967770001001';
+        $ai->handleCustomerMessage($company, $phone1, 'ابغى احجز');
+        $cancelRes = $ai->handleCustomerMessage($company, $phone1, 'الغاء الحجز');
+        $this->assertEquals('booking_engine', $cancelRes['engine']);
+        $this->assertStringContainsString('تم إلغاء خطوة الحجز', $cancelRes['reply']);
+        $this->assertEquals('browsing', $cancelRes['conversation_state']);
+        $conv1 = Conversation::where('company_id', $company->id)->where('customer_phone', $phone1)->first();
+        $this->assertEmpty($conv1->context_data['booking_draft'] ?? null);
+
+        // Case 2: Customer sends bare "لا" during an active draft (without suggested_date)
+        $phone2 = '967770001002';
+        $ai->handleCustomerMessage($company, $phone2, 'ابغى احجز');
+        $noRes = $ai->handleCustomerMessage($company, $phone2, 'لا');
+        $this->assertEquals('booking_engine', $noRes['engine']);
+        $this->assertStringContainsString('تم إلغاء خطوة الحجز', $noRes['reply']);
+        $this->assertEquals('browsing', $noRes['conversation_state']);
+        $conv2 = Conversation::where('company_id', $company->id)->where('customer_phone', $phone2)->first();
+        $this->assertEmpty($conv2->context_data['booking_draft'] ?? null);
+    }
+
+    public function test_questions_and_confusion_escape_booking_loop_and_two_unrelated_turns_clear_partial_draft(): void
+    {
+        $company = $this->createBookingCompany([
+            'booking_sheet_id' => null,
+            'booking_sheet_url' => null,
+            'booking_custom_fields' => ['الاسم', 'العمر', 'التاريخ', 'الوقت'],
+        ]);
+
+        $ai = app(AiChatService::class);
+
+        // Fresh draft with no collected fields: questions/confusion must immediately exit to main AI
+        foreach (['وين العياده', 'من', 'حق ايش', 'افهمني'] as $idx => $msg) {
+            $phone = "96777000200{$idx}";
+            $ai->handleCustomerMessage($company, $phone, 'ابغى احجز');
+            $res = $ai->handleCustomerMessage($company, $phone, $msg);
+
+            $this->assertNotEquals('booking_engine', $res['engine'], "Message '{$msg}' should escape booking_engine");
+            $this->assertStringNotContainsString('لإتمام الحجز، يرجى تزويدي', $res['reply']);
+        }
+
+        // Partial draft with collected name + 1st question -> answered by main AI, then 2nd unrelated turn clears draft
+        $partialPhone = '967770002099';
+        $ai->handleCustomerMessage($company, $partialPhone, 'ابغى احجز');
+        $step2 = $ai->handleCustomerMessage($company, $partialPhone, "الاسم: محمد ناصر\nالعمر: 30");
+        $this->assertEquals('booking_engine', $step2['engine']);
+
+        // 1st interrupt question -> handled by main AI while draft stays intact (missed_turns = 1)
+        $q1 = $ai->handleCustomerMessage($company, $partialPhone, 'وين العياده');
+        $this->assertNotEquals('booking_engine', $q1['engine']);
+        $convPartial = Conversation::where('company_id', $company->id)->where('customer_phone', $partialPhone)->first();
+        $this->assertNotEmpty($convPartial->context_data['booking_draft'] ?? null);
+
+        // 2nd consecutive unrelated question -> clears draft & returns to browsing
+        $q2 = $ai->handleCustomerMessage($company, $partialPhone, 'حق ايش');
+        $this->assertNotEquals('booking_engine', $q2['engine']);
+        $convPartial->refresh();
+        $this->assertEmpty($convPartial->context_data['booking_draft'] ?? null);
+        $this->assertEquals('browsing', $convPartial->conversation_state);
+    }
+
+    public function test_single_field_name_prompt_does_not_capture_question_as_customer_name(): void
+    {
+        $company = $this->createBookingCompany([
+            'booking_sheet_id' => null,
+            'booking_sheet_url' => null,
+            'booking_custom_fields' => ['الاسم', 'التاريخ'],
+        ]);
+
+        $phone = '967770003001';
+        $conv = Conversation::create([
+            'company_id' => $company->id,
+            'channel' => 'whatsapp',
+            'customer_phone' => $phone,
+            'status' => 'active',
+            'conversation_state' => 'booking',
+            'context_data' => [
+                'booking_draft' => [
+                    'collected' => ['التاريخ' => 'الأحد 2026-11-29'],
+                    'parsed_date' => '2026-11-29',
+                    'parsed_time' => null,
+                    'suggested_date' => null,
+                    'last_asked_field' => 'الاسم',
+                    'missed_turns' => 0,
+                    'updated_at' => Carbon::now()->toIso8601String(),
+                ],
+            ],
+            'last_interaction_at' => Carbon::now(),
+        ]);
+
+        $ai = app(AiChatService::class);
+        $res = $ai->handleCustomerMessage($company, $phone, 'وين العياده');
+
+        $this->assertNotEquals('booking_engine', $res['engine']);
+        $this->assertDatabaseMissing('appointments', [
+            'company_id' => $company->id,
+            'customer_phone' => $phone,
+        ]);
+
+        $conv->refresh();
+        $this->assertNotEquals('وين العياده', $conv->context_data['booking_draft']['collected']['الاسم'] ?? null);
+    }
+
+    public function test_mark_knowledge_updated_clears_booking_draft_and_resets_booking_state(): void
+    {
+        $company = $this->createBookingCompany();
+        $conv = Conversation::create([
+            'company_id' => $company->id,
+            'channel' => 'whatsapp',
+            'customer_phone' => '967770004001',
+            'status' => 'active',
+            'conversation_state' => 'booking',
+            'summary' => 'ملخص قديم',
+            'context_data' => [
+                'last_topic' => 'حجز قديم',
+                'booking_draft' => [
+                    'collected' => ['الاسم' => 'أحمد'],
+                    'parsed_date' => null,
+                    'updated_at' => Carbon::now()->toIso8601String(),
+                ],
+            ],
+        ]);
+
+        $company->markKnowledgeUpdated();
+        $conv->refresh();
+
+        $this->assertEquals('browsing', $conv->conversation_state);
+        $this->assertNull($conv->summary);
+        $this->assertEmpty($conv->context_data['booking_draft'] ?? null);
+    }
 }

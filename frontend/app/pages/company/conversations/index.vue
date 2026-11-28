@@ -10,7 +10,7 @@
       </div>
       <NuxtLink
         to="/company/simulator"
-        class="inline-flex items-center gap-2 self-start rounded-xl bg-[#F5B700] px-4 py-2.5 text-xs font-black text-[#181A1F] shadow-xs transition hover:bg-[#E2A800] sm:text-sm"
+        class="inline-flex items-center gap-2 self-start rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
       >
         <Bot class="h-4 w-4" />
         <span>تجربة محاكي البوت</span>
@@ -22,7 +22,7 @@
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <select
           v-model="filters.state"
-          class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#F5B700] focus:bg-white focus:outline-none sm:text-sm"
+          class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
           @change="loadConversations"
         >
           <option value="all">جميع المراحل</option>
@@ -34,7 +34,7 @@
 
         <select
           v-model="filters.ai_paused"
-          class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#F5B700] focus:bg-white focus:outline-none sm:text-sm"
+          class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
           @change="loadConversations"
         >
           <option value="all">حالة الرد الآلي: الكل</option>
@@ -50,7 +50,7 @@
             v-model="filters.search"
             type="text"
             placeholder="ابحث برقم العميل، الاسم، أو نص الرسالة..."
-            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium text-[#181A1F] focus:border-[#F5B700] focus:bg-white focus:outline-none sm:text-sm"
+            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium text-[#181A1F] focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
             @input="debouncedSearch"
           />
         </div>
@@ -62,14 +62,14 @@
             type="button"
             class="flex shrink-0 items-center gap-2 border-b-2 pb-2 text-xs font-extrabold transition sm:text-sm"
             :class="filters.channel === tab.key
-              ? 'border-[#F5B700] text-[#181A1F]'
+              ? 'border-[#10B981] text-[#181A1F]'
               : 'border-transparent text-slate-400 hover:text-slate-700'"
             @click="filters.channel = tab.key; loadConversations()"
           >
             <span>{{ tab.label }}</span>
             <span
               class="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-black"
-              :class="filters.channel === tab.key ? 'bg-[#F5B700]/20 text-[#996E00]' : 'bg-slate-100 text-slate-500'"
+              :class="filters.channel === tab.key ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'"
             >
               {{ counts[tab.key] ?? 0 }}
             </span>
@@ -169,7 +169,7 @@
               </div>
               <NuxtLink
                 :to="`/company/conversations/${c.id}`"
-                class="rounded-lg bg-[#F5B700] px-3 py-1.5 text-xs font-black text-[#181A1F]"
+                class="rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-black text-white"
               >
                 فتح المحادثة
               </NuxtLink>

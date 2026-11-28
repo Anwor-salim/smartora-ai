@@ -46,7 +46,7 @@ const props = withDefaults(defineProps<{
   unit: '',
   subtext: '',
   dots: () => [],
-  tone: 'amber',
+  tone: 'emerald',
   to: '',
 })
 

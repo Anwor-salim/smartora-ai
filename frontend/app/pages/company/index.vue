@@ -12,7 +12,7 @@
       <div class="flex flex-wrap items-center gap-2.5">
         <NuxtLink
           to="/company/appointments"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#F5B700] px-4 py-2.5 text-xs font-black text-[#181A1F] shadow-xs transition hover:bg-[#E2A800] sm:text-sm"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
         >
           <CalendarCheck class="h-4 w-4" />
           <span>الحجوزات</span>
@@ -28,7 +28,7 @@
 
         <select
           v-model="range"
-          class="rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#F5B700] focus:outline-none sm:text-sm"
+          class="rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none sm:text-sm"
           @change="loadDashboard"
         >
           <option value="all">كل الأوقات (الافتراضي)</option>
@@ -55,7 +55,7 @@
           to="/company/appointments"
           :dots="[
             { label: `${data.kpis.approved_appointments} مؤكد`, color: '#10B981' },
-            { label: `${data.kpis.pending_appointments} قيد المراجعة`, color: '#F5B700' }
+            { label: `${data.kpis.pending_appointments} قيد المراجعة`, color: '#F59E0B' }
           ]"
         >
           <template #icon><CalendarCheck class="h-6 w-6" /></template>
@@ -140,7 +140,7 @@
       <!-- Onboarding Progress (if not 100%) -->
       <div
         v-if="data.onboarding && !data.onboarding.is_fully_onboarded"
-        class="rounded-2xl border border-amber-200/70 bg-white p-5"
+        class="rounded-2xl border border-emerald-200/70 bg-white p-5"
       >
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -148,7 +148,7 @@
             <p class="text-xs text-slate-500">أكمل الخطوات المتبقية لتفعيل الرد الآلي بكامل كفاءته.</p>
           </div>
           <div class="h-2.5 w-44 overflow-hidden rounded-full bg-slate-100">
-            <div class="h-full rounded-full bg-[#F5B700] transition-all" :style="{ width: `${data.onboarding.percentage}%` }"></div>
+            <div class="h-full rounded-full bg-[#10B981] transition-all" :style="{ width: `${data.onboarding.percentage}%` }"></div>
           </div>
         </div>
         <div class="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -159,10 +159,10 @@
             class="flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs font-bold transition"
             :class="step.completed
               ? 'border-emerald-100 bg-emerald-50/60 text-emerald-700'
-              : 'border-gray-200 bg-slate-50/70 text-slate-700 hover:border-[#F5B700]'"
+              : 'border-gray-200 bg-slate-50/70 text-slate-700 hover:border-[#10B981]'"
           >
             <CheckCircle2 v-if="step.completed" class="h-4 w-4 shrink-0 text-emerald-600" />
-            <Circle v-else class="h-4 w-4 shrink-0 text-amber-500" />
+            <Circle v-else class="h-4 w-4 shrink-0 text-emerald-500" />
             <span class="truncate">{{ step.title }}</span>
           </NuxtLink>
         </div>
@@ -174,8 +174,8 @@
         <div class="rounded-2xl border border-gray-100 bg-white p-6">
           <div class="mb-6 flex items-center justify-between">
             <div>
-              <span class="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-600">
-                <span class="h-1.5 w-1.5 rounded-full bg-[#F5B700]"></span>
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-600">
+                <span class="h-1.5 w-1.5 rounded-full bg-[#10B981]"></span>
                 توزيع القنوات
               </span>
               <h3 class="mt-0.5 text-base font-black text-[#181A1F]">نشاط القنوات وتوزيع المحادثات</h3>
@@ -192,8 +192,8 @@
         <div class="rounded-2xl border border-gray-100 bg-white p-6">
           <div class="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3">
             <div>
-              <span class="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-600">
-                <span class="h-1.5 w-1.5 rounded-full bg-[#F5B700]"></span>
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-600">
+                <span class="h-1.5 w-1.5 rounded-full bg-[#10B981]"></span>
                 التقرير التشغيلي
               </span>
               <h3 class="mt-0.5 text-base font-black text-[#181A1F]">تحليل الحجوزات والمحادثات</h3>
@@ -204,7 +204,7 @@
                 type="button"
                 class="border-b-2 pb-1.5 transition"
                 :class="donutTab === 'appointments'
-                  ? 'border-[#F5B700] text-[#181A1F]'
+                  ? 'border-[#10B981] text-[#181A1F]'
                   : 'border-transparent text-slate-400 hover:text-slate-700'"
                 @click="donutTab = 'appointments'"
               >
@@ -214,7 +214,7 @@
                 type="button"
                 class="border-b-2 pb-1.5 transition"
                 :class="donutTab === 'conversations'
-                  ? 'border-[#F5B700] text-[#181A1F]'
+                  ? 'border-[#10B981] text-[#181A1F]'
                   : 'border-transparent text-slate-400 hover:text-slate-700'"
                 @click="donutTab = 'conversations'"
               >
@@ -246,7 +246,7 @@
         <div class="rounded-2xl border border-gray-100 bg-white p-5">
           <div class="mb-4 flex items-center justify-between">
             <h3 class="text-sm font-black text-[#181A1F]">أحدث طلبات الحجز</h3>
-            <NuxtLink to="/company/appointments" class="text-xs font-bold text-amber-600 hover:underline">
+            <NuxtLink to="/company/appointments" class="text-xs font-bold text-emerald-600 hover:underline">
               إدارة الحجوزات
             </NuxtLink>
           </div>
@@ -273,7 +273,7 @@
         <div class="rounded-2xl border border-gray-100 bg-white p-5">
           <div class="mb-4 flex items-center justify-between">
             <h3 class="text-sm font-black text-[#181A1F]">أحدث محادثات العملاء</h3>
-            <NuxtLink to="/company/conversations" class="text-xs font-bold text-amber-600 hover:underline">
+            <NuxtLink to="/company/conversations" class="text-xs font-bold text-emerald-600 hover:underline">
               عرض المحادثات
             </NuxtLink>
           </div>

@@ -8,7 +8,7 @@
       <button
         type="button"
         :disabled="saving"
-        class="inline-flex items-center gap-2 self-start rounded-xl bg-[#F5B700] px-5 py-2.5 text-xs font-black text-[#181A1F] shadow-xs transition hover:bg-[#E2A800] disabled:opacity-60 sm:text-sm"
+        class="inline-flex items-center gap-2 self-start rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
         @click="saveProfile"
       >
         <Save class="h-4 w-4" />
@@ -28,7 +28,7 @@
           type="button"
           class="border-b-2 pb-3 text-xs font-extrabold transition sm:text-sm"
           :class="activeTab === tab.key
-            ? 'border-[#F5B700] text-[#181A1F]'
+            ? 'border-[#10B981] text-[#181A1F]'
             : 'border-transparent text-slate-400 hover:text-slate-700'"
           @click="activeTab = tab.key"
         >
@@ -40,27 +40,27 @@
       <div v-if="activeTab === 'profile'" class="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">اسم المنشأة *</label>
-          <input v-model="form.name" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.name" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">أوقات وساعات الدوام</label>
-          <input v-model="form.working_hours" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.working_hours" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
         <div class="md:col-span-2">
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">نبذة تعريفية عن المنشأة</label>
-          <textarea v-model="form.about_us" rows="3" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none"></textarea>
+          <textarea v-model="form.about_us" rows="3" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
         </div>
         <div class="md:col-span-2">
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">نبذة عن الخدمات والمنتجات</label>
-          <textarea v-model="form.services_offered" rows="3" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none"></textarea>
+          <textarea v-model="form.services_offered" rows="3" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الموقع والعنوان الفعلي</label>
-          <input v-model="form.address" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.address" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رابط خرائط جوجل</label>
-          <input v-model="form.google_maps_url" type="url" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.google_maps_url" type="url" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
       </div>
 
@@ -68,19 +68,19 @@
       <div v-else-if="activeTab === 'contact'" class="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم الواتساب لاستقبال الردود</label>
-          <input v-model="form.whatsapp_number" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.whatsapp_number" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم مسؤول الدعم / التحويل البشري</label>
-          <input v-model="form.support_phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.support_phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">هاتف الاتصال</label>
-          <input v-model="form.phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">البريد الإلكتروني الرسمي</label>
-          <input v-model="form.email" type="email" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.email" type="email" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
       </div>
 
@@ -88,11 +88,11 @@
       <div v-else class="space-y-4">
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رسالة الترحيب التلقائية للعميل</label>
-          <input v-model="form.greeting_message" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.greeting_message" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">التلقين المخصص للذكاء الاصطناعي (System Prompt)</label>
-          <textarea v-model="form.custom_system_prompt" rows="4" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none"></textarea>
+          <textarea v-model="form.custom_system_prompt" rows="4" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
         </div>
         <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div>
@@ -128,16 +128,16 @@
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
           <label class="flex items-center justify-between rounded-xl border border-gray-200 p-3.5 cursor-pointer">
             <span class="text-xs font-extrabold text-[#181A1F]">إيقاف البوت تلقائياً عند طلب موظف بشري</span>
-            <input v-model="form.auto_pause_on_handoff" type="checkbox" class="h-5 w-5 accent-[#F5B700]" />
+            <input v-model="form.auto_pause_on_handoff" type="checkbox" class="h-5 w-5 accent-[#10B981]" />
           </label>
           <label class="flex items-center justify-between rounded-xl border border-gray-200 p-3.5 cursor-pointer">
             <span class="text-xs font-extrabold text-[#181A1F]">تفعيل تنسيق حجز المواعيد عبر البوت</span>
-            <input v-model="form.booking_enabled" type="checkbox" class="h-5 w-5 accent-[#F5B700]" />
+            <input v-model="form.booking_enabled" type="checkbox" class="h-5 w-5 accent-[#10B981]" />
           </label>
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">مفتاح Google Gemini API Key (اختياري)</label>
-          <input v-model="form.gemini_api_key" type="password" dir="ltr" placeholder="AIza... أو AQ...." class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none" />
+          <input v-model="form.gemini_api_key" type="password" dir="ltr" placeholder="AIza... أو AQ...." class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
         </div>
       </div>
     </div>

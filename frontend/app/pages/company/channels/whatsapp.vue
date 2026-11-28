@@ -24,7 +24,7 @@
           type="button"
           class="flex items-center justify-between rounded-2xl border p-5 text-start transition"
           :class="state.whatsapp_provider === 'waha'
-            ? 'border-[#F5B700] bg-amber-50/40 shadow-xs'
+            ? 'border-[#10B981] bg-emerald-50/40 shadow-xs'
             : 'border-gray-100 bg-white hover:border-gray-200'"
           @click="switchProvider('waha')"
         >
@@ -32,14 +32,14 @@
             <p class="text-sm font-black text-[#181A1F]">ربط الباركود الفوري (WAHA QR)</p>
             <p class="mt-1 text-xs text-slate-500">امسح رمز QR من تطبيق واتساب مباشرة في ثوانٍ.</p>
           </div>
-          <QrCode class="h-7 w-7 text-amber-600" />
+          <QrCode class="h-7 w-7 text-emerald-600" />
         </button>
 
         <button
           type="button"
           class="flex items-center justify-between rounded-2xl border p-5 text-start transition"
           :class="state.whatsapp_provider === 'meta_cloud'
-            ? 'border-[#F5B700] bg-amber-50/40 shadow-xs'
+            ? 'border-[#10B981] bg-emerald-50/40 shadow-xs'
             : 'border-gray-100 bg-white hover:border-gray-200'"
           @click="switchProvider('meta_cloud')"
         >
@@ -69,7 +69,7 @@
           </div>
 
           <div class="flex flex-wrap gap-2">
-            <button type="button" class="rounded-xl bg-[#F5B700] px-4 py-2 text-xs font-black text-[#181A1F] hover:bg-[#E2A800]" @click="checkConnection">
+            <button type="button" class="rounded-xl bg-[#10B981] px-4 py-2 text-xs font-black text-white hover:bg-[#059669]" @click="checkConnection">
               فحص الاتصال
             </button>
             <button type="button" class="rounded-xl bg-[#1F2227] px-4 py-2 text-xs font-bold text-white hover:bg-[#2A2E35]" @click="generateQr">
@@ -109,7 +109,7 @@
             <h3 class="text-base font-black text-[#181A1F]">إرسال رسالة اختبار</h3>
             <input v-model="testForm.phone" type="text" dir="ltr" placeholder="967771234567" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
             <textarea v-model="testForm.message" rows="2" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm"></textarea>
-            <button type="button" class="rounded-xl bg-[#F5B700] px-4 py-2 text-xs font-black text-[#181A1F]" @click="sendTest">
+            <button type="button" class="rounded-xl bg-[#10B981] px-4 py-2 text-xs font-black text-white" @click="sendTest">
               إرسال رسالة تجريبية
             </button>
           </div>
@@ -142,7 +142,7 @@
         </div>
 
         <div class="flex flex-wrap gap-2">
-          <button type="button" class="rounded-xl bg-[#F5B700] px-5 py-2.5 text-xs font-black text-[#181A1F]" @click="saveMeta">
+          <button type="button" class="rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white" @click="saveMeta">
             حفظ وفحص الربط الرسمي
           </button>
           <button v-if="state.connection_status === 'connected'" type="button" class="rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-600" @click="disconnect">

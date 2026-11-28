@@ -19,7 +19,7 @@ export default defineNuxtConfig({
   },
   app: {
     head: {
-      title: 'سمارتورا AI — لوحة تحكم المنشأة',
+      title: 'سمارتورا AI — لوحة التحكم',
       meta: [
         { charset: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },

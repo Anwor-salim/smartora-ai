@@ -65,13 +65,36 @@ Route::middleware('auth:sanctum')->group(function () {
     // Super Admin Routes
     Route::prefix('admin')->group(function () {
         Route::get('/dashboard', [AdminController::class, 'dashboard']);
+
         Route::get('/companies', [AdminController::class, 'companies']);
         Route::post('/companies', [AdminController::class, 'createCompany']);
+        Route::get('/companies/{id}', [AdminController::class, 'showCompany']);
+        Route::put('/companies/{id}', [AdminController::class, 'updateCompany']);
+        Route::post('/companies/{id}/approve', [AdminController::class, 'approveCompany']);
+        Route::post('/companies/{id}/credentials', [AdminController::class, 'updateCompanyCredentials']);
         Route::post('/companies/{id}/toggle-status', [AdminController::class, 'toggleStatus']);
         Route::post('/companies/{id}/extend-subscription', [AdminController::class, 'extendSubscription']);
         Route::delete('/companies/{id}', [AdminController::class, 'deleteCompany']);
+
+        Route::get('/users', [AdminController::class, 'users']);
+        Route::post('/users', [AdminController::class, 'createUser']);
+        Route::put('/users/{id}', [AdminController::class, 'updateUser']);
+        Route::delete('/users/{id}', [AdminController::class, 'deleteUser']);
+
+        Route::get('/conversations', [AdminController::class, 'conversations']);
+        Route::get('/conversations/{id}', [AdminController::class, 'conversationDetail']);
+        Route::post('/conversations/{id}/toggle-pause', [AdminController::class, 'toggleConversationPause']);
+        Route::post('/conversations/{id}/reset-context', [AdminController::class, 'resetConversationContext']);
+        Route::delete('/conversations/{id}', [AdminController::class, 'deleteConversation']);
+
         Route::get('/notifications', [AdminController::class, 'notifications']);
+        Route::post('/notifications', [AdminController::class, 'createNotification']);
+        Route::post('/notifications/read-all', [AdminController::class, 'markAllNotificationsRead']);
         Route::post('/notifications/{id}/read', [AdminController::class, 'markNotificationRead']);
+        Route::delete('/notifications/{id}', [AdminController::class, 'deleteNotification']);
+
+        Route::post('/simulator/send', [AdminController::class, 'simulatorSend']);
+        Route::post('/simulator/reset', [AdminController::class, 'simulatorReset']);
     });
 
     // Company Portal Routes

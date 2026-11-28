@@ -20,7 +20,7 @@
       <!-- Chat Header -->
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 bg-[#1F2227] px-5 py-3.5 text-white">
         <div class="flex items-center gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-[#F5B700] text-[#181A1F]">
+          <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-[#10B981] text-white">
             <Bot class="h-5 w-5" />
           </div>
           <div>
@@ -34,7 +34,7 @@
             v-model="customerPhone"
             type="text"
             dir="ltr"
-            class="w-36 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-bold text-white focus:border-[#F5B700] focus:outline-none"
+            class="w-36 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-bold text-white focus:border-[#10B981] focus:outline-none"
           />
         </div>
       </div>
@@ -59,7 +59,7 @@
         </div>
 
         <div v-if="sending" class="flex justify-end">
-          <div class="rounded-2xl bg-[#1F2227] px-4 py-3 text-xs font-bold text-[#F5B700]">
+          <div class="rounded-2xl bg-[#1F2227] px-4 py-3 text-xs font-bold text-emerald-400">
             جاري صياغة الرد...
           </div>
         </div>
@@ -72,7 +72,7 @@
             v-for="p in quickPrompts"
             :key="p"
             type="button"
-            class="rounded-full border border-gray-200 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-600 transition hover:border-[#F5B700] hover:bg-amber-50/50"
+            class="rounded-full border border-gray-200 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-600 transition hover:border-[#10B981] hover:bg-emerald-50/50"
             @click="sendText(p)"
           >
             {{ p }}
@@ -85,12 +85,12 @@
             type="text"
             :disabled="sending"
             placeholder="اكتب رسالتك هنا كأنك عميل على الواتساب..."
-            class="flex-1 rounded-xl border border-gray-200 bg-slate-50/50 px-4 py-2.5 text-sm focus:border-[#F5B700] focus:bg-white focus:outline-none"
+            class="flex-1 rounded-xl border border-gray-200 bg-slate-50/50 px-4 py-2.5 text-sm focus:border-[#10B981] focus:bg-white focus:outline-none"
           />
           <button
             type="submit"
             :disabled="sending || !input.trim()"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-[#F5B700] px-5 py-2.5 text-xs font-black text-[#181A1F] transition hover:bg-[#E2A800] disabled:opacity-60 sm:text-sm"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white transition hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
           >
             <Send class="h-4 w-4" />
             <span>إرسال</span>

@@ -317,6 +317,28 @@ class AiChatService
     ): ?array {
         $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
         $hasActiveDraft = !empty($contextData['booking_draft']) && is_array($contextData['booking_draft']);
+
+        // Auto-expire abandoned booking drafts after 45 minutes so returning customers are never trapped
+        if ($hasActiveDraft) {
+            $draftUpdatedAtRaw = $contextData['booking_draft']['updated_at'] ?? null;
+            try {
+                $draftTimestamp = $draftUpdatedAtRaw
+                    ? Carbon::parse((string) $draftUpdatedAtRaw)
+                    : $conversation->last_interaction_at;
+            } catch (\Throwable) {
+                $draftTimestamp = $conversation->last_interaction_at;
+            }
+
+            if (!$draftTimestamp || $draftTimestamp->lt(Carbon::now()->subMinutes(45))) {
+                unset($contextData['booking_draft']);
+                $conversation->update([
+                    'conversation_state' => 'browsing',
+                    'context_data' => $contextData,
+                ]);
+                $hasActiveDraft = false;
+            }
+        }
+
         $normMsg = $this->normalizeArabic($incomingMessage);
         $rawTrim = trim($incomingMessage);
 
@@ -384,7 +406,8 @@ class AiChatService
         }
 
         // Allow abandoning an in-progress booking draft
-        if ($hasActiveDraft && !$isCancelExisting && preg_match('/^(الغاء|الغي|بطلت|تراجع|لا شكرا|خلاص|cancel|stop)$/ui', $normMsg)) {
+        $hasSuggestedDate = !empty($contextData['booking_draft']['suggested_date']);
+        if ($hasActiveDraft && !$isCancelExisting && $this->isBookingAbandonmentMessage($normMsg, $hasSuggestedDate)) {
             unset($contextData['booking_draft']);
             $contextData['last_intent'] = 'booking_draft_cancelled';
             $conversation->update([
@@ -455,9 +478,24 @@ class AiChatService
         }
 
         if ($isCancelExisting) {
+            if ($hasActiveDraft) {
+                unset($contextData['booking_draft']);
+                $contextData['last_intent'] = 'booking_draft_cancelled';
+                $conversation->update([
+                    'conversation_state' => 'browsing',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => 'تم إلغاء خطوة الحجز. كيف يمكنني مساعدتك الآن؟',
+                    'conversation_state' => 'browsing',
+                    'intent' => 'booking_draft_cancelled',
+                ];
+            }
+
             return [
                 'reply' => 'لا يوجد لديك حالياً أي حجز نشط لإلغائه.',
-                'conversation_state' => $conversation->conversation_state ?: 'browsing',
+                'conversation_state' => 'browsing',
                 'intent' => 'no_active_booking',
             ];
         }
@@ -474,6 +512,8 @@ class AiChatService
                 'parsed_time' => null,
                 'suggested_date' => null,
                 'last_asked_field' => null,
+                'missed_turns' => 0,
+                'updated_at' => Carbon::now()->toIso8601String(),
             ];
 
         // Pre-fill clinic/service field from prior chat topic on initial booking trigger
@@ -494,6 +534,7 @@ class AiChatService
         }
 
         $newlyParsedDate = null;
+        $handledSuggestedDate = false;
 
         // Handle affirmative/negative reply to a suggested rollover date
         if (!empty($draft['suggested_date'])) {
@@ -501,8 +542,11 @@ class AiChatService
                 $suggestedCarbon = Carbon::parse((string) $draft['suggested_date'], $tz)->startOfDay();
                 $newlyParsedDate = $suggestedCarbon;
                 $draft['suggested_date'] = null;
+                $handledSuggestedDate = true;
             } elseif (preg_match('/^(لا|ما يناسب|لا يناسب|يوم ثاني|تاريخ ثاني|no)$/ui', $normMsg)) {
                 $draft['suggested_date'] = null;
+                $draft['missed_turns'] = 0;
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
                 $contextData['booking_draft'] = $draft;
                 $conversation->update([
                     'conversation_state' => 'booking',
@@ -539,6 +583,16 @@ class AiChatService
             $newlyParsedDate = $extracted['parsed_date'];
         }
 
+        $extractedAnyData = !empty($extracted['fields'])
+            || $extracted['parsed_date'] !== null
+            || $extracted['parsed_time'] !== null
+            || $newlyParsedDate !== null
+            || $handledSuggestedDate;
+
+        if ($extractedAnyData) {
+            $draft['missed_turns'] = 0;
+        }
+
         // Validate date capacity & auto-rollover if a date was provided in this message
         if ($newlyParsedDate !== null) {
             $remaining = $bookingService->getRemainingSlots($company, $newlyParsedDate);
@@ -556,6 +610,8 @@ class AiChatService
                     }
                 }
                 $draft['suggested_date'] = $next['date_string'] ?? null;
+                $draft['missed_turns'] = 0;
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
                 $contextData['booking_draft'] = $draft;
                 $contextData['last_intent'] = 'booking_day_full';
                 $conversation->update([
@@ -617,12 +673,41 @@ class AiChatService
         $needsDate = empty($draft['parsed_date']);
 
         if (!empty($missingFields) || $needsDate) {
+            if ($hasActiveDraft && empty($draft['suggested_date']) && !$extractedAnyData) {
+                $isInterrupt = $this->isBookingInterruptMessage($rawTrim, $normMsg);
+                $isGreeting = $this->isBookingGreetingMessage($normMsg);
+                $hasAnyCollectedSoFar = !empty($draft['collected']) || !empty($draft['parsed_date']) || !empty($draft['parsed_time']);
+                $missedTurns = ((int) ($draft['missed_turns'] ?? 0)) + 1;
+                $draft['missed_turns'] = $missedTurns;
+
+                if ($isInterrupt || $missedTurns >= 2 || (!$hasAnyCollectedSoFar && !$isBookingTrigger && !$isBookingFollowUp)) {
+                    if ($missedTurns >= 2 || !$hasAnyCollectedSoFar || $isGreeting) {
+                        unset($contextData['booking_draft']);
+                        $contextData['last_intent'] = 'booking_interrupted';
+                        $conversation->update([
+                            'conversation_state' => 'browsing',
+                            'context_data' => $contextData,
+                        ]);
+                    } else {
+                        $draft['updated_at'] = Carbon::now()->toIso8601String();
+                        $contextData['booking_draft'] = $draft;
+                        $conversation->update([
+                            'conversation_state' => 'booking',
+                            'context_data' => $contextData,
+                        ]);
+                    }
+
+                    return null;
+                }
+            }
+
             $missingLabels = array_map(fn ($f) => $f['label'], $missingFields);
             if ($needsDate && empty(array_filter($missingFields, fn ($f) => $f['type'] === 'date'))) {
                 $missingLabels[] = 'اليوم أو التاريخ المناسب';
             }
 
             $draft['last_asked_field'] = count($missingFields) === 1 ? $missingFields[0]['label'] : null;
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
             $contextData['booking_draft'] = $draft;
             $contextData['last_intent'] = 'booking_collecting';
             $conversation->update([
@@ -636,12 +721,19 @@ class AiChatService
                 : '';
 
             $bullets = implode("\n", array_map(fn ($lbl) => "• **{$lbl}**", $missingLabels));
-            $prefix = !$hasActiveDraft
-                ? "بكل سرور! لإتمام حجزك في **{$company->name}**{$topicHint} يرجى تزويدي بالبيانات التالية:"
-                : 'شكراً لك! لإتمام الحجز، يرجى تزويدي بالبيانات المتبقية التالية:';
+            if (!$hasActiveDraft) {
+                $prefix = "بكل سرور! لإتمام حجزك في **{$company->name}**{$topicHint} يرجى تزويدي بالبيانات التالية:";
+                $footer = '';
+            } elseif ($extractedAnyData) {
+                $prefix = 'شكراً لك! لإتمام الحجز، يرجى تزويدي بالبيانات المتبقية التالية:';
+                $footer = '';
+            } else {
+                $prefix = 'لم أتمكن من التقاط باقي بيانات الحجز. لإتمام الحجز يرجى تزويدي بالبيانات المتبقية التالية:';
+                $footer = "\n\n_(أو أرسل \"إلغاء\" للعودة للمحادثة العادية)_";
+            }
 
             return [
-                'reply' => "{$prefix}\n{$bullets}",
+                'reply' => "{$prefix}\n{$bullets}{$footer}",
                 'conversation_state' => 'booking',
                 'intent' => 'booking_collecting',
             ];
@@ -731,6 +823,62 @@ class AiChatService
             'conversation_state' => 'browsing',
             'intent' => 'appointment_created',
         ];
+    }
+
+    /**
+     * Detect whether the customer wants to abandon an in-progress booking draft.
+     */
+    protected function isBookingAbandonmentMessage(string $normMsg, bool $hasSuggestedDate): bool
+    {
+        if (preg_match('/^(الغاء|الغي|بطلت|تراجع|لا شكرا|خلاص|وقف|توقف|انهاء|انهي|كفايه|مو لازم|ما ابي|ما ابغي|ما ابغا|مش عايز|لا اريد|cancel|stop|exit|quit|never mind)$/ui', $normMsg)) {
+            return true;
+        }
+
+        if (preg_match('/(ما\s*(?:ابي|ابغي|ابغا|اريد)\s*(?:احجز|حجز|موعد)|لا\s*اريد\s*(?:الحجز|حجز|موعد)|بطلت\s*(?:احجز|الحجز)|(?:الغي|الغاء)\s*(?:الطلب|الحجز|الموعد))/ui', $normMsg)) {
+            return true;
+        }
+
+        if (!$hasSuggestedDate && preg_match('/^(لا|no|nope)$/ui', $normMsg)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Check whether a normalized message is a greeting or short conversational opener.
+     */
+    protected function isBookingGreetingMessage(string $normMsg): bool
+    {
+        return (bool) preg_match(
+            '/^(الو+|هلو+|اهلا|اهلين|هلا|مرحبا|السلام عليكم|سلام عليكم|سلام|صباح الخير|مساء الخير|هاي|hi|hello|hey)(?:\s+.{0,25})?$/ui',
+            trim($normMsg)
+        );
+    }
+
+    /**
+     * Detect questions, confusion, or greetings that should escape the booking loop and be answered by the main AI.
+     */
+    protected function isBookingInterruptMessage(string $rawMsg, string $normMsg): bool
+    {
+        if (preg_match('/(?:الاسم|اسمي|العمر|عمري|التاريخ|اليوم|الوقت)\s*:/u', $normMsg)
+            || preg_match('/(?:^|\s)(?:اسمي|عمري)\s+[^\s]/u', $normMsg)
+        ) {
+            return false;
+        }
+
+        if ($this->isBookingGreetingMessage($normMsg)) {
+            return true;
+        }
+
+        if (str_contains($rawMsg, '?') || str_contains($rawMsg, '؟')) {
+            return true;
+        }
+
+        return (bool) preg_match(
+            '/(?:من\s+معي|من\s+انتم|من\s+انت|تبع\s+من|حق\s+ايش|حجز\s+وين|وين\s+|اين\s+|فين\s+|موقع|عنوان|كم\s+|سعر|اسعار|ايش\s+|وش\s+|شو\s+|ماهي|ما\s+هي|هل\s+|كيف\s+|متى\s+|افهمني|افهم|ما\s+فهمت|ايش\s+تقصد|ليش|لماذا|^(?:من|وين|اين|فين|ايش|وش|شو|كيف|كم)$)/ui',
+            $normMsg
+        );
     }
 
     /**
@@ -845,6 +993,7 @@ class AiChatService
         if (
             count($stillMissing) === 1
             && !$isPureTrigger
+            && !$this->isBookingInterruptMessage($cleanMsg, $normMsg)
             && $stillMissing[0]['type'] !== 'date'
             && !empty($draft['last_asked_field'])
             && $draft['last_asked_field'] === $stillMissing[0]['label']

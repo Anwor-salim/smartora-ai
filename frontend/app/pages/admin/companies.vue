@@ -1,0 +1,694 @@
+<template>
+  <div class="space-y-5">
+    <!-- Header -->
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <h1 class="text-2xl font-black text-[#181A1F] sm:text-[28px]">إدارة المنشآت والاشتراكات</h1>
+        <p class="mt-1 text-xs font-medium text-slate-500 sm:text-sm">
+          إنشاء واعتماد المنشآت، متابعة حالة الربط والاشتراك، تمديد الصلاحية، وإدارة بيانات الدخول.
+        </p>
+      </div>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 self-start rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
+        @click="openCreateModal"
+      >
+        <Plus class="h-4 w-4" />
+        <span>إضافة منشأة جديدة</span>
+      </button>
+    </div>
+
+    <!-- Search + Filter Bar + Status Tabs Card -->
+    <div class="rounded-2xl border border-gray-100 bg-white">
+      <div class="flex flex-col gap-3 border-b border-gray-100 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div class="relative flex-1 max-w-md">
+          <Search class="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            v-model="filters.search"
+            type="text"
+            placeholder="بحث باسم المنشأة، رقم الواتساب، أو بريد المدير..."
+            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
+            @input="debouncedLoad"
+          />
+        </div>
+
+        <select
+          v-model="filters.whatsapp"
+          class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+          @change="loadCompanies"
+        >
+          <option value="">كل حالات الواتساب</option>
+          <option value="connected">واتساب متصل</option>
+          <option value="disconnected">واتساب غير متصل</option>
+        </select>
+      </div>
+
+      <!-- Status Count Tabs -->
+      <div class="flex items-center gap-6 overflow-x-auto px-5 pt-3 text-xs font-bold sm:text-sm">
+        <button
+          v-for="tab in statusTabs"
+          :key="tab.key"
+          type="button"
+          class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition"
+          :class="filters.status === tab.key
+            ? 'border-[#10B981] text-[#181A1F]'
+            : 'border-transparent text-slate-400 hover:text-slate-700'"
+          @click="filters.status = tab.key; loadCompanies()"
+        >
+          <span>{{ tab.label }}</span>
+          <span
+            class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
+            :class="filters.status === tab.key ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'"
+          >
+            {{ counts[tab.key] ?? 0 }}
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Companies Table -->
+    <div class="overflow-hidden rounded-2xl border border-gray-100 bg-white">
+      <div v-if="loading" class="p-10 text-center text-sm font-bold text-slate-400">جاري تحميل المنشآت...</div>
+      <div v-else-if="!companies.length" class="p-12 text-center text-sm font-bold text-slate-400">لا توجد منشآت مطابقة لخيارات البحث الحالية.</div>
+      <div v-else class="overflow-x-auto">
+        <table class="w-full min-w-[980px] text-start text-sm">
+          <thead class="border-b border-gray-100 bg-slate-50/70 text-xs font-extrabold text-slate-500">
+            <tr>
+              <th class="px-4 py-3.5 text-start">المنشأة والمدير</th>
+              <th class="px-4 py-3.5 text-start">القنوات والربط</th>
+              <th class="px-4 py-3.5 text-start">حالة الاشتراك</th>
+              <th class="px-4 py-3.5 text-center">الملفات / المحادثات</th>
+              <th class="px-4 py-3.5 text-end">الإجراءات</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-100">
+            <tr v-for="c in companies" :key="c.id" class="transition hover:bg-slate-50/50">
+              <td class="px-4 py-3.5">
+                <p class="font-bold text-[#181A1F]">{{ c.name }}</p>
+                <p class="text-xs text-slate-400" dir="ltr">{{ c.admin_user?.email || c.email || 'بدون حساب دخول' }}</p>
+              </td>
+
+              <td class="px-4 py-3.5">
+                <p class="font-mono text-xs font-bold text-slate-700" dir="ltr">{{ c.whatsapp_number || 'غير مربوط' }}</p>
+                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                  <span :class="c.channels.whatsapp ? 'text-emerald-600' : 'text-slate-400'">
+                    {{ c.channels.whatsapp ? `واتساب (${c.channels.whatsapp_provider === 'meta_cloud' ? 'Meta' : 'QR'})` : 'واتساب ×' }}
+                  </span>
+                  <span v-if="c.channels.instagram" class="text-pink-600">· انستقرام ✓</span>
+                  <span v-if="c.channels.messenger" class="text-sky-600">· ماسنجر ✓</span>
+                </div>
+              </td>
+
+              <td class="px-4 py-3.5">
+                <UiStatusBadge :label="statusLabel(c.effective_status)" :tone="statusTone(c.effective_status)" dot />
+                <p class="mt-1 text-[11px] font-medium text-slate-500">
+                  {{ planLabel(c.subscription_plan) }}
+                  <span v-if="c.days_remaining !== null && c.effective_status === 'active'"> · متبقي {{ c.days_remaining }} يوم</span>
+                </p>
+              </td>
+
+              <td class="px-4 py-3.5 text-center">
+                <div class="inline-flex items-center gap-2 text-xs font-extrabold">
+                  <span class="rounded-lg bg-indigo-50 px-2.5 py-1 text-indigo-700">{{ c.documents_count }} ملف</span>
+                  <span class="rounded-lg bg-sky-50 px-2.5 py-1 text-sky-700">{{ c.conversations_count }} محادثة</span>
+                </div>
+              </td>
+
+              <td class="px-4 py-3.5">
+                <div class="flex flex-wrap items-center justify-end gap-1.5">
+                  <button
+                    v-if="c.effective_status === 'pending'"
+                    type="button"
+                    class="rounded-lg bg-[#10B981] px-2.5 py-1.5 text-xs font-black text-white transition hover:bg-[#059669]"
+                    @click="openApproveModal(c)"
+                  >
+                    اعتماد وتفعيل
+                  </button>
+
+                  <button
+                    v-else
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-lg bg-[#10B981] px-2.5 py-1.5 text-xs font-extrabold text-white transition hover:bg-[#059669]"
+                    title="فتح بوابة المنشأة"
+                    @click="openCompanyPortal(c)"
+                  >
+                    <ExternalLink class="h-3.5 w-3.5" />
+                    <span>البوابة</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="rounded-lg bg-slate-100 p-1.5 text-slate-700 transition hover:bg-slate-200"
+                    title="تعديل البيانات"
+                    @click="openEditModal(c)"
+                  >
+                    <Pencil class="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    class="rounded-lg bg-sky-50 p-1.5 text-sky-700 transition hover:bg-sky-100"
+                    title="بيانات دخول المدير"
+                    @click="openCredentialsModal(c)"
+                  >
+                    <KeyRound class="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    class="rounded-lg bg-emerald-50 p-1.5 text-emerald-700 transition hover:bg-emerald-100"
+                    title="تمديد الاشتراك"
+                    @click="openExtendModal(c)"
+                  >
+                    <CalendarPlus class="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    class="rounded-lg p-1.5 transition"
+                    :class="c.status === 'active'
+                      ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'"
+                    :title="c.status === 'active' ? 'إيقاف مؤقت' : 'تفعيل'"
+                    @click="toggleCompanyStatus(c)"
+                  >
+                    <Pause v-if="c.status === 'active'" class="h-4 w-4" />
+                    <Play v-else class="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    class="rounded-lg bg-rose-50 p-1.5 text-rose-600 transition hover:bg-rose-100"
+                    title="حذف المنشأة"
+                    @click="deleteTarget = c"
+                  >
+                    <Trash2 class="h-4 w-4" />
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Create / Edit Company Modal -->
+    <UiModalDialog
+      :open="companyModalOpen"
+      :title="editingId ? `تعديل منشأة: ${companyForm.name}` : 'إضافة منشأة جديدة'"
+      max-width="max-w-3xl"
+      @close="companyModalOpen = false"
+    >
+      <div class="space-y-4">
+        <!-- Modal Section Tabs -->
+        <div class="flex items-center gap-6 border-b border-gray-100 text-xs font-bold sm:text-sm">
+          <button
+            type="button"
+            class="border-b-2 pb-2.5 transition"
+            :class="modalTab === 'general' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+            @click="modalTab = 'general'"
+          >
+            بيانات المنشأة والاشتراك
+          </button>
+          <button
+            type="button"
+            class="border-b-2 pb-2.5 transition"
+            :class="modalTab === 'ai' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+            @click="modalTab = 'ai'"
+          >
+            إعدادات الذكاء الاصطناعي والتواصل
+          </button>
+        </div>
+
+        <div v-if="modalTab === 'general'" class="space-y-4">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">اسم المنشأة / الشركة *</label>
+              <input v-model="companyForm.name" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">المعرّف المختصر (Slug)</label>
+              <input v-model="companyForm.slug" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الواتساب المستقبل</label>
+              <input v-model="companyForm.whatsapp_number" type="text" dir="ltr" placeholder="967771314738" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الهاتف للتواصل</label>
+              <input v-model="companyForm.phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الدعم البشري</label>
+              <input v-model="companyForm.support_phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">البريد الإلكتروني للمنشأة</label>
+              <input v-model="companyForm.email" type="email" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">حالة الاشتراك</label>
+              <select v-model="companyForm.status" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none">
+                <option value="active">نشط (مفعل)</option>
+                <option value="pending">بانتظار التفعيل</option>
+                <option value="suspended">متوقف مؤقتاً</option>
+                <option value="expired">منتهي الصلاحية</option>
+              </select>
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">خطة الاشتراك</label>
+              <select v-model="companyForm.subscription_plan" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none">
+                <option value="free_trial">شهر مجاني (30 يوم - $0)</option>
+                <option value="monthly_pro">شهري (30 يوم)</option>
+                <option value="3_months">3 أشهر (90 يوم - $13/شهر)</option>
+                <option value="6_months">6 أشهر (180 يوم - $12/شهر)</option>
+                <option value="yearly">سنوي (365 يوم - $11/شهر)</option>
+                <option value="enterprise">خطة الشركات (مخصصة)</option>
+              </select>
+            </div>
+          </div>
+
+          <div v-if="editingId" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">تاريخ بدء الاشتراك</label>
+              <input v-model="companyForm.subscription_starts_at" type="date" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">تاريخ انتهاء الاشتراك</label>
+              <input v-model="companyForm.subscription_expires_at" type="date" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+          </div>
+
+          <!-- Initial Manager Account (only on Create) -->
+          <div v-if="!editingId" class="rounded-2xl border border-emerald-100 bg-emerald-50/40 p-4 space-y-3">
+            <p class="text-xs font-black text-emerald-800">حساب تسجيل دخول مدير المنشأة</p>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">اسم المدير *</label>
+                <input v-model="companyForm.user_name" type="text" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">بريد الدخول *</label>
+                <input v-model="companyForm.user_email" type="email" dir="ltr" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">كلمة المرور *</label>
+                <input v-model="companyForm.user_password" type="password" dir="ltr" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-else class="space-y-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">العنوان الفعلي</label>
+              <input v-model="companyForm.address" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">رابط خرائط جوجل</label>
+              <input v-model="companyForm.google_maps_url" type="url" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">ساعات وأيام العمل</label>
+            <input v-model="companyForm.working_hours" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">نبذة تعريفية عن المنشأة</label>
+            <textarea v-model="companyForm.about_us" rows="2" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">الخدمات والمنتجات المقدمة</label>
+            <textarea v-model="companyForm.services_offered" rows="2" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">رسالة الترحيب التلقائية</label>
+            <input v-model="companyForm.greeting_message" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">التلقين المخصص (System Prompt)</label>
+            <textarea v-model="companyForm.custom_system_prompt" rows="3" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 border-t border-gray-100 pt-3">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="companyModalOpen = false">
+            إلغاء
+          </button>
+          <button type="button" :disabled="saving" class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669]" @click="saveCompany">
+            {{ saving ? 'جاري الحفظ...' : (editingId ? 'حفظ التعديلات' : 'إنشاء المنشأة') }}
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
+
+    <!-- Approve Pending Company Modal -->
+    <UiModalDialog :open="Boolean(approveTarget)" :title="`اعتماد وتفعيل: ${approveTarget?.name || ''}`" @close="approveTarget = null">
+      <div class="space-y-4">
+        <p v-if="approveTarget?.registration_notes" class="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+          <strong>ملاحظات العميل عند التسجيل:</strong> {{ approveTarget.registration_notes }}
+        </p>
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">الباقة المعتمدة للاشتراك</label>
+          <select v-model="approvedPlan" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#10B981] focus:outline-none">
+            <option value="free_trial">شهر مجاني (30 يوم - $0)</option>
+            <option value="3_months">3 أشهر (90 يوم - $13/شهر)</option>
+            <option value="6_months">6 أشهر (180 يوم - $12/شهر)</option>
+            <option value="yearly">سنة كاملة (365 يوم - $11/شهر)</option>
+            <option value="enterprise">خطة الشركات (مخصصة - سنتان)</option>
+          </select>
+        </div>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="approveTarget = null">إلغاء</button>
+          <button type="button" class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669]" @click="confirmApprove">
+            اعتماد وتفعيل فوراً
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
+
+    <!-- Manage Credentials Modal -->
+    <UiModalDialog :open="Boolean(credentialsTarget)" :title="`بيانات الدخول: ${credentialsTarget?.name || ''}`" @close="credentialsTarget = null">
+      <div class="space-y-3">
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">اسم المدير</label>
+          <input v-model="credForm.name" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">البريد الإلكتروني للدخول *</label>
+          <input v-model="credForm.email" type="email" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">كلمة مرور جديدة (اختياري)</label>
+          <input v-model="credForm.password" type="password" dir="ltr" placeholder="اتركه فارغاً للإبقاء على الحالية" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="credentialsTarget = null">إلغاء</button>
+          <button type="button" class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669]" @click="confirmCredentials">
+            حفظ بيانات الدخول
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
+
+    <!-- Extend Subscription Modal -->
+    <UiModalDialog :open="Boolean(extendTarget)" :title="`تمديد اشتراك: ${extendTarget?.name || ''}`" @close="extendTarget = null">
+      <div class="space-y-4">
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">عدد الأيام الإضافية</label>
+          <input v-model.number="extendDays" type="number" min="1" max="3650" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="rounded-lg bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200" @click="extendDays = 30">+30 يوم</button>
+          <button type="button" class="rounded-lg bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200" @click="extendDays = 90">+90 يوم</button>
+          <button type="button" class="rounded-lg bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200" @click="extendDays = 180">+180 يوم</button>
+          <button type="button" class="rounded-lg bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200" @click="extendDays = 365">+365 يوم</button>
+        </div>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="extendTarget = null">إلغاء</button>
+          <button type="button" class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669]" @click="confirmExtend">
+            تمديد وتفعيل
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
+
+    <!-- Delete Confirmation Modal -->
+    <UiModalDialog :open="Boolean(deleteTarget)" title="تأكيد حذف المنشأة" @close="deleteTarget = null">
+      <div class="space-y-4">
+        <p class="text-sm text-slate-600">
+          سيتم حذف منشأة <strong>{{ deleteTarget?.name }}</strong> وجميع بياناتها ومحادثاتها بشكل نهائي. هل أنت متأكد؟
+        </p>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="deleteTarget = null">إلغاء</button>
+          <button type="button" class="rounded-xl bg-rose-600 px-5 py-2 text-xs font-black text-white hover:bg-rose-700" @click="confirmDelete">تأكيد الحذف</button>
+        </div>
+      </div>
+    </UiModalDialog>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { Plus, Search, ExternalLink, Pencil, KeyRound, CalendarPlus, Pause, Play, Trash2 } from 'lucide-vue-next'
+
+definePageMeta({
+  layout: 'admin',
+  middleware: 'admin',
+})
+
+const { request, extractErrorMessage } = useApi()
+const { switchCompany } = useAuth()
+const toast = useToast()
+
+const loading = ref(true)
+const saving = ref(false)
+const companies = ref<any[]>([])
+const counts = ref<any>({ all: 0, active: 0, pending: 0, suspended: 0, expired: 0 })
+const filters = ref({ search: '', status: 'all', whatsapp: '' })
+const pendingBadge = useState<number>('admin_pending_companies_badge', () => 0)
+
+const companyModalOpen = ref(false)
+const modalTab = ref<'general' | 'ai'>('general')
+const editingId = ref<number | null>(null)
+const companyForm = ref<any>({})
+
+const approveTarget = ref<any>(null)
+const approvedPlan = ref('free_trial')
+const credentialsTarget = ref<any>(null)
+const credForm = ref({ name: '', email: '', password: '' })
+const extendTarget = ref<any>(null)
+const extendDays = ref(30)
+const deleteTarget = ref<any>(null)
+
+const statusTabs = [
+  { key: 'all', label: 'الكل' },
+  { key: 'active', label: 'نشط' },
+  { key: 'pending', label: 'بانتظار التفعيل' },
+  { key: 'suspended', label: 'متوقف' },
+  { key: 'expired', label: 'منتهي' },
+]
+
+let searchTimer: any = null
+const debouncedLoad = () => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(loadCompanies, 350)
+}
+
+const statusLabel = (s: string) => ({
+  active: 'نشط',
+  pending: 'بانتظار التفعيل',
+  suspended: 'متوقف',
+  expired: 'منتهي',
+}[s] || s)
+
+const statusTone = (s: string): any => ({
+  active: 'emerald',
+  pending: 'amber',
+  suspended: 'rose',
+  expired: 'slate',
+}[s] || 'slate')
+
+const planLabel = (p: string) => ({
+  free_trial: 'شهر مجاني',
+  monthly_pro: 'شهري',
+  '3_months': '3 أشهر',
+  '6_months': '6 أشهر',
+  yearly: 'سنوي',
+  enterprise: 'شركات',
+}[p] || p || 'افتراضي')
+
+const loadCompanies = async () => {
+  loading.value = true
+  try {
+    const params = new URLSearchParams()
+    if (filters.value.status !== 'all') params.set('status', filters.value.status)
+    if (filters.value.whatsapp) params.set('whatsapp', filters.value.whatsapp)
+    if (filters.value.search.trim()) params.set('search', filters.value.search.trim())
+
+    const res = await request<any>(`/admin/companies?${params.toString()}`)
+    companies.value = res.companies || []
+    counts.value = res.counts || {}
+    pendingBadge.value = counts.value.pending ?? 0
+  } catch (err: any) {
+    toast.error('تعذر تحميل المنشآت', extractErrorMessage(err))
+  } finally {
+    loading.value = false
+  }
+}
+
+const openCreateModal = () => {
+  editingId.value = null
+  modalTab.value = 'general'
+  companyForm.value = {
+    name: '',
+    slug: '',
+    whatsapp_number: '',
+    phone: '',
+    support_phone: '',
+    email: '',
+    status: 'active',
+    subscription_plan: 'monthly_pro',
+    user_name: '',
+    user_email: '',
+    user_password: 'password123',
+    address: '',
+    google_maps_url: '',
+    working_hours: '',
+    about_us: '',
+    services_offered: '',
+    greeting_message: '',
+    custom_system_prompt: '',
+  }
+  companyModalOpen.value = true
+}
+
+const openEditModal = async (c: any) => {
+  editingId.value = c.id
+  modalTab.value = 'general'
+  try {
+    const res = await request<any>(`/admin/companies/${c.id}`)
+    const d = res.company
+    companyForm.value = {
+      name: d.name || '',
+      slug: d.slug || '',
+      whatsapp_number: d.whatsapp_number || '',
+      phone: d.phone || '',
+      support_phone: d.support_phone || '',
+      email: d.email || '',
+      status: d.status || 'active',
+      subscription_plan: d.subscription_plan || 'monthly_pro',
+      subscription_starts_at: d.subscription_starts_at || '',
+      subscription_expires_at: d.subscription_expires_at || '',
+      address: d.address || '',
+      google_maps_url: d.google_maps_url || '',
+      working_hours: d.working_hours || '',
+      about_us: d.about_us || '',
+      services_offered: d.services_offered || '',
+      greeting_message: d.greeting_message || '',
+      custom_system_prompt: d.custom_system_prompt || '',
+    }
+    companyModalOpen.value = true
+  } catch (err: any) {
+    toast.error('تعذر جلب التفاصيل', extractErrorMessage(err))
+  }
+}
+
+const saveCompany = async () => {
+  saving.value = true
+  try {
+    if (editingId.value) {
+      const res = await request<any>(`/admin/companies/${editingId.value}`, { method: 'PUT', body: companyForm.value })
+      toast.success(res.message)
+    } else {
+      const res = await request<any>('/admin/companies', { method: 'POST', body: companyForm.value })
+      toast.success(res.message)
+    }
+    companyModalOpen.value = false
+    await loadCompanies()
+  } catch (err: any) {
+    toast.error('تعذر الحفظ', extractErrorMessage(err))
+  } finally {
+    saving.value = false
+  }
+}
+
+const openApproveModal = (c: any) => {
+  approveTarget.value = c
+  approvedPlan.value = c.subscription_plan || 'free_trial'
+}
+
+const confirmApprove = async () => {
+  if (!approveTarget.value) return
+  try {
+    const res = await request<any>(`/admin/companies/${approveTarget.value.id}/approve`, {
+      method: 'POST',
+      body: { approved_plan: approvedPlan.value },
+    })
+    toast.success(res.message)
+    approveTarget.value = null
+    await loadCompanies()
+  } catch (err: any) {
+    toast.error('تعذر التفعيل', extractErrorMessage(err))
+  }
+}
+
+const openCredentialsModal = (c: any) => {
+  credentialsTarget.value = c
+  credForm.value = {
+    name: c.admin_user?.name || `مدير ${c.name}`,
+    email: c.admin_user?.email || c.email || '',
+    password: '',
+  }
+}
+
+const confirmCredentials = async () => {
+  if (!credentialsTarget.value) return
+  try {
+    const res = await request<any>(`/admin/companies/${credentialsTarget.value.id}/credentials`, {
+      method: 'POST',
+      body: credForm.value,
+    })
+    toast.success(res.message)
+    credentialsTarget.value = null
+    await loadCompanies()
+  } catch (err: any) {
+    toast.error('تعذر تحديث البيانات', extractErrorMessage(err))
+  }
+}
+
+const openExtendModal = (c: any) => {
+  extendTarget.value = c
+  extendDays.value = 30
+}
+
+const confirmExtend = async () => {
+  if (!extendTarget.value) return
+  try {
+    const res = await request<any>(`/admin/companies/${extendTarget.value.id}/extend-subscription`, {
+      method: 'POST',
+      body: { days: extendDays.value },
+    })
+    toast.success(res.message)
+    extendTarget.value = null
+    await loadCompanies()
+  } catch (err: any) {
+    toast.error('تعذر التمديد', extractErrorMessage(err))
+  }
+}
+
+const toggleCompanyStatus = async (c: any) => {
+  try {
+    const res = await request<any>(`/admin/companies/${c.id}/toggle-status`, { method: 'POST' })
+    toast.success(res.message)
+    await loadCompanies()
+  } catch (err: any) {
+    toast.error('تعذر التحديث', extractErrorMessage(err))
+  }
+}
+
+const openCompanyPortal = async (c: any) => {
+  try {
+    await switchCompany(c.id)
+    toast.success(`تم التبديل إلى بوابة ${c.name}`)
+    await navigateTo('/company')
+  } catch (err: any) {
+    toast.error('تعذر فتح البوابة', extractErrorMessage(err))
+  }
+}
+
+const confirmDelete = async () => {
+  if (!deleteTarget.value) return
+  try {
+    const res = await request<any>(`/admin/companies/${deleteTarget.value.id}`, { method: 'DELETE' })
+    toast.success(res.message)
+    deleteTarget.value = null
+    await loadCompanies()
+  } catch (err: any) {
+    toast.error('تعذر الحذف', extractErrorMessage(err))
+  }
+}
+
+onMounted(loadCompanies)
+</script>

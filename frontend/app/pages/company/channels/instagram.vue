@@ -24,7 +24,7 @@
           <a
             v-if="state.is_oauth_configured && state.oauth_url"
             :href="state.oauth_url"
-            class="rounded-xl bg-[#F5B700] px-3.5 py-2 text-xs font-black text-[#181A1F] hover:bg-[#E2A800]"
+            class="rounded-xl bg-[#10B981] px-3.5 py-2 text-xs font-black text-white hover:bg-[#059669]"
           >
             ربط بنقرة واحدة (OAuth)
           </a>
@@ -53,7 +53,7 @@
         </div>
 
         <div class="flex flex-wrap gap-2">
-          <button type="button" class="rounded-xl bg-[#F5B700] px-4 py-2.5 text-xs font-black text-[#181A1F]" @click="saveCredentials">
+          <button type="button" class="rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white" @click="saveCredentials">
             حفظ وفحص الربط
           </button>
           <button v-if="state.connection_status === 'connected'" type="button" class="rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-600" @click="disconnect">
@@ -68,7 +68,7 @@
           <h3 class="text-base font-black text-[#181A1F]">أتمتة التعليقات (Comment-to-DM)</h3>
           <label class="flex items-center justify-between rounded-xl border border-gray-200 p-3 cursor-pointer">
             <span class="text-xs font-extrabold text-[#181A1F]">تفعيل الرد التلقائي على التعليقات في الخاص</span>
-            <input v-model="commentForm.comment_reply_enabled" type="checkbox" class="h-5 w-5 accent-[#F5B700]" />
+            <input v-model="commentForm.comment_reply_enabled" type="checkbox" class="h-5 w-5 accent-[#10B981]" />
           </label>
           <div>
             <label class="mb-1 block text-xs font-extrabold text-slate-700">كلمات مفتاحية للتشغيل (اختياري)</label>
@@ -86,7 +86,7 @@
         <div class="rounded-2xl border border-gray-100 bg-white p-6 space-y-3">
           <h3 class="text-base font-black text-[#181A1F]">محاكاة رد انستقرام</h3>
           <input v-model="simMsg" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
-          <button type="button" class="rounded-xl bg-[#F5B700] px-4 py-2 text-xs font-black text-[#181A1F]" @click="simulate">
+          <button type="button" class="rounded-xl bg-[#10B981] px-4 py-2 text-xs font-black text-white" @click="simulate">
             اختبار الرد
           </button>
           <div v-if="simReply" class="rounded-xl bg-slate-50 p-3 text-xs whitespace-pre-wrap text-[#181A1F]">{{ simReply }}</div>

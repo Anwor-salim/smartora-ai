@@ -38,6 +38,13 @@ export const useLocale = () => {
     messenger: { ar: 'ربط ماسنجر فيسبوك', en: 'Messenger' },
     simulator: { ar: 'محاكي البوت', en: 'Bot Simulator' },
     settings: { ar: 'الإعدادات', en: 'Settings' },
+    adminDashboard: { ar: 'لوحة السوبر أدمن', en: 'Super Admin' },
+    companies: { ar: 'إدارة المنشآت', en: 'Companies' },
+    globalConversations: { ar: 'سجل المحادثات', en: 'All Conversations' },
+    users: { ar: 'المستخدمون والمدراء', en: 'Users & Admins' },
+    notifications: { ar: 'التنبيهات الفورية', en: 'Notifications' },
+    globalSimulator: { ar: 'محاكي البوت العام', en: 'Global Simulator' },
+    companyPortal: { ar: 'بوابة المنشآت', en: 'Company Portal' },
     logout: { ar: 'تسجيل الخروج', en: 'Sign Out' },
     switchLangLabel: { ar: 'English', en: 'العربية' },
   }

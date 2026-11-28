@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --brand-yellow: #F5B700;
-  --brand-yellow-hover: #E2A800;
+  --brand-primary: #10B981;
+  --brand-primary-hover: #059669;
   --brand-dark: #181A1F;
   --sidebar-bg: #1F2227;
   --sidebar-hover: #2A2E35;

@@ -27,7 +27,7 @@ $frontendBase = fn (): string => rtrim((string) env('FRONTEND_URL', 'http://loca
 Route::get('/admin/switch-company/{company}', function (\App\Models\Company $company) use ($frontendBase) {
     $user = auth()->user();
     if (! $user || ! $user->isSuperAdmin()) {
-        return redirect('/admin/login');
+        return redirect()->away($frontendBase() . '/login?redirect=/admin');
     }
     $user->update(['company_id' => $company->id]);
     return redirect()->away($frontendBase() . '/company');
@@ -123,10 +123,16 @@ Route::get('/company/messenger/oauth/callback', function (\Illuminate\Http\Reque
     return redirect()->away($targetBase . '?oauth=error&message=' . urlencode((string) ($res['error'] ?? 'يرجى المحاولة مرة أخرى.')));
 })->name('company.messenger.oauth.callback');
 
-// Phase 1: Redirect legacy Filament /company paths to the standalone Nuxt 4 Company Dashboard
+// Phase 1 & 2: Redirect legacy Filament /company and /admin paths to the standalone Nuxt 4 Dashboards
 Route::get('/company/login', fn () => redirect()->away($frontendBase() . '/login'));
 Route::get('/company/{any?}', function (?string $any = null) use ($frontendBase) {
     $suffix = $any ? ('/company/' . ltrim($any, '/')) : '/company';
+    return redirect()->away($frontendBase() . $suffix);
+})->where('any', '.*');
+
+Route::get('/admin/login', fn () => redirect()->away($frontendBase() . '/login?redirect=/admin'));
+Route::get('/admin/{any?}', function (?string $any = null) use ($frontendBase) {
+    $suffix = $any ? ('/admin/' . ltrim($any, '/')) : '/admin';
     return redirect()->away($frontendBase() . $suffix);
 })->where('any', '.*');
 

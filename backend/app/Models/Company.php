@@ -233,6 +233,7 @@ class Company extends Model
             'topics',
             'recent_topics',
             'last_intent',
+            'booking_draft',
         ];
 
         $this->conversations()
@@ -244,10 +245,15 @@ class Company extends Model
                     unset($ctx[$key]);
                 }
 
-                $conv->update([
+                $update = [
                     'summary' => null,
                     'context_data' => !empty($ctx) ? $ctx : null,
-                ]);
+                ];
+                if ($conv->conversation_state === 'booking') {
+                    $update['conversation_state'] = 'browsing';
+                }
+
+                $conv->update($update);
             });
     }
 }

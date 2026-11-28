@@ -20,7 +20,7 @@
       <!-- Sidebar Brand -->
       <div class="flex h-16 items-center justify-between border-b border-white/10 px-4">
         <NuxtLink to="/company" class="flex items-center gap-2.5 min-w-0">
-          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F5B700] text-[#181A1F] shadow-sm">
+          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#10B981] text-white shadow-sm">
             <Zap class="h-5 w-5 fill-current" />
           </div>
           <div class="min-w-0">
@@ -48,7 +48,7 @@
           :to="item.to"
           class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm transition duration-150"
           :class="isActiveRoute(item.to, item.exact)
-            ? 'bg-[#F5B700] font-extrabold text-[#181A1F] shadow-sm'
+            ? 'bg-[#10B981] font-extrabold text-white shadow-sm'
             : 'font-medium text-slate-300 hover:bg-[#2A2E35] hover:text-white'"
         >
           <span class="flex items-center gap-3 min-w-0">
@@ -59,8 +59,8 @@
             v-if="item.badge && item.badge > 0"
             class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
             :class="isActiveRoute(item.to, item.exact)
-              ? 'bg-[#181A1F] text-[#F5B700]'
-              : 'bg-[#F5B700]/20 text-[#F5B700]'"
+              ? 'bg-white/20 text-white'
+              : 'bg-emerald-500/20 text-emerald-400'"
           >
             {{ item.badge }}
           </span>
@@ -73,7 +73,7 @@
           to="/company/settings"
           class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition duration-150"
           :class="isActiveRoute('/company/settings', false)
-            ? 'bg-[#F5B700] font-extrabold text-[#181A1F] shadow-sm'
+            ? 'bg-[#10B981] font-extrabold text-white shadow-sm'
             : 'font-medium text-slate-300 hover:bg-[#2A2E35] hover:text-white'"
         >
           <Settings class="h-4.5 w-4.5 shrink-0" />
@@ -96,8 +96,8 @@
             <Menu class="h-5 w-5" />
           </button>
 
-          <div v-if="isSuperAdmin && availableCompanies.length" class="hidden sm:flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs">
-            <span class="font-bold text-amber-800">وضع المشرف:</span>
+          <div v-if="isSuperAdmin && availableCompanies.length" class="hidden sm:flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs">
+            <span class="font-bold text-emerald-800">وضع المشرف:</span>
             <select
               :value="activeCompany?.id"
               class="bg-transparent font-extrabold text-[#181A1F] focus:outline-none"
@@ -105,6 +105,12 @@
             >
               <option v-for="c in availableCompanies" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
+            <NuxtLink
+              to="/admin"
+              class="rounded-lg bg-[#10B981] px-2.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-[#059669]"
+            >
+              {{ t('adminDashboard') }}
+            </NuxtLink>
           </div>
         </div>
 
@@ -126,7 +132,7 @@
               class="flex items-center gap-2.5 rounded-2xl border border-gray-100 bg-slate-50/60 px-2.5 py-1.5 transition hover:bg-slate-100"
               @click="profileMenuOpen = !profileMenuOpen"
             >
-              <div class="flex h-9 w-9 items-center justify-center rounded-full bg-[#F5B700] text-sm font-black text-[#181A1F]">
+              <div class="flex h-9 w-9 items-center justify-center rounded-full bg-[#10B981] text-sm font-black text-white">
                 {{ userInitial }}
               </div>
               <div class="hidden text-start sm:block">
@@ -157,6 +163,15 @@
                 </select>
               </div>
 
+              <NuxtLink
+                v-if="isSuperAdmin"
+                to="/admin"
+                class="mt-1 flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-50"
+                @click="profileMenuOpen = false"
+              >
+                <ShieldCheck class="h-4 w-4 text-emerald-600" />
+                <span>{{ t('adminDashboard') }}</span>
+              </NuxtLink>
               <NuxtLink
                 to="/company/settings"
                 class="mt-1 flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
@@ -206,6 +221,7 @@ import {
   Globe,
   ChevronDown,
   LogOut,
+  ShieldCheck,
 } from 'lucide-vue-next'
 
 const route = useRoute()

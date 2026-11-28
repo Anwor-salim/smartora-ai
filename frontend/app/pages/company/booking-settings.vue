@@ -13,7 +13,7 @@
         <button
           type="button"
           :disabled="syncing"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#F5B700] px-4 py-2.5 text-xs font-black text-[#181A1F] shadow-xs transition hover:bg-[#E2A800] disabled:opacity-60 sm:text-sm"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
           @click="syncHeaders"
         >
           <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': syncing }" />
@@ -45,7 +45,7 @@
           type="button"
           class="border-b-2 pb-3 text-xs font-extrabold transition sm:text-sm"
           :class="activeTab === tab.key
-            ? 'border-[#F5B700] text-[#181A1F]'
+            ? 'border-[#10B981] text-[#181A1F]'
             : 'border-transparent text-slate-400 hover:text-slate-700'"
           @click="activeTab = tab.key"
         >
@@ -60,7 +60,7 @@
             <p class="text-sm font-extrabold text-[#181A1F]">تفعيل الحجز التلقائي عبر البوت</p>
             <p class="mt-0.5 text-xs text-slate-500">عند التفعيل، يجمع البوت حقول التسجيل من العميل ويفحص السعة اليومية ويسجل الحجز تلقائياً.</p>
           </div>
-          <input v-model="form.booking_enabled" type="checkbox" class="mt-1 h-5 w-5 accent-[#F5B700]" />
+          <input v-model="form.booking_enabled" type="checkbox" class="mt-1 h-5 w-5 accent-[#10B981]" />
         </label>
 
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -68,7 +68,7 @@
             <label class="mb-1.5 block text-xs font-extrabold text-slate-700">نظام اعتماد الطلبات</label>
             <select
               v-model="form.booking_approval_mode"
-              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-bold focus:border-[#F5B700] focus:bg-white focus:outline-none"
+              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-sm font-bold focus:border-[#10B981] focus:bg-white focus:outline-none"
             >
               <option value="reception_approval">مراجعة الاستقبال أولاً (قيد المراجعة ← تأكيد بعد القبول)</option>
               <option value="auto_confirm">تأكيد فوري تلقائي مباشرة</option>
@@ -80,7 +80,7 @@
               <p class="text-sm font-extrabold text-[#181A1F]">إرسال تنبيه واتساب للاستقبال</p>
               <p class="mt-0.5 text-xs text-slate-500">يُرسل التنبيه إلى رقم الدعم/المبيعات المسجل في بيانات المنشأة.</p>
             </div>
-            <input v-model="form.booking_notify_reception_whatsapp" type="checkbox" class="mt-1 h-5 w-5 accent-[#F5B700]" />
+            <input v-model="form.booking_notify_reception_whatsapp" type="checkbox" class="mt-1 h-5 w-5 accent-[#10B981]" />
           </label>
         </div>
       </div>
@@ -94,7 +94,7 @@
             type="number"
             min="1"
             max="500"
-            class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm font-bold focus:border-[#F5B700] focus:outline-none"
+            class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm font-bold focus:border-[#10B981] focus:outline-none"
           />
           <p class="mt-1 text-xs text-slate-400">عند اكتمال هذا العدد، يقترح البوت تلقائياً أقرب يوم متاح تالٍ.</p>
         </div>
@@ -107,10 +107,10 @@
               :key="day.key"
               class="flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition"
               :class="form.booking_working_days.includes(day.key)
-                ? 'border-[#F5B700] bg-amber-50/60 text-[#181A1F]'
+                ? 'border-[#10B981] bg-emerald-50/60 text-[#181A1F]'
                 : 'border-gray-200 text-slate-500'"
             >
-              <input v-model="form.booking_working_days" type="checkbox" :value="day.key" class="accent-[#F5B700]" />
+              <input v-model="form.booking_working_days" type="checkbox" :value="day.key" class="accent-[#10B981]" />
               <span>{{ day.label }}</span>
             </label>
           </div>
@@ -166,7 +166,7 @@
             type="text"
             placeholder="https://docs.google.com/spreadsheets/d/..."
             dir="ltr"
-            class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none"
+            class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"
           />
         </div>
 
@@ -177,7 +177,7 @@
               v-model="form.booking_sheet_tab"
               type="text"
               placeholder="اتركه فارغاً لاستخدام الورقة الأولى"
-              class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none"
+              class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"
             />
           </div>
 
@@ -187,7 +187,7 @@
               v-model="form.booking_custom_fields"
               type="text"
               placeholder="الاسم، العمر، التاريخ، الوقت"
-              class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none"
+              class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"
             />
           </div>
         </div>

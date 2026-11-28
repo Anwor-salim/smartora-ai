@@ -10,7 +10,7 @@
       </div>
       <button
         type="button"
-        class="inline-flex items-center gap-2 self-start rounded-xl bg-[#F5B700] px-4 py-2.5 text-xs font-black text-[#181A1F] shadow-xs transition hover:bg-[#E2A800] sm:text-sm"
+        class="inline-flex items-center gap-2 self-start rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
         @click="uploadModalOpen = true"
       >
         <UploadCloud class="h-4 w-4" />
@@ -27,7 +27,7 @@
             v-model="search"
             type="text"
             placeholder="ابحث باسم الملف..."
-            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium focus:border-[#F5B700] focus:bg-white focus:outline-none sm:text-sm"
+            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
             @input="debouncedLoad"
           />
         </div>
@@ -39,7 +39,7 @@
             type="button"
             class="shrink-0 border-b-2 pb-2 text-xs font-extrabold transition sm:text-sm"
             :class="fileType === tab.key
-              ? 'border-[#F5B700] text-[#181A1F]'
+              ? 'border-[#10B981] text-[#181A1F]'
               : 'border-transparent text-slate-400 hover:text-slate-700'"
             @click="fileType = tab.key; loadDocuments()"
           >
@@ -81,7 +81,7 @@
                   <UiStatusBadge :label="(d.file_type || 'FILE').toUpperCase()" :tone="d.file_type === 'pdf' ? 'rose' : 'emerald'" />
                 </td>
                 <td class="px-4 py-3.5 text-center">
-                  <span class="rounded-lg bg-amber-50 px-2.5 py-0.5 text-xs font-black text-amber-700">{{ d.total_items }} صنف</span>
+                  <span class="rounded-lg bg-emerald-50 px-2.5 py-0.5 text-xs font-black text-emerald-700">{{ d.total_items }} صنف</span>
                 </td>
                 <td class="px-4 py-3.5">
                   <UiStatusBadge :label="d.status === 'ready' ? 'جاهز' : d.status === 'error' ? 'خطأ' : 'قيد المعالجة'" :tone="d.status === 'ready' ? 'emerald' : d.status === 'error' ? 'rose' : 'amber'" dot />
@@ -99,7 +99,7 @@
                     </button>
                     <button
                       type="button"
-                      class="rounded-lg bg-amber-50 p-1.5 text-amber-700 hover:bg-amber-100"
+                      class="rounded-lg bg-emerald-50 p-1.5 text-emerald-700 hover:bg-emerald-100"
                       title="إعادة التحليل"
                       @click="reparseDoc(d)"
                     >
@@ -131,7 +131,7 @@
               <UiStatusBadge :label="(d.file_type || 'FILE').toUpperCase()" :tone="d.file_type === 'pdf' ? 'rose' : 'emerald'" />
             </div>
             <div class="flex items-center justify-between text-xs">
-              <span class="font-bold text-amber-700">{{ d.total_items }} صنف</span>
+              <span class="font-bold text-emerald-700">{{ d.total_items }} صنف</span>
               <div class="flex items-center gap-2">
                 <button type="button" class="rounded-lg border border-gray-200 px-2.5 py-1 font-bold" @click="openPreview(d)">معاينة</button>
                 <button type="button" class="rounded-lg bg-rose-50 px-2.5 py-1 font-bold text-rose-600" @click="deleteDoc(d)">حذف</button>
@@ -156,14 +156,14 @@
             v-model="uploadForm.title"
             type="text"
             placeholder="مثال: دليل العيادات والأسعار 2026"
-            class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#F5B700] focus:outline-none"
+            class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"
           />
         </div>
 
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">اختر الملف *</label>
-          <label class="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-gray-200 bg-slate-50/70 p-6 text-center transition hover:border-[#F5B700]">
-            <UploadCloud class="h-8 w-8 text-amber-500" />
+          <label class="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-gray-200 bg-slate-50/70 p-6 text-center transition hover:border-[#10B981]">
+            <UploadCloud class="h-8 w-8 text-emerald-500" />
             <p class="mt-2 text-xs font-extrabold text-[#181A1F]">
               {{ uploadForm.file ? uploadForm.file.name : 'انقر لاختيار ملف Excel أو PDF أو CSV' }}
             </p>
@@ -178,7 +178,7 @@
           <button
             type="submit"
             :disabled="uploading || !uploadForm.file"
-            class="rounded-xl bg-[#F5B700] px-5 py-2 text-xs font-black text-[#181A1F] hover:bg-[#E2A800] disabled:opacity-60"
+            class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-60"
           >
             {{ uploading ? 'جاري التحليل والرفع...' : 'رفع ومعالجة الآن' }}
           </button>

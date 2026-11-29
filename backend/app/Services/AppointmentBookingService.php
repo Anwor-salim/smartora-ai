@@ -316,6 +316,42 @@ class AppointmentBookingService
         return null;
     }
 
+    /**
+     * List upcoming bookable dates with remaining capacity, respecting working days,
+     * same-day policy, and current-week-only restriction.
+     *
+     * @return array<int, array{date_string: string, arabic_day: string, remaining: int, limit: int}>
+     */
+    public function getAvailableDatesSummary(Company $company, int $limit = 7): array
+    {
+        $tz = $this->getCompanyTimezone($company);
+        $cursor = Carbon::now($tz)->startOfDay();
+        $weekEnd = !$this->isNextWeekAllowed($company)
+            ? $this->getCurrentWeekBounds($company)['end']
+            : null;
+
+        $available = [];
+        for ($i = 0; $i < 30 && count($available) < $limit; $i++) {
+            if ($weekEnd !== null && $cursor->gt($weekEnd)) {
+                break;
+            }
+
+            $remaining = $this->getRemainingSlots($company, $cursor);
+            if ($remaining > 0) {
+                $available[] = [
+                    'date_string' => $cursor->toDateString(),
+                    'arabic_day' => $this->arabicDayName($cursor),
+                    'remaining' => $remaining,
+                    'limit' => $this->getDailyLimit($company, $cursor),
+                ];
+            }
+
+            $cursor->addDay();
+        }
+
+        return $available;
+    }
+
     public function arabicDayName(Carbon $date): string
     {
         return match ((int) $date->dayOfWeek) {

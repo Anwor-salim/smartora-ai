@@ -483,5 +483,15 @@ class BookingDepositAndSettingsTest extends TestCase
 
         $tomorrowRes = $ai->handleCustomerMessage($company->fresh(), '967771222777', "أبغى أحجز\nالاسم: مازن\nالتاريخ: {$tomorrow}");
         $this->assertStringContainsString('BK-', $tomorrowRes['reply']);
+
+        // 5. Asking "ماهي الايام المتاحه للحجز" answers immediately with available days (even mid-draft)
+        $availStandalone = $ai->handleCustomerMessage($company->fresh(), '967771222888', 'ماهي الايام المتاحه للحجز');
+        $this->assertStringContainsString('الأيام المتاحة للحجز', $availStandalone['reply']);
+        $this->assertStringContainsString($tomorrow, $availStandalone['reply']);
+
+        $ai->handleCustomerMessage($company->fresh(), '967771222999', 'أبغى أحجز');
+        $availMidDraft = $ai->handleCustomerMessage($company->fresh(), '967771222999', 'ماهي الايام المتاحه للحجز');
+        $this->assertStringContainsString('الأيام المتاحة للحجز', $availMidDraft['reply']);
+        $this->assertStringContainsString($tomorrow, $availMidDraft['reply']);
     }
 }

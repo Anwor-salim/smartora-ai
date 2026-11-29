@@ -415,6 +415,11 @@ class AiChatService
             && (bool) preg_match('/(تعديل|عدل|اغير|تغيير|غير|تبديل|بدل|استبدل|تاجيل|اجل|تقديم|لا ابغا|لا ابغي|ابغا الوقت|ابغي الوقت|modify|change|reschedule|edit|update)/ui', $normMsg . ' ' . $rawTrim);
         $isBookingTrigger = !$isExplicitComplaint
             && (bool) preg_match('/(احجز|حجز|موعد|ابغي احجز|ابغا احجز|ابي احجز|اريد احجز|كيف احجز|اسجل|سجلني|تسجيل|\bbook\b|\bappointment\b|\breserve\b)/ui', $normMsg . ' ' . $rawTrim);
+        $isAskingAvailableDays = !$isExplicitComplaint && (bool) (
+            preg_match('/(?:ما\s*هي|ماهي|وش|ايش|ما|اذكر|اعرض|عرض|كم|متي|متى|هل)\s*(?:هي\s*)?(?:الايام|ايام|اوقات|الاوقات|المواعيد|التواريخ)\s*(?:المتاح|المتوفر|العمل|للحجز|الحجز|عندكم|الممكن)/ui', $normMsg)
+            || preg_match('/(?:الايام|ايام\s+العمل)\s*(?:المتاح|المتوفر|للحجز)/ui', $normMsg)
+            || preg_match('/\b(available\s+days|working\s+days|open\s+days|which\s+days)\b/i', $rawTrim)
+        );
 
         /** @var AppointmentBookingService $bookingService */
         $bookingService = app(AppointmentBookingService::class);
@@ -485,8 +490,12 @@ class AiChatService
             }
         }
 
-        if (!$hasActiveDraft && !$hasActiveModify && !$hasPendingPrevious && !$isCancelExisting && !$isBookingTrigger && !$isBookingFollowUp && !$isModifyBookingIntent && !$isPreviousDataIntent && !$hasFieldEditSignal) {
+        if (!$hasActiveDraft && !$hasActiveModify && !$hasPendingPrevious && !$isCancelExisting && !$isBookingTrigger && !$isBookingFollowUp && !$isModifyBookingIntent && !$isPreviousDataIntent && !$hasFieldEditSignal && !$isAskingAvailableDays) {
             return null;
+        }
+
+        if ($isAskingAvailableDays) {
+            return $this->buildAvailableDaysReply($company, $conversation, $contextData, $bookingService, $hasActiveDraft);
         }
 
         // Allow abandoning an in-progress booking draft
@@ -819,8 +828,9 @@ class AiChatService
                     ]);
 
                     if ($isPastDate) {
+                        $availList = $this->formatAvailableDaysShortList($bookingService, $company, 5);
                         $suggestLine = $next
-                            ? "\n💡 أقرب يوم متاح للحجز هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).\n\nهل تريد أن أسجّلك في هذا اليوم؟"
+                            ? "\n💡 أقرب يوم متاح للحجز هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).{$availList}\n\nهل تريد أن أسجّلك في هذا اليوم؟"
                             : '';
 
                         return [
@@ -831,8 +841,9 @@ class AiChatService
                     }
 
                     if ($isSameDayBlocked) {
+                        $availList = $this->formatAvailableDaysShortList($bookingService, $company, 5);
                         $suggestLine = $next
-                            ? "\n💡 أقرب يوم متاح هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).\n\nهل تريد أن أسجّلك في هذا اليوم؟"
+                            ? "\n💡 أقرب يوم متاح هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).{$availList}\n\nهل تريد أن أسجّلك في هذا اليوم؟"
                             : ' ولا تتوفر أيام أخرى متاحة في الأسبوع الحالي.';
 
                         return [
@@ -854,9 +865,11 @@ class AiChatService
                             : "نعتذر، الحجز متاح حالياً لأيام العمل ضمن **الأسبوع الحالي فقط** (حتى يوم **{$weekEndDay} {$weekEndStr}**) ولا يمكن الحجز للأسبوع القادم.";
 
                         if ($next) {
+                            $availList = $this->formatAvailableDaysShortList($bookingService, $company, 5);
+
                             return [
                                 'reply' => "{$leadIn}\n"
-                                    . "💡 أقرب يوم متاح هذا الأسبوع هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).\n\n"
+                                    . "💡 أقرب يوم متاح هذا الأسبوع هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).{$availList}\n\n"
                                     . 'هل تريد أن أسجّلك في هذا اليوم؟',
                                 'conversation_state' => 'booking',
                                 'intent' => 'booking_next_week_blocked',
@@ -1153,6 +1166,67 @@ class AiChatService
             'conversation_state' => 'browsing',
             'intent' => 'appointment_created',
         ];
+    }
+
+    /**
+     * Build a formatted list of upcoming available booking days without disturbing an active booking draft.
+     */
+    protected function buildAvailableDaysReply(
+        Company $company,
+        Conversation $conversation,
+        array $contextData,
+        AppointmentBookingService $bookingService,
+        bool $hasActiveDraft
+    ): array {
+        $available = $bookingService->getAvailableDatesSummary($company, 7);
+        $dayLabelsMap = [
+            'sat' => 'السبت', 'sun' => 'الأحد', 'mon' => 'الإثنين',
+            'tue' => 'الثلاثاء', 'wed' => 'الأربعاء', 'thu' => 'الخميس', 'fri' => 'الجمعة',
+        ];
+        $workingLabels = array_map(fn ($d) => $dayLabelsMap[$d] ?? $d, $bookingService->getWorkingDays($company));
+        $scopeNote = $bookingService->isNextWeekAllowed($company) ? 'الأسبوع الحالي والقادم' : 'الأسبوع الحالي فقط';
+        $sameDayNote = $bookingService->isSameDayAllowed($company) ? '' : ' • حجز نفس اليوم مغلق';
+
+        $lines = [
+            "📅 **الأيام المتاحة للحجز في {$company->name}:**",
+            '_(أيام العمل: ' . implode('، ', $workingLabels) . " • {$scopeNote}{$sameDayNote})_",
+            '',
+        ];
+
+        if (empty($available)) {
+            $lines[] = 'نعتذر، لا توجد أيام متاحة للحجز حالياً ضمن النطاق المحدد.';
+        } else {
+            foreach ($available as $d) {
+                $lines[] = "• **{$d['arabic_day']} ({$d['date_string']})** — متبقي {$d['remaining']} مقاعد";
+            }
+        }
+
+        if ($hasActiveDraft && !empty($contextData['booking_draft']['last_asked_field'])) {
+            $askedField = (string) $contextData['booking_draft']['last_asked_field'];
+            $lines[] = "\nللمتابعة، اختر اليوم المناسب أو زوّدني بـ **{$askedField}**.";
+            $state = 'booking';
+        } else {
+            $lines[] = "\nللحجز، أرسل اسم اليوم الذي يناسبك (مثلاً: **أبغى أحجز يوم الإثنين**).";
+            $state = $hasActiveDraft ? 'booking' : 'browsing';
+        }
+
+        return [
+            'reply' => implode("\n", $lines),
+            'conversation_state' => $state,
+            'intent' => 'booking_available_days',
+        ];
+    }
+
+    protected function formatAvailableDaysShortList(AppointmentBookingService $bookingService, Company $company, int $limit = 5): string
+    {
+        $days = $bookingService->getAvailableDatesSummary($company, $limit);
+        if (count($days) <= 1) {
+            return '';
+        }
+
+        $labels = array_map(fn ($d) => "{$d['arabic_day']} ({$d['date_string']})", $days);
+
+        return "\n📅 الأيام المتاحة: " . implode('، ', $labels) . '.';
     }
 
     /**

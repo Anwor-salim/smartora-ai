@@ -195,6 +195,7 @@ import {
   Bell,
   Bot,
   Sparkles,
+  Boxes,
   LayoutGrid,
   ExternalLink,
   ShieldCheck,
@@ -225,6 +226,7 @@ const userInitial = computed(() => {
 const navItems = computed(() => [
   { to: '/admin', label: t('dashboard'), icon: LayoutDashboard, exact: true },
   { to: '/admin/companies', label: t('companies'), icon: Building2, exact: false, badge: pendingCompaniesBadge.value },
+  { to: '/admin/features', label: t('featuresCatalog'), icon: Boxes, exact: false },
   { to: '/admin/feature-requests', label: t('featureRequests'), icon: Sparkles, exact: false, badge: pendingFeatureRequestsBadge.value },
   { to: '/admin/conversations', label: t('globalConversations'), icon: MessageSquare, exact: false },
   { to: '/admin/users', label: t('users'), icon: Users, exact: false },

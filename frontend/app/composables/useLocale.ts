@@ -42,6 +42,7 @@ export const useLocale = () => {
     leads: { ar: 'العملاء المحتملون', en: 'Leads' },
     addons: { ar: 'الإضافات والمميزات', en: 'Add-ons & Features' },
     featureRequests: { ar: 'طلبات المميزات', en: 'Feature Requests' },
+    featuresCatalog: { ar: 'دليل المميزات', en: 'Features Catalog' },
     settings: { ar: 'الإعدادات', en: 'Settings' },
     adminDashboard: { ar: 'لوحة السوبر أدمن', en: 'Super Admin' },
     companies: { ar: 'إدارة المنشآت', en: 'Companies' },

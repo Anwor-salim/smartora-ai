@@ -1345,7 +1345,85 @@ class AdminController extends Controller
             return $resp;
         }
 
-        return response()->json(FeatureCatalog::toArray());
+        $companies = Company::select('id', 'name', 'status', 'industry_type', 'enabled_channels', 'enabled_modules')
+            ->orderBy('name')
+            ->get();
+        $pendingRequests = FeatureRequest::where('status', 'pending')->get();
+
+        $channels = [];
+        foreach (FeatureCatalog::channels() as $key => $meta) {
+            $enabledCompanies = $companies
+                ->filter(fn (Company $c) => in_array($key, $c->getEffectiveChannels(), true))
+                ->map(fn (Company $c) => [
+                    'id' => $c->id,
+                    'name' => $c->name,
+                    'status' => $c->status,
+                ])
+                ->values()
+                ->all();
+
+            $channels[] = array_merge($meta, [
+                'enabled_companies' => $enabledCompanies,
+                'enabled_companies_count' => count($enabledCompanies),
+                'pending_requests_count' => $pendingRequests
+                    ->where('feature_type', 'channel')
+                    ->where('feature_key', $key)
+                    ->count(),
+            ]);
+        }
+
+        $modules = [];
+        foreach (FeatureCatalog::modules() as $key => $meta) {
+            $enabledCompanies = $companies
+                ->filter(fn (Company $c) => in_array($key, $c->getEffectiveModules(), true))
+                ->map(fn (Company $c) => [
+                    'id' => $c->id,
+                    'name' => $c->name,
+                    'status' => $c->status,
+                ])
+                ->values()
+                ->all();
+
+            $modules[] = array_merge($meta, [
+                'enabled_companies' => $enabledCompanies,
+                'enabled_companies_count' => count($enabledCompanies),
+                'pending_requests_count' => $pendingRequests
+                    ->where('feature_type', 'module')
+                    ->where('feature_key', $key)
+                    ->count(),
+            ]);
+        }
+
+        $industries = [];
+        foreach (FeatureCatalog::industries() as $key => $meta) {
+            $industryCompanies = $companies
+                ->filter(fn (Company $c) => ($c->industry_type ?: 'custom') === $key)
+                ->map(fn (Company $c) => [
+                    'id' => $c->id,
+                    'name' => $c->name,
+                    'status' => $c->status,
+                ])
+                ->values()
+                ->all();
+
+            $industries[] = array_merge($meta, [
+                'companies' => $industryCompanies,
+                'companies_count' => count($industryCompanies),
+            ]);
+        }
+
+        return response()->json([
+            'channels' => $channels,
+            'modules' => $modules,
+            'industries' => $industries,
+            'summary' => [
+                'total_companies' => $companies->count(),
+                'total_channels' => count($channels),
+                'total_modules' => count($modules),
+                'total_industries' => count($industries),
+                'pending_requests' => $pendingRequests->count(),
+            ],
+        ]);
     }
 
     public function updateCompanyFeatures(Request $request, int $id): JsonResponse

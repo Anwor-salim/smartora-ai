@@ -253,10 +253,11 @@ class WebhookController extends Controller
                 }
 
                 $text = trim((string) ($message['text'] ?? ''));
+                ['audio_url' => $igAudioUrl] = $this->extractMetaAttachmentUrls($message['attachments'] ?? []);
                 $senderId = (string) ($event['sender']['id'] ?? '');
                 $recipientId = (string) ($event['recipient']['id'] ?? $entryIgId);
 
-                if ($text === '' || $senderId === '') {
+                if (($text === '' && $igAudioUrl === '') || $senderId === '') {
                     continue;
                 }
 
@@ -272,6 +273,24 @@ class WebhookController extends Controller
 
                 // Double safety check against self-reply echo loops
                 if ($targetCompany->instagram_account_id && $senderId === (string) $targetCompany->instagram_account_id) {
+                    continue;
+                }
+
+                if ($text === '' && $igAudioUrl !== '') {
+                    $audioResult = $this->handleDirectAudioAttachment(
+                        $targetCompany,
+                        'Instagram',
+                        $igAudioUrl,
+                        $targetCompany->instagram_access_token,
+                        $targetCompany->isInstagramConnected(),
+                        fn (string $fallback) => $instagramService->sendDirectMessage($targetCompany, $senderId, $fallback)
+                    );
+                    if ($audioResult['aborted']) {
+                        continue;
+                    }
+                    $text = $audioResult['text'];
+                }
+                if ($text === '') {
                     continue;
                 }
 
@@ -390,6 +409,64 @@ class WebhookController extends Controller
     }
 
     /**
+     * Extract image and audio URLs from Meta Instagram/Messenger attachment arrays.
+     *
+     * @return array{image_url: string, audio_url: string}
+     */
+    protected function extractMetaAttachmentUrls(array $attachments): array
+    {
+        $imageUrl = '';
+        $audioUrl = '';
+
+        foreach ($attachments as $att) {
+            if (!is_array($att) || empty($att['payload']['url'])) {
+                continue;
+            }
+            $type = strtolower((string) ($att['type'] ?? ''));
+            if ($type === 'image' && $imageUrl === '') {
+                $imageUrl = (string) $att['payload']['url'];
+            } elseif ($type === 'audio' && $audioUrl === '') {
+                $audioUrl = (string) $att['payload']['url'];
+            }
+        }
+
+        return ['image_url' => $imageUrl, 'audio_url' => $audioUrl];
+    }
+
+    /**
+     * Transcribe an inbound audio attachment URL for Instagram or Messenger when voice_notes is enabled.
+     *
+     * @return array{aborted: bool, text: string}
+     */
+    protected function handleDirectAudioAttachment(
+        Company $company,
+        string $channelLabel,
+        string $audioUrl,
+        ?string $accessToken,
+        bool $canSendReply,
+        callable $sendReply
+    ): array {
+        if (!$company->hasModule('voice_notes')) {
+            return ['aborted' => false, 'text' => ''];
+        }
+
+        $tx = app(AudioTranscriptionService::class)->transcribeFromDirectUrl($company, $audioUrl, $accessToken);
+        if (!empty($tx['success']) && !empty($tx['text'])) {
+            return ['aborted' => false, 'text' => trim((string) $tx['text'])];
+        }
+
+        Log::warning("Inbound {$channelLabel} voice note could not be transcribed for company {$company->id}", [
+            'error' => $tx['error'] ?? null,
+        ]);
+
+        if ($canSendReply) {
+            $sendReply('عذراً، لم أتمكن من سماع الرسالة الصوتية بوضوح. يرجى كتابة رسالتك نصياً وسأخدمك فوراً.');
+        }
+
+        return ['aborted' => true, 'text' => ''];
+    }
+
+    /**
      * Official Meta Facebook Messenger Webhook Verification (GET).
      */
     public function verifyMessengerWebhook(Request $request, ?string $company = null): Response
@@ -454,6 +531,7 @@ class WebhookController extends Controller
             // Branch A: Direct Messages & Postbacks
             foreach (($entry['messaging'] ?? []) as $event) {
                 $text = '';
+                $fbAudioUrl = '';
 
                 if (isset($event['message']) && is_array($event['message'])) {
                     $message = $event['message'];
@@ -461,6 +539,7 @@ class WebhookController extends Controller
                         continue;
                     }
                     $text = trim((string) ($message['text'] ?? ($message['quick_reply']['payload'] ?? '')));
+                    ['audio_url' => $fbAudioUrl] = $this->extractMetaAttachmentUrls($message['attachments'] ?? []);
                 } elseif (isset($event['postback']) && is_array($event['postback'])) {
                     $text = trim((string) ($event['postback']['title'] ?? ($event['postback']['payload'] ?? '')));
                 } else {
@@ -470,7 +549,7 @@ class WebhookController extends Controller
                 $senderId = (string) ($event['sender']['id'] ?? '');
                 $recipientId = (string) ($event['recipient']['id'] ?? $entryPageId);
 
-                if ($text === '' || $senderId === '') {
+                if (($text === '' && $fbAudioUrl === '') || $senderId === '') {
                     continue;
                 }
 
@@ -486,6 +565,24 @@ class WebhookController extends Controller
 
                 // Safety check against self-reply echo loops
                 if ($targetCompany->messenger_page_id && $senderId === (string) $targetCompany->messenger_page_id) {
+                    continue;
+                }
+
+                if ($text === '' && $fbAudioUrl !== '') {
+                    $audioResult = $this->handleDirectAudioAttachment(
+                        $targetCompany,
+                        'Messenger',
+                        $fbAudioUrl,
+                        $targetCompany->messenger_access_token,
+                        $targetCompany->isMessengerConnected(),
+                        fn (string $fallback) => $messengerService->sendDirectMessage($targetCompany, $senderId, $fallback)
+                    );
+                    if ($audioResult['aborted']) {
+                        continue;
+                    }
+                    $text = $audioResult['text'];
+                }
+                if ($text === '') {
                     continue;
                 }
 

@@ -28,7 +28,7 @@ class AudioTranscriptionService
     }
 
     /**
-     * Normalize audio MIME types (strip codec params and map WhatsApp aliases to standard MIME types).
+     * Normalize audio MIME types (strip codec params and map WhatsApp/Meta aliases to standard MIME types).
      */
     public function normalizeMimeType(?string $mimeType): string
     {
@@ -36,11 +36,75 @@ class AudioTranscriptionService
 
         return match ($clean) {
             'audio/oga', 'audio/opus', 'application/ogg' => 'audio/ogg',
-            'audio/x-m4a', 'audio/m4a' => 'audio/mp4',
+            'audio/x-m4a', 'audio/m4a', 'audio/mp4a-latm', 'video/mp4' => 'audio/mp4',
             'audio/mp3' => 'audio/mpeg',
             'audio/x-wav' => 'audio/wav',
+            'audio/x-aac' => 'audio/aac',
             default => str_starts_with($clean, 'audio/') ? $clean : 'audio/ogg',
         };
+    }
+
+    /**
+     * Resolve an audio MIME type from explicit hint, HTTP Content-Type, URL extension, or file magic bytes.
+     */
+    protected function detectAudioMimeType(
+        string $bytes,
+        ?string $explicitMime,
+        ?string $headerMime,
+        string $url,
+        string $default = 'audio/mp4'
+    ): string {
+        $cleanExplicit = strtolower(trim(explode(';', (string) $explicitMime)[0]));
+        if ($cleanExplicit !== '' && (str_starts_with($cleanExplicit, 'audio/') || $cleanExplicit === 'application/ogg' || $cleanExplicit === 'video/mp4')) {
+            return $this->normalizeMimeType($cleanExplicit);
+        }
+
+        $cleanHeader = strtolower(trim(explode(';', (string) $headerMime)[0]));
+        if (
+            $cleanHeader !== ''
+            && !in_array($cleanHeader, ['application/octet-stream', 'binary/octet-stream'], true)
+            && (str_starts_with($cleanHeader, 'audio/') || $cleanHeader === 'application/ogg' || $cleanHeader === 'video/mp4')
+        ) {
+            return $this->normalizeMimeType($cleanHeader);
+        }
+
+        $path = strtolower((string) parse_url($url, PHP_URL_PATH));
+        if (preg_match('/\.(mp4|m4a)(?:$|\?)/', $path)) {
+            return 'audio/mp4';
+        }
+        if (str_ends_with($path, '.mp3')) {
+            return 'audio/mpeg';
+        }
+        if (preg_match('/\.(ogg|oga|opus)$/', $path)) {
+            return 'audio/ogg';
+        }
+        if (str_ends_with($path, '.wav')) {
+            return 'audio/wav';
+        }
+        if (str_ends_with($path, '.webm')) {
+            return 'audio/webm';
+        }
+        if (str_ends_with($path, '.aac')) {
+            return 'audio/aac';
+        }
+
+        if (strlen($bytes) >= 8 && substr($bytes, 4, 4) === 'ftyp') {
+            return 'audio/mp4';
+        }
+        if (str_starts_with($bytes, 'OggS')) {
+            return 'audio/ogg';
+        }
+        if (strlen($bytes) >= 12 && str_starts_with($bytes, 'RIFF') && substr($bytes, 8, 4) === 'WAVE') {
+            return 'audio/wav';
+        }
+        if (str_starts_with($bytes, 'ID3') || (strlen($bytes) >= 2 && (ord($bytes[0]) === 0xFF && (ord($bytes[1]) & 0xE0) === 0xE0))) {
+            return 'audio/mpeg';
+        }
+        if (str_starts_with($bytes, "\x1A\x45\xDF\xA3")) {
+            return 'audio/webm';
+        }
+
+        return $this->normalizeMimeType($default);
     }
 
     /**
@@ -220,6 +284,75 @@ class AudioTranscriptionService
             return $this->transcribeAudioBytes($company, $audioRes->body(), $detectedMime);
         } catch (\Throwable $e) {
             Log::warning("Meta audio transcription error for company {$company->id}: " . $e->getMessage());
+
+            return ['success' => false, 'text' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Download a direct audio attachment URL (e.g. Instagram DM or Facebook Messenger CDN) and transcribe it.
+     */
+    public function transcribeFromDirectUrl(
+        Company $company,
+        string $url,
+        ?string $bearerToken = null,
+        ?string $mimeType = null
+    ): array {
+        $url = trim($url);
+        if ($url === '' || !preg_match('#^https?://#i', $url)) {
+            return ['success' => false, 'text' => null, 'error' => 'Invalid audio URL'];
+        }
+
+        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+        $preferBearer = str_contains($host, 'graph.facebook.com') && !empty($bearerToken);
+
+        try {
+            $sendRequest = function (bool $useBearer) use ($url, $bearerToken) {
+                $req = Http::timeout(20)->connectTimeout(5);
+                if ($useBearer && !empty($bearerToken)) {
+                    $req = $req->withToken($bearerToken);
+                }
+
+                return $req->get($url);
+            };
+
+            $response = $sendRequest($preferBearer);
+
+            if ((!$response->successful() || $response->body() === '') && !$preferBearer && !empty($bearerToken)) {
+                $response = $sendRequest(true);
+            } elseif ((!$response->successful() || $response->body() === '') && $preferBearer) {
+                $response = $sendRequest(false);
+            }
+
+            if (!$response->successful() || $response->body() === '') {
+                Log::warning("Direct audio download failed for company {$company->id}", [
+                    'host' => $host,
+                    'status' => $response->status(),
+                ]);
+
+                return [
+                    'success' => false,
+                    'text' => null,
+                    'error' => 'Failed downloading audio attachment: HTTP ' . $response->status(),
+                ];
+            }
+
+            $body = $response->body();
+            if (strlen($body) > 15 * 1024 * 1024) {
+                return ['success' => false, 'text' => null, 'error' => 'Audio attachment exceeds 15MB limit'];
+            }
+
+            $detectedMime = $this->detectAudioMimeType(
+                $body,
+                $mimeType,
+                $response->header('Content-Type'),
+                $url,
+                'audio/mp4'
+            );
+
+            return $this->transcribeAudioBytes($company, $body, $detectedMime);
+        } catch (\Throwable $e) {
+            Log::warning("Direct audio transcription error for company {$company->id}: " . $e->getMessage());
 
             return ['success' => false, 'text' => null, 'error' => $e->getMessage()];
         }

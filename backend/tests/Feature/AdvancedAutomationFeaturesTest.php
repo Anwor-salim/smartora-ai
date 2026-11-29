@@ -29,12 +29,16 @@ class AdvancedAutomationFeaturesTest extends TestCase
         parent::setUp();
         putenv('GEMINI_API_KEY=');
         putenv('OPENAI_API_KEY=');
+        putenv('META_INSTAGRAM_APP_SECRET=');
+        putenv('META_MESSENGER_APP_SECRET=');
     }
 
     protected function tearDown(): void
     {
         putenv('GEMINI_API_KEY=');
         putenv('OPENAI_API_KEY=');
+        putenv('META_INSTAGRAM_APP_SECRET=');
+        putenv('META_MESSENGER_APP_SECRET=');
         parent::tearDown();
     }
 
@@ -554,5 +558,235 @@ class AdvancedAutomationFeaturesTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('transcribed_text', 'مرحباً أريد طلب منتج')
             ->assertJsonPath('engine', 'gemini');
+    }
+
+    public function test_instagram_voice_note_transcription_respects_permission_and_replies(): void
+    {
+        $company = Company::create([
+            'name' => 'بوتيك إنستغرام الصوتي',
+            'slug' => 'ig-voice-shop',
+            'industry_type' => 'store',
+            'enabled_channels' => ['instagram'],
+            'enabled_modules' => ['catalog'],
+            'instagram_account_id' => '17841400000111',
+            'instagram_access_token' => 'EAAG_IG_VOICE_TOKEN',
+            'instagram_status' => 'connected',
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => [
+                'gemini_api_key' => 'AIzaFakeVoiceKey1234567890123456',
+            ],
+        ]);
+
+        CatalogItem::create([
+            'company_id' => $company->id,
+            'name' => 'عطر فاخر',
+            'price' => 250,
+            'currency' => 'ر.س',
+            'is_available' => true,
+        ]);
+
+        Http::fake([
+            'https://cdn.fbsbx.com/ok/*' => Http::response("\x00\x00\x00\x18ftypisomFAKE_MP4_AUDIO", 200, ['Content-Type' => 'application/octet-stream']),
+            'https://cdn.fbsbx.com/fail/*' => Http::response('Not Found', 404),
+            'https://generativelanguage.googleapis.com/*' => function ($request) {
+                $parts = data_get($request->data(), 'contents.0.parts', []);
+                $isAudio = collect($parts)->contains(fn ($p) => isset($p['inline_data']));
+                $replyText = $isAudio ? 'كم سعر عطر فاخر؟' : 'سعر عطر فاخر هو 250 ر.س.';
+
+                return Http::response([
+                    'candidates' => [
+                        [
+                            'content' => [
+                                'parts' => [
+                                    ['text' => $replyText],
+                                ],
+                            ],
+                        ],
+                    ],
+                ], 200);
+            },
+            'https://graph.facebook.com/*/9988112233*' => Http::response([
+                'username' => 'sara_ig',
+                'name' => 'سارة',
+            ], 200),
+            'https://graph.facebook.com/*/17841400000111/messages' => Http::response([
+                'recipient_id' => '9988112233',
+                'message_id' => 'ig_mid_1',
+            ], 200),
+        ]);
+
+        $buildPayload = fn (string $audioUrl) => [
+            'object' => 'instagram',
+            'entry' => [
+                [
+                    'id' => '17841400000111',
+                    'messaging' => [
+                        [
+                            'sender' => ['id' => '9988112233'],
+                            'recipient' => ['id' => '17841400000111'],
+                            'message' => [
+                                'mid' => 'ig_audio_mid_1',
+                                'attachments' => [
+                                    [
+                                        'type' => 'audio',
+                                        'payload' => ['url' => $audioUrl],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        // 1. Disabled voice_notes module -> ignored, no Graph API message sent
+        $this->postJson('/api/webhook/instagram', $buildPayload('https://cdn.fbsbx.com/ok/voice.mp4'))
+            ->assertStatus(200)
+            ->assertJsonPath('status', 'success');
+
+        Http::assertNotSent(fn ($req) => str_contains($req->url(), '/17841400000111/messages'));
+
+        // 2. Enabled voice_notes -> transcribes MP4 audio (magic bytes), answers price 250 via DM
+        $company->enableFeature('module', 'voice_notes');
+
+        $this->postJson('/api/webhook/instagram', $buildPayload('https://cdn.fbsbx.com/ok/voice.mp4'))
+            ->assertStatus(200)
+            ->assertJsonPath('status', 'success');
+
+        $this->assertDatabaseHas('conversations', [
+            'company_id' => $company->id,
+            'channel' => 'instagram',
+            'customer_phone' => 'ig:9988112233',
+        ]);
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), '/17841400000111/messages')
+            && str_contains((string) ($req['message']['text'] ?? ''), '250'));
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'generativelanguage.googleapis.com')
+            && ($req['contents'][0]['parts'][1]['inline_data']['mime_type'] ?? null) === 'audio/mp4');
+
+        // 3. Audio download failure -> sends friendly Arabic fallback DM
+        $this->postJson('/api/webhook/instagram', $buildPayload('https://cdn.fbsbx.com/fail/voice.mp4'))
+            ->assertStatus(200)
+            ->assertJsonPath('status', 'success');
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), '/17841400000111/messages')
+            && str_contains((string) ($req['message']['text'] ?? ''), 'لم أتمكن من سماع الرسالة الصوتية'));
+    }
+
+    public function test_messenger_voice_note_transcription_respects_permission_and_replies(): void
+    {
+        $company = Company::create([
+            'name' => 'متجر ماسنجر الصوتي',
+            'slug' => 'fb-voice-shop',
+            'industry_type' => 'store',
+            'enabled_channels' => ['messenger'],
+            'enabled_modules' => ['catalog'],
+            'messenger_page_id' => '100000999888',
+            'messenger_access_token' => 'EAAG_FB_VOICE_TOKEN',
+            'messenger_status' => 'connected',
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => [
+                'gemini_api_key' => 'AIzaFakeVoiceKey1234567890123456',
+            ],
+        ]);
+
+        CatalogItem::create([
+            'company_id' => $company->id,
+            'name' => 'ساعة ذكية',
+            'price' => 320,
+            'currency' => 'ر.س',
+            'is_available' => true,
+        ]);
+
+        Http::fake([
+            'https://cdn.fbsbx.com/ok/*' => Http::response("\x00\x00\x00\x18ftypisomFAKE_MP4_AUDIO", 200, ['Content-Type' => 'application/octet-stream']),
+            'https://cdn.fbsbx.com/fail/*' => Http::response('Not Found', 404),
+            'https://generativelanguage.googleapis.com/*' => function ($request) {
+                $parts = data_get($request->data(), 'contents.0.parts', []);
+                $isAudio = collect($parts)->contains(fn ($p) => isset($p['inline_data']));
+                $replyText = $isAudio ? 'كم سعر ساعة ذكية؟' : 'سعر ساعة ذكية هو 320 ر.س.';
+
+                return Http::response([
+                    'candidates' => [
+                        [
+                            'content' => [
+                                'parts' => [
+                                    ['text' => $replyText],
+                                ],
+                            ],
+                        ],
+                    ],
+                ], 200);
+            },
+            'https://graph.facebook.com/*/7766554433*' => Http::response([
+                'name' => 'خالد عمر',
+            ], 200),
+            'https://graph.facebook.com/*/100000999888/messages' => Http::response([
+                'recipient_id' => '7766554433',
+                'message_id' => 'fb_mid_1',
+            ], 200),
+        ]);
+
+        $buildPayload = fn (string $audioUrl) => [
+            'object' => 'page',
+            'entry' => [
+                [
+                    'id' => '100000999888',
+                    'messaging' => [
+                        [
+                            'sender' => ['id' => '7766554433'],
+                            'recipient' => ['id' => '100000999888'],
+                            'message' => [
+                                'mid' => 'fb_audio_mid_1',
+                                'attachments' => [
+                                    [
+                                        'type' => 'audio',
+                                        'payload' => ['url' => $audioUrl],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        // 1. Disabled voice_notes module -> ignored, no Graph API message sent
+        $this->postJson('/api/webhook/messenger', $buildPayload('https://cdn.fbsbx.com/ok/voice.mp4'))
+            ->assertStatus(200)
+            ->assertJsonPath('status', 'success');
+
+        Http::assertNotSent(fn ($req) => str_contains($req->url(), '/100000999888/messages'));
+
+        // 2. Enabled voice_notes -> transcribes MP4 audio, creates messenger conversation, answers price 320
+        $company->enableFeature('module', 'voice_notes');
+
+        $this->postJson('/api/webhook/messenger', $buildPayload('https://cdn.fbsbx.com/ok/voice.mp4'))
+            ->assertStatus(200)
+            ->assertJsonPath('status', 'success');
+
+        $this->assertDatabaseHas('conversations', [
+            'company_id' => $company->id,
+            'channel' => 'messenger',
+            'customer_phone' => 'fb:7766554433',
+        ]);
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), '/100000999888/messages')
+            && str_contains((string) ($req['message']['text'] ?? ''), '320'));
+
+        // 3. Audio download failure -> sends friendly Arabic fallback DM
+        $this->postJson('/api/webhook/messenger', $buildPayload('https://cdn.fbsbx.com/fail/voice.mp4'))
+            ->assertStatus(200)
+            ->assertJsonPath('status', 'success');
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), '/100000999888/messages')
+            && str_contains((string) ($req['message']['text'] ?? ''), 'لم أتمكن من سماع الرسالة الصوتية'));
     }
 }

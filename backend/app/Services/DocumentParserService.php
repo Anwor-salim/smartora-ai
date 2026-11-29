@@ -21,8 +21,11 @@ class DocumentParserService
 
         return match ($extension) {
             'xlsx' => $this->parseXlsx($filePath),
+            'xls' => $this->parseXls($filePath),
             'csv' => $this->parseCsv($filePath),
             'pdf' => $this->parsePdf($filePath),
+            'docx' => $this->parseDocx($filePath),
+            'doc' => $this->parseDoc($filePath),
             'txt', 'text', 'json' => $this->parsePlainText($filePath),
             default => [
                 'text' => file_get_contents($filePath) ?: '',
@@ -431,5 +434,231 @@ class DocumentParserService
             'data' => [],
             'total_items' => 1,
         ];
+    }
+
+    /**
+     * Parse Word (.docx) paragraphs and tables into clean text and structured rows.
+     */
+    protected function parseDocx(string $filePath): array
+    {
+        $zip = new ZipArchive();
+        if ($zip->open($filePath) !== true) {
+            throw new Exception('Unable to open Word (.docx) file.');
+        }
+
+        $docXml = $zip->getFromName('word/document.xml');
+        $zip->close();
+
+        if ($docXml === false || trim($docXml) === '') {
+            throw new Exception('Word (.docx) file has no readable document body.');
+        }
+
+        $dom = new \DOMDocument();
+        libxml_use_internal_errors(true);
+        $loaded = $dom->loadXML($docXml);
+        libxml_clear_errors();
+        if (!$loaded) {
+            throw new Exception('Failed parsing Word (.docx) XML content.');
+        }
+
+        $xpath = new \DOMXPath($dom);
+        $xpath->registerNamespace('w', 'http://schemas.openxmlformats.org/wordprocessingml/2006/main');
+
+        $tableRows = [];
+        foreach ($xpath->query('//w:tbl/w:tr') ?: [] as $tr) {
+            $cells = [];
+            foreach ($xpath->query('./w:tc', $tr) ?: [] as $tc) {
+                $cellParts = [];
+                foreach ($xpath->query('.//w:t', $tc) ?: [] as $t) {
+                    $cellParts[] = $t->textContent;
+                }
+                $cells[] = trim(preg_replace('/\s+/u', ' ', implode(' ', $cellParts)) ?? '');
+            }
+            if (array_filter($cells, fn ($c) => $c !== '')) {
+                $tableRows[] = $cells;
+            }
+        }
+
+        $paragraphLines = [];
+        foreach ($xpath->query('//w:body/w:p') ?: [] as $p) {
+            $pParts = [];
+            foreach ($xpath->query('.//w:t', $p) ?: [] as $t) {
+                $pParts[] = $t->textContent;
+            }
+            $line = trim(preg_replace('/\s+/u', ' ', implode('', $pParts)) ?? '');
+            if ($line !== '') {
+                $paragraphLines[] = $line;
+            }
+        }
+
+        $structuredData = $this->rowsToStructuredData($tableRows);
+        $textLines = $paragraphLines;
+        foreach ($tableRows as $r) {
+            $textLines[] = implode(' | ', array_filter($r, fn ($c) => $c !== ''));
+        }
+
+        return [
+            'text' => implode("\n", $textLines),
+            'data' => $structuredData,
+            'total_items' => !empty($structuredData) ? count($structuredData) : count($paragraphLines),
+        ];
+    }
+
+    /**
+     * Best-effort parser for legacy binary .doc files (also handles .docx or HTML renamed as .doc).
+     */
+    protected function parseDoc(string $filePath): array
+    {
+        $raw = file_get_contents($filePath) ?: '';
+        if (str_starts_with($raw, 'PK')) {
+            return $this->parseDocx($filePath);
+        }
+
+        if (stripos($raw, '<html') !== false || stripos($raw, '<table') !== false) {
+            return $this->parseHtmlTables($raw);
+        }
+
+        // Extract UTF-16LE Arabic/Latin text runs from legacy Word binary stream
+        $utf16Text = '';
+        if (preg_match_all('/(?:[\x20-\x7E]\x00|[\x00-\xFF]\x06)+/', $raw, $matches)) {
+            $chunks = [];
+            foreach ($matches[0] as $bin) {
+                if (strlen($bin) >= 6) {
+                    $conv = @mb_convert_encoding($bin, 'UTF-8', 'UTF-16LE');
+                    if (is_string($conv) && trim($conv) !== '') {
+                        $chunks[] = trim($conv);
+                    }
+                }
+            }
+            $utf16Text = implode("\n", $chunks);
+        }
+
+        $text = trim($utf16Text) !== '' ? $utf16Text : trim(preg_replace('/[^\P{C}\n\r\t]+/u', ' ', $raw) ?? '');
+
+        return [
+            'text' => $text,
+            'data' => [],
+            'total_items' => $text !== '' ? 1 : 0,
+        ];
+    }
+
+    /**
+     * Parse .xls files (handles XLSX-zip, SpreadsheetML XML, HTML tables, TSV/CSV, or binary text fallback).
+     */
+    protected function parseXls(string $filePath): array
+    {
+        $raw = file_get_contents($filePath) ?: '';
+        if (str_starts_with($raw, 'PK')) {
+            return $this->parseXlsx($filePath);
+        }
+
+        if (stripos($raw, '<html') !== false || stripos($raw, '<table') !== false) {
+            return $this->parseHtmlTables($raw);
+        }
+
+        if (stripos($raw, '<Workbook') !== false || stripos($raw, '<Row') !== false) {
+            $dom = new \DOMDocument();
+            libxml_use_internal_errors(true);
+            $ok = $dom->loadXML($raw);
+            libxml_clear_errors();
+            if ($ok) {
+                $rows = [];
+                foreach ($dom->getElementsByTagName('Row') as $rowEl) {
+                    $cells = [];
+                    foreach ($rowEl->getElementsByTagName('Cell') as $cellEl) {
+                        $cells[] = trim($cellEl->textContent);
+                    }
+                    if (array_filter($cells, fn ($c) => $c !== '')) {
+                        $rows[] = $cells;
+                    }
+                }
+                $structured = $this->rowsToStructuredData($rows);
+                $text = implode("\n", array_map(fn ($r) => implode(' | ', $r), $rows));
+
+                return [
+                    'text' => $text,
+                    'data' => $structured,
+                    'total_items' => count($structured),
+                ];
+            }
+        }
+
+        // Plain delimited fallback if tab/comma separated
+        if (!str_contains(substr($raw, 0, 512), "\x00")) {
+            return $this->parseCsv($filePath);
+        }
+
+        return $this->parseDoc($filePath);
+    }
+
+    /**
+     * Extract HTML <table> rows into structured data & text.
+     */
+    protected function parseHtmlTables(string $html): array
+    {
+        $dom = new \DOMDocument();
+        libxml_use_internal_errors(true);
+        $dom->loadHTML('<?xml encoding="UTF-8">' . $html);
+        libxml_clear_errors();
+
+        $rows = [];
+        foreach ($dom->getElementsByTagName('tr') as $tr) {
+            $cells = [];
+            foreach ($tr->childNodes as $child) {
+                if ($child instanceof \DOMElement && in_array(strtolower($child->tagName), ['td', 'th'], true)) {
+                    $cells[] = trim(preg_replace('/\s+/u', ' ', $child->textContent) ?? '');
+                }
+            }
+            if (array_filter($cells, fn ($c) => $c !== '')) {
+                $rows[] = $cells;
+            }
+        }
+
+        $structured = $this->rowsToStructuredData($rows);
+        $text = !empty($rows)
+            ? implode("\n", array_map(fn ($r) => implode(' | ', $r), $rows))
+            : trim(strip_tags($html));
+
+        return [
+            'text' => $text,
+            'data' => $structured,
+            'total_items' => !empty($structured) ? count($structured) : ($text !== '' ? 1 : 0),
+        ];
+    }
+
+    /**
+     * Convert raw 2D table rows (first row = headers) into associative array rows.
+     */
+    protected function rowsToStructuredData(array $rawRows): array
+    {
+        if (count($rawRows) < 2) {
+            return [];
+        }
+
+        $headers = array_map(fn ($h) => trim((string) $h), array_shift($rawRows));
+        if (empty(array_filter($headers, fn ($h) => $h !== ''))) {
+            return [];
+        }
+
+        $structured = [];
+        foreach ($rawRows as $row) {
+            $item = [];
+            $hasValue = false;
+            foreach ($headers as $idx => $header) {
+                if ($header === '') {
+                    continue;
+                }
+                $val = trim((string) ($row[$idx] ?? ''));
+                if ($val !== '') {
+                    $hasValue = true;
+                }
+                $item[$header] = $val;
+            }
+            if ($hasValue) {
+                $structured[] = $item;
+            }
+        }
+
+        return $structured;
     }
 }

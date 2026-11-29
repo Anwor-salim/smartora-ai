@@ -18,12 +18,14 @@ class CatalogItem extends Model
         'price',
         'currency',
         'description',
+        'extra_fields',
         'is_available',
         'sort_order',
     ];
 
     protected $casts = [
         'price' => 'float',
+        'extra_fields' => 'array',
         'is_available' => 'boolean',
         'sort_order' => 'integer',
     ];

@@ -167,6 +167,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Catalog Module
         Route::get('/catalog', [CompanyModulesController::class, 'catalog']);
+        Route::get('/catalog/settings', [CompanyModulesController::class, 'catalogSettings']);
+        Route::put('/catalog/settings', [CompanyModulesController::class, 'updateCatalogSettings']);
+        Route::post('/catalog/import/preview', [CompanyModulesController::class, 'previewCatalogImport']);
+        Route::post('/catalog/import', [CompanyModulesController::class, 'confirmCatalogImport']);
         Route::post('/catalog', [CompanyModulesController::class, 'createCatalogItem']);
         Route::put('/catalog/{id}', [CompanyModulesController::class, 'updateCatalogItem']);
         Route::delete('/catalog/{id}', [CompanyModulesController::class, 'deleteCatalogItem']);

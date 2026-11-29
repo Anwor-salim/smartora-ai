@@ -1296,13 +1296,28 @@ class AiChatService
             return '';
         }
 
+        $customFieldLabels = [];
+        foreach (\App\Support\CatalogSettings::customFields($company) as $cf) {
+            $customFieldLabels[$cf['key']] = $cf['label'];
+        }
+
         $lines = ["\n--- كتالوج المنتجات والخدمات والأسعار المعتمد ---"];
         foreach ($items as $item) {
             $cat = $item->category ? "[{$item->category}] " : '';
             $avail = $item->is_available ? 'متوفر' : 'غير متوفر حالياً';
             $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
             $desc = $item->description ? " — {$item->description}" : '';
-            $lines[] = "- {$cat}{$item->name}: {$price} {$item->currency} ({$avail}){$desc}";
+            $extraParts = [];
+            if (is_array($item->extra_fields)) {
+                foreach ($item->extra_fields as $ek => $ev) {
+                    if (trim((string) $ev) !== '') {
+                        $elbl = $customFieldLabels[$ek] ?? $ek;
+                        $extraParts[] = "{$elbl}: {$ev}";
+                    }
+                }
+            }
+            $extraStr = !empty($extraParts) ? ' (' . implode(' | ', $extraParts) . ')' : '';
+            $lines[] = "- {$cat}{$item->name}: {$price} {$item->currency} ({$avail}){$extraStr}{$desc}";
         }
 
         return implode("\n", $lines);
@@ -2948,10 +2963,23 @@ class AiChatService
                 if ($matchedCatalog->isNotEmpty() || $isCatalogAsk) {
                     $toShow = $matchedCatalog->isNotEmpty() ? $matchedCatalog->take(10) : $catalogItems->take(10);
                     $lines = [$matchedCatalog->isNotEmpty() ? "📋 **تفاصيل الأسعار والتوفر من كتالوج {$company->name}:**" : "🛍️ **أبرز المنتجات والخدمات المتوفرة في {$company->name}:**"];
+                    $customLabels = [];
+                    foreach (\App\Support\CatalogSettings::customFields($company) as $cf) {
+                        $customLabels[$cf['key']] = $cf['label'];
+                    }
                     foreach ($toShow as $it) {
                         $price = rtrim(rtrim(number_format((float) $it->price, 2, '.', ''), '0'), '.');
                         $avail = $it->is_available ? 'متوفر ✅' : 'غير متوفر ❌';
-                        $lines[] = "• **{$it->name}** — {$price} {$it->currency} ({$avail})";
+                        $extraBits = [];
+                        if (is_array($it->extra_fields)) {
+                            foreach ($it->extra_fields as $ek => $ev) {
+                                if (trim((string) $ev) !== '') {
+                                    $extraBits[] = ($customLabels[$ek] ?? $ek) . ': ' . $ev;
+                                }
+                            }
+                        }
+                        $extraLine = !empty($extraBits) ? ' — ' . implode('، ', $extraBits) : '';
+                        $lines[] = "• **{$it->name}** — {$price} {$it->currency} ({$avail}){$extraLine}";
                     }
                     if ($company->hasModule('orders')) {
                         $lines[] = "\nلطلب أي صنف أرسل «أبغى أطلب» مع اسم الصنف والكمية.";

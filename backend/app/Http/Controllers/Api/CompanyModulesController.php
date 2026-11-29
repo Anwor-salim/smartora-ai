@@ -13,7 +13,9 @@ use App\Models\Lead;
 use App\Models\Order;
 use App\Models\SystemNotification;
 use App\Services\AutomationService;
+use App\Services\CatalogImportService;
 use App\Services\ChannelMessageService;
+use App\Support\CatalogSettings;
 use App\Support\ComplaintSettings;
 use App\Support\FeatureCatalog;
 use Carbon\Carbon;
@@ -810,7 +812,180 @@ class CompanyModulesController extends Controller
             'items' => $filtered->all(),
             'counts' => $counts,
             'categories' => $categories,
+            'settings' => CatalogSettings::forCompany($company),
         ]);
+    }
+
+    public function catalogSettings(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        return response()->json(CatalogSettings::forCompany($company));
+    }
+
+    public function updateCatalogSettings(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'fields' => 'required|array|min:1|max:20',
+            'fields.*.key' => 'nullable|string|max:60',
+            'fields.*.label' => 'required|string|max:100',
+            'fields.*.type' => 'nullable|in:text,number,textarea',
+            'fields.*.required' => 'nullable|boolean',
+            'fields.*.enabled' => 'nullable|boolean',
+            'fields.*.placeholder' => 'nullable|string|max:200',
+            'fields.*.aliases' => 'nullable|string|max:300',
+            'default_currency' => 'nullable|string|max:20',
+        ]);
+
+        $sanitizedFields = CatalogSettings::sanitizeFields($validated['fields']);
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $settings['catalog_fields'] = $sanitizedFields;
+        if (array_key_exists('default_currency', $validated)) {
+            $settings['catalog_default_currency'] = trim((string) ($validated['default_currency'] ?? '')) ?: 'ر.س';
+        }
+
+        $company->update(['settings' => $settings]);
+
+        return response()->json([
+            'message' => 'تم حفظ إعدادات حقول الكتالوج بنجاح!',
+            ...CatalogSettings::forCompany($company->fresh()),
+        ]);
+    }
+
+    public function previewCatalogImport(Request $request, CatalogImportService $importer): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $request->validate([
+            'file' => 'required|file|max:10240',
+        ]);
+
+        $file = $request->file('file');
+        $ext = strtolower((string) $file->getClientOriginalExtension());
+        $allowed = ['pdf', 'xlsx', 'xls', 'csv', 'docx', 'doc', 'txt'];
+        if (!in_array($ext, $allowed, true)) {
+            return response()->json([
+                'message' => 'صيغة الملف غير مدعومة. الصيغ المدعومة: PDF, Excel (xlsx/xls/csv), Word (docx/doc), TXT.',
+            ], 422);
+        }
+
+        try {
+            $result = $importer->extractFromFile($company, $file->getRealPath(), $ext);
+
+            return response()->json([
+                'file_name' => $file->getClientOriginalName(),
+                'extension' => $ext,
+                'items' => $result['items'],
+                'count' => count($result['items']),
+                'mode' => $result['mode'],
+                'warnings' => $result['warnings'],
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => 'تعذر قراءة الملف: ' . $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    public function confirmCatalogImport(Request $request, CatalogImportService $importer): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $cfg = CatalogSettings::forCompany($company);
+        $enabledFields = array_values(array_filter($cfg['fields'], fn (array $f) => !empty($f['enabled'])));
+        $defaultCurrency = $cfg['default_currency'];
+
+        $replaceExisting = $request->boolean('replace_existing', false);
+        $rawItems = [];
+
+        if ($request->hasFile('file')) {
+            $file = $request->file('file');
+            $ext = strtolower((string) $file->getClientOriginalExtension());
+            $allowed = ['pdf', 'xlsx', 'xls', 'csv', 'docx', 'doc', 'txt'];
+            if (!in_array($ext, $allowed, true)) {
+                return response()->json([
+                    'message' => 'صيغة الملف غير مدعومة. الصيغ المدعومة: PDF, Excel (xlsx/xls/csv), Word (docx/doc), TXT.',
+                ], 422);
+            }
+            $extracted = $importer->extractFromFile($company, $file->getRealPath(), $ext);
+            $rawItems = $extracted['items'];
+        } else {
+            $validated = $request->validate([
+                'items' => 'required|array|min:1|max:500',
+                'replace_existing' => 'nullable|boolean',
+            ]);
+            $rawItems = $validated['items'];
+        }
+
+        $normalizedList = [];
+        foreach ($rawItems as $raw) {
+            if (!is_array($raw)) {
+                continue;
+            }
+            $norm = $importer->normalizeItem($raw, $enabledFields, $defaultCurrency);
+            if ($norm !== null) {
+                $normalizedList[] = $norm;
+            }
+        }
+
+        if (empty($normalizedList)) {
+            return response()->json([
+                'message' => 'لم يتم العثور على أصناف صالحة للاستيراد.',
+            ], 422);
+        }
+
+        if ($replaceExisting) {
+            CatalogItem::where('company_id', $company->id)->delete();
+        }
+
+        $nextOrder = (int) (CatalogItem::where('company_id', $company->id)->max('sort_order') ?? 0) + 1;
+        $created = [];
+        foreach ($normalizedList as $row) {
+            $created[] = CatalogItem::create([
+                'company_id' => $company->id,
+                'name' => $row['name'],
+                'category' => $row['category'],
+                'sku' => $row['sku'],
+                'price' => $row['price'],
+                'currency' => $row['currency'],
+                'description' => $row['description'],
+                'extra_fields' => !empty($row['extra_fields']) ? $row['extra_fields'] : null,
+                'is_available' => $row['is_available'],
+                'sort_order' => $nextOrder++,
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'تم استيراد ' . count($created) . ' صنف إلى الكتالوج بنجاح!',
+            'imported_count' => count($created),
+            'items' => $created,
+        ], 201);
     }
 
     public function createCatalogItem(Request $request): JsonResponse
@@ -823,6 +998,7 @@ class CompanyModulesController extends Controller
             return $resp;
         }
 
+        $cfg = CatalogSettings::forCompany($company);
         $validated = $request->validate([
             'name' => 'required|string|max:180',
             'category' => 'nullable|string|max:100',
@@ -830,9 +1006,24 @@ class CompanyModulesController extends Controller
             'price' => 'required|numeric|min:0',
             'currency' => 'nullable|string|max:20',
             'description' => 'nullable|string|max:1000',
+            'extra_fields' => 'nullable|array',
             'is_available' => 'nullable|boolean',
             'sort_order' => 'nullable|integer|min:0',
         ]);
+
+        $extraIn = is_array($validated['extra_fields'] ?? null) ? $validated['extra_fields'] : [];
+        $extraClean = [];
+        foreach (CatalogSettings::customFields($company) as $cf) {
+            $val = trim((string) ($extraIn[$cf['key']] ?? ''));
+            if (!empty($cf['required']) && $val === '') {
+                return response()->json([
+                    'message' => "الحقل «{$cf['label']}» مطلوب حسب إعدادات الكتالوج.",
+                ], 422);
+            }
+            if ($val !== '') {
+                $extraClean[$cf['key']] = mb_substr($val, 0, 500);
+            }
+        }
 
         $item = CatalogItem::create([
             'company_id' => $company->id,
@@ -840,8 +1031,9 @@ class CompanyModulesController extends Controller
             'category' => !empty($validated['category']) ? trim($validated['category']) : null,
             'sku' => !empty($validated['sku']) ? trim($validated['sku']) : null,
             'price' => (float) $validated['price'],
-            'currency' => !empty($validated['currency']) ? trim($validated['currency']) : 'ر.س',
+            'currency' => !empty($validated['currency']) ? trim($validated['currency']) : $cfg['default_currency'],
             'description' => !empty($validated['description']) ? trim($validated['description']) : null,
+            'extra_fields' => !empty($extraClean) ? $extraClean : null,
             'is_available' => $validated['is_available'] ?? true,
             'sort_order' => (int) ($validated['sort_order'] ?? 0),
         ]);
@@ -871,9 +1063,22 @@ class CompanyModulesController extends Controller
             'price' => 'sometimes|required|numeric|min:0',
             'currency' => 'nullable|string|max:20',
             'description' => 'nullable|string|max:1000',
+            'extra_fields' => 'nullable|array',
             'is_available' => 'nullable|boolean',
             'sort_order' => 'nullable|integer|min:0',
         ]);
+
+        $extraClean = is_array($item->extra_fields) ? $item->extra_fields : [];
+        if (array_key_exists('extra_fields', $validated)) {
+            $extraIn = is_array($validated['extra_fields']) ? $validated['extra_fields'] : [];
+            $extraClean = [];
+            foreach (CatalogSettings::customFields($company) as $cf) {
+                $val = trim((string) ($extraIn[$cf['key']] ?? ''));
+                if ($val !== '') {
+                    $extraClean[$cf['key']] = mb_substr($val, 0, 500);
+                }
+            }
+        }
 
         $item->update([
             'name' => isset($validated['name']) ? trim($validated['name']) : $item->name,
@@ -882,6 +1087,7 @@ class CompanyModulesController extends Controller
             'price' => array_key_exists('price', $validated) ? (float) $validated['price'] : $item->price,
             'currency' => array_key_exists('currency', $validated) ? (trim((string) ($validated['currency'] ?? '')) ?: 'ر.س') : $item->currency,
             'description' => array_key_exists('description', $validated) ? (trim((string) ($validated['description'] ?? '')) ?: null) : $item->description,
+            'extra_fields' => !empty($extraClean) ? $extraClean : null,
             'is_available' => array_key_exists('is_available', $validated) ? (bool) $validated['is_available'] : $item->is_available,
             'sort_order' => array_key_exists('sort_order', $validated) ? (int) $validated['sort_order'] : $item->sort_order,
         ]);

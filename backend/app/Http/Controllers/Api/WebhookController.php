@@ -8,6 +8,7 @@ use App\Models\Conversation;
 use App\Services\AiChatService;
 use App\Services\AudioTranscriptionService;
 use App\Services\InstagramService;
+use App\Services\MediaAttachmentService;
 use App\Services\MessengerService;
 use App\Services\MetaWhatsAppService;
 use App\Services\WahaWhatsAppService;
@@ -138,6 +139,7 @@ class WebhookController extends Controller
 
                     $text = '';
                     $isVoiceNote = false;
+                    $mediaAttachment = null;
                     if (($msg['type'] ?? '') === 'text') {
                         $text = $msg['text']['body'] ?? '';
                     } elseif (($msg['type'] ?? '') === 'button') {
@@ -145,6 +147,14 @@ class WebhookController extends Controller
                     } elseif (($msg['type'] ?? '') === 'interactive') {
                         $text = $msg['interactive']['button_reply']['title']
                             ?? ($msg['interactive']['list_reply']['title'] ?? '');
+                    } elseif (($msg['type'] ?? '') === 'image') {
+                        $mediaId = (string) ($msg['image']['id'] ?? '');
+                        $mimeType = (string) ($msg['image']['mime_type'] ?? 'image/jpeg');
+                        $mediaAttachment = app(MediaAttachmentService::class)->storeFromMetaWhatsApp($targetCompany, $mediaId, $mimeType);
+                        $text = trim((string) ($msg['image']['caption'] ?? ''));
+                        if ($text === '' && $mediaAttachment !== null) {
+                            $text = '[مرفق صورة إيصال]';
+                        }
                     } elseif (($msg['type'] ?? '') === 'audio' && $targetCompany->hasModule('voice_notes')) {
                         $mediaId = (string) ($msg['audio']['id'] ?? '');
                         $mimeType = (string) ($msg['audio']['mime_type'] ?? 'audio/ogg');
@@ -162,11 +172,11 @@ class WebhookController extends Controller
                         }
                     }
 
-                    if (empty(trim($text))) {
+                    if (empty(trim($text)) && $mediaAttachment === null) {
                         continue;
                     }
 
-                    $result = $this->aiChatService->handleCustomerMessage($targetCompany, $from, trim($text));
+                    $result = $this->aiChatService->handleCustomerMessage($targetCompany, $from, trim($text), 'whatsapp', null, $mediaAttachment);
 
                     if (!empty($result['reply'])) {
                         $metaService->sendText($targetCompany, $from, $result['reply']);
@@ -253,11 +263,13 @@ class WebhookController extends Controller
                 }
 
                 $text = trim((string) ($message['text'] ?? ''));
-                ['audio_url' => $igAudioUrl] = $this->extractMetaAttachmentUrls($message['attachments'] ?? []);
+                ['image_url' => $igImageUrl, 'audio_url' => $igAudioUrl] = $this->extractMetaAttachmentUrls(
+                    $message['attachments'] ?? []
+                );
                 $senderId = (string) ($event['sender']['id'] ?? '');
                 $recipientId = (string) ($event['recipient']['id'] ?? $entryIgId);
 
-                if (($text === '' && $igAudioUrl === '') || $senderId === '') {
+                if (($text === '' && $igImageUrl === '' && $igAudioUrl === '') || $senderId === '') {
                     continue;
                 }
 
@@ -290,6 +302,18 @@ class WebhookController extends Controller
                     }
                     $text = $audioResult['text'];
                 }
+
+                $mediaAttachment = null;
+                if ($igImageUrl !== '') {
+                    $mediaAttachment = app(MediaAttachmentService::class)->storeFromDirectUrl(
+                        $targetCompany,
+                        $igImageUrl,
+                        $targetCompany->instagram_access_token
+                    );
+                    if ($text === '' && $mediaAttachment !== null) {
+                        $text = '[مرفق صورة إيصال]';
+                    }
+                }
                 if ($text === '') {
                     continue;
                 }
@@ -307,7 +331,8 @@ class WebhookController extends Controller
                     'ig:' . $senderId,
                     $text,
                     'instagram',
-                    $senderLabel
+                    $senderLabel,
+                    $mediaAttachment
                 );
 
                 if (!empty($result['reply']) && $targetCompany->isInstagramConnected()) {
@@ -531,6 +556,7 @@ class WebhookController extends Controller
             // Branch A: Direct Messages & Postbacks
             foreach (($entry['messaging'] ?? []) as $event) {
                 $text = '';
+                $fbImageUrl = '';
                 $fbAudioUrl = '';
 
                 if (isset($event['message']) && is_array($event['message'])) {
@@ -539,7 +565,9 @@ class WebhookController extends Controller
                         continue;
                     }
                     $text = trim((string) ($message['text'] ?? ($message['quick_reply']['payload'] ?? '')));
-                    ['audio_url' => $fbAudioUrl] = $this->extractMetaAttachmentUrls($message['attachments'] ?? []);
+                    ['image_url' => $fbImageUrl, 'audio_url' => $fbAudioUrl] = $this->extractMetaAttachmentUrls(
+                        $message['attachments'] ?? []
+                    );
                 } elseif (isset($event['postback']) && is_array($event['postback'])) {
                     $text = trim((string) ($event['postback']['title'] ?? ($event['postback']['payload'] ?? '')));
                 } else {
@@ -549,7 +577,7 @@ class WebhookController extends Controller
                 $senderId = (string) ($event['sender']['id'] ?? '');
                 $recipientId = (string) ($event['recipient']['id'] ?? $entryPageId);
 
-                if (($text === '' && $fbAudioUrl === '') || $senderId === '') {
+                if (($text === '' && $fbImageUrl === '' && $fbAudioUrl === '') || $senderId === '') {
                     continue;
                 }
 
@@ -582,6 +610,18 @@ class WebhookController extends Controller
                     }
                     $text = $audioResult['text'];
                 }
+
+                $mediaAttachment = null;
+                if ($fbImageUrl !== '') {
+                    $mediaAttachment = app(MediaAttachmentService::class)->storeFromDirectUrl(
+                        $targetCompany,
+                        $fbImageUrl,
+                        $targetCompany->messenger_access_token
+                    );
+                    if ($text === '' && $mediaAttachment !== null) {
+                        $text = '[مرفق صورة إيصال]';
+                    }
+                }
                 if ($text === '') {
                     continue;
                 }
@@ -594,7 +634,8 @@ class WebhookController extends Controller
                     'fb:' . $senderId,
                     $text,
                     'messenger',
-                    $senderLabel
+                    $senderLabel,
+                    $mediaAttachment
                 );
 
                 if (!empty($result['reply']) && $targetCompany->isMessengerConnected()) {
@@ -745,12 +786,13 @@ class WebhookController extends Controller
             ]);
         }
 
-        // 4. Extract customer phone, reply chatId, message text, or optional audio attachment
+        // 4. Extract customer phone, reply chatId, message text, or optional audio/image attachment
         [$customerPhone, $customerChatId] = $this->extractCustomerIdentity($request, $payload);
         $messageText = $this->extractMessageText($request, $payload);
-        $audioMedia = $messageText === '' ? $this->extractWahaAudioMedia($request, $payload) : null;
+        $imageMedia = $this->extractWahaImageMedia($request, $payload);
+        $audioMedia = ($messageText === '' && $imageMedia === null) ? $this->extractWahaAudioMedia($request, $payload) : null;
 
-        if (!$customerPhone || ($messageText === '' && $audioMedia === null)) {
+        if (!$customerPhone || ($messageText === '' && $audioMedia === null && $imageMedia === null)) {
             if ($autoSendViaWaha) {
                 return response()->json([
                     'status' => 'ignored',
@@ -790,7 +832,30 @@ class WebhookController extends Controller
         // Always reply via the exact company's WAHA session
         $replySession = $incomingSession ?: $company->getWahaSessionName();
 
-        // 5b. Transcribe voice note when message text is empty and voice_notes module is enabled
+        // 5b. Store image attachment if customer uploaded a receipt / photo
+        $mediaAttachment = null;
+        if ($imageMedia !== null) {
+            $attService = app(MediaAttachmentService::class);
+            if (!empty($imageMedia['base64'])) {
+                $mediaAttachment = $attService->storeFromBase64($company, $imageMedia['base64'], $imageMedia['mimetype'] ?? null);
+            } elseif (!empty($imageMedia['url'])) {
+                $mediaAttachment = $attService->storeFromWaha($company, $imageMedia['url'], $imageMedia['mimetype'] ?? null);
+            } elseif (!empty($imageMedia['message_id'])) {
+                $mediaAttachment = $attService->fetchAndStoreFromWahaMessage(
+                    $company,
+                    $replySession,
+                    $customerChatId,
+                    $imageMedia['message_id'],
+                    $imageMedia['mimetype'] ?? null
+                );
+            }
+
+            if ($messageText === '') {
+                $messageText = $mediaAttachment !== null ? '[مرفق صورة إيصال]' : 'أرسلت صورة الإيصال';
+            }
+        }
+
+        // 5c. Transcribe voice note when message text is empty and voice_notes module is enabled
         $isVoiceNote = false;
         if ($messageText === '' && $audioMedia !== null) {
             if (!$company->hasModule('voice_notes')) {
@@ -863,7 +928,7 @@ class WebhookController extends Controller
         }
 
         // Process message through AI Multi-tenant Engine
-        $result = $this->aiChatService->handleCustomerMessage($company, $customerPhone, $messageText, 'whatsapp', $customerName);
+        $result = $this->aiChatService->handleCustomerMessage($company, $customerPhone, $messageText, 'whatsapp', $customerName, $mediaAttachment);
 
         if (!empty($result['conversation_id']) && $customerChatId !== '') {
             $conv = Conversation::find((int) $result['conversation_id']);
@@ -1115,6 +1180,9 @@ class WebhookController extends Controller
             $payload['message']['conversation'] ?? null,
             $payload['_data']['message']['conversation'] ?? null,
             $payload['_data']['message']['extendedTextMessage']['text'] ?? null,
+            $request->input('caption'),
+            $payload['caption'] ?? null,
+            $payload['_data']['message']['imageMessage']['caption'] ?? null,
         ];
 
         foreach ($candidates as $text) {
@@ -1164,6 +1232,50 @@ class WebhookController extends Controller
                 'base64' => $mediaBase64,
                 'message_id' => $messageId,
                 'mimetype' => $mimeType !== '' ? $mimeType : 'audio/ogg',
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * Detect an inbound WAHA image attachment and return its URL, base64 data, or messageId + MIME type.
+     */
+    protected function extractWahaImageMedia(Request $request, array $payload): ?array
+    {
+        $mediaUrl = trim((string) (
+            $request->input('media_url')
+            ?? ($payload['media']['url'] ?? '')
+            ?: ($payload['mediaUrl'] ?? '')
+        ));
+        $mediaBase64 = trim((string) (
+            $request->input('media_base64')
+            ?? ($payload['media']['data'] ?? '')
+        ));
+        $messageId = trim((string) (
+            $request->input('message_id')
+            ?? ($payload['id'] ?? '')
+            ?: ($payload['_data']['key']['id'] ?? '')
+        ));
+        $mimeType = trim((string) (
+            $request->input('media_mimetype')
+            ?? ($payload['media']['mimetype'] ?? '')
+            ?: ($payload['_data']['message']['imageMessage']['mimetype'] ?? '')
+        ));
+        $msgType = strtolower(trim((string) (
+            $request->input('type')
+            ?? ($payload['type'] ?? '')
+            ?: ($payload['_data']['type'] ?? '')
+        )));
+        $hasImageNode = !empty($payload['_data']['message']['imageMessage']) || $msgType === 'image';
+        $isImageMime = str_starts_with(strtolower($mimeType), 'image/');
+
+        if (($hasImageNode || $isImageMime) && ($mediaUrl !== '' || $mediaBase64 !== '' || $messageId !== '')) {
+            return [
+                'url' => $mediaUrl,
+                'base64' => $mediaBase64,
+                'message_id' => $messageId,
+                'mimetype' => $mimeType !== '' ? $mimeType : 'image/jpeg',
             ];
         }
 

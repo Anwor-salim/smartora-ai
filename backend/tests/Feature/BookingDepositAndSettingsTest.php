@@ -1,0 +1,285 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Appointment;
+use App\Models\Company;
+use App\Models\User;
+use App\Services\AiChatService;
+use Carbon\Carbon;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class BookingDepositAndSettingsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        putenv('GEMINI_API_KEY=');
+        putenv('OPENAI_API_KEY=');
+    }
+
+    public function test_booking_settings_save_structured_fields_and_deposit_config(): void
+    {
+        $company = Company::create([
+            'name' => 'منتجع الواحة',
+            'slug' => 'oasis-resort',
+            'industry_type' => 'hotel',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['appointments'],
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+        ]);
+
+        $manager = User::create([
+            'company_id' => $company->id,
+            'name' => 'مدير المنتجع',
+            'email' => 'oasis@smartora.test',
+            'password' => Hash::make('secret123'),
+            'role' => 'company_admin',
+            'status' => 'active',
+        ]);
+
+        $this->actingAs($manager)
+            ->putJson('/api/company/booking-settings', [
+                'booking_enabled' => true,
+                'booking_approval_mode' => 'reception_approval',
+                'booking_notify_reception_whatsapp' => false,
+                'booking_daily_limit' => 12,
+                'booking_working_days' => ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'],
+                'collection_mode' => 'step_by_step',
+                'welcome_message' => 'مرحباً بك في منتجع الواحة!',
+                'fields' => [
+                    ['key' => 'customer_name', 'label' => 'الاسم الكامل', 'type' => 'name', 'required' => true, 'prompt' => 'مثال: خالد سعيد'],
+                    ['key' => 'appointment_date', 'label' => 'تاريخ الموعد', 'type' => 'date', 'required' => true, 'prompt' => 'مثال: غداً'],
+                    ['key' => 'appointment_time', 'label' => 'الوقت المفضل', 'type' => 'time', 'required' => true, 'prompt' => 'مثال: 5 مساءً'],
+                    ['key' => 'notes', 'label' => 'ملاحظات إضافية', 'type' => 'text', 'required' => false, 'prompt' => 'اختياري'],
+                ],
+                'deposit' => [
+                    'enabled' => true,
+                    'type' => 'receipt_image',
+                    'amount' => 100,
+                    'currency' => 'ر.س',
+                    'instructions' => 'مصرف الراجحي — آيبان SA123456',
+                    'prompt' => '',
+                ],
+            ])
+            ->assertStatus(200);
+
+        $this->actingAs($manager)
+            ->getJson('/api/company/booking-settings')
+            ->assertStatus(200)
+            ->assertJsonPath('booking_enabled', true)
+            ->assertJsonPath('collection_mode', 'step_by_step')
+            ->assertJsonPath('welcome_message', 'مرحباً بك في منتجع الواحة!')
+            ->assertJsonPath('deposit.enabled', true)
+            ->assertJsonPath('deposit.type', 'receipt_image')
+            ->assertJsonPath('deposit.amount', 100)
+            ->assertJsonCount(4, 'fields');
+    }
+
+    public function test_booking_flow_requires_receipt_image_stores_it_and_admin_can_approve_or_reject_with_reason(): void
+    {
+        Storage::fake('local');
+
+        $fakePng = "\x89PNG\r\n\x1a\nFAKE_RECEIPT_IMAGE_BYTES";
+        Http::fake([
+            '*/api/files/receipt1.png' => Http::response($fakePng, 200, ['Content-Type' => 'image/png']),
+            '*/api/files/receipt2.png' => Http::response($fakePng, 200, ['Content-Type' => 'image/png']),
+            '*/api/sendText' => Http::response(['id' => 'wa_ok'], 200),
+        ]);
+
+        $company = Company::create([
+            'name' => 'عيادة النخبة',
+            'slug' => 'elite-booking',
+            'industry_type' => 'clinic',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['appointments'],
+            'whatsapp_provider' => 'waha',
+            'whatsapp_session_status' => 'connected',
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => [
+                'timezone' => 'Asia/Riyadh',
+                'booking_enabled' => true,
+                'booking_approval_mode' => 'auto_confirm',
+                'booking_working_days' => ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri'],
+                'booking_daily_limit' => 20,
+                'booking_deposit' => [
+                    'enabled' => true,
+                    'type' => 'receipt_image',
+                    'amount' => 50,
+                    'currency' => 'ر.س',
+                    'instructions' => 'آيبان SA123',
+                ],
+            ],
+        ]);
+
+        $manager = User::create([
+            'company_id' => $company->id,
+            'name' => 'مدير العيادة',
+            'email' => 'elite@smartora.test',
+            'password' => Hash::make('secret123'),
+            'role' => 'company_admin',
+            'status' => 'active',
+        ]);
+
+        /** @var AiChatService $ai */
+        $ai = app(AiChatService::class);
+        $custPhone1 = '967771110001';
+
+        // 1. Customer sends booking details -> bot asks for deposit & receipt image (no appointment yet)
+        $r1 = $ai->handleCustomerMessage($company, $custPhone1, "أبغى أحجز\nالاسم: أحمد سالم\nالتاريخ: غداً\nالوقت: 5 مساءً");
+        $this->assertStringContainsString('50 ر.س', $r1['reply']);
+        $this->assertStringContainsString('آيبان SA123', $r1['reply']);
+        $this->assertEquals(0, Appointment::where('company_id', $company->id)->count());
+
+        // 2. Customer replies text without attaching image -> bot reminds them to send receipt photo
+        $r2 = $ai->handleCustomerMessage($company, $custPhone1, 'حولت المبلغ الآن');
+        $this->assertStringContainsString('صورة الإيصال', $r2['reply']);
+        $this->assertEquals(0, Appointment::where('company_id', $company->id)->count());
+
+        // 3. Customer sends WAHA image webhook -> receipt stored and appointment created pending review
+        $this->postJson('/api/webhook/waha', [
+            'event' => 'message',
+            'session' => "company_{$company->id}",
+            'payload' => [
+                'from' => "{$custPhone1}@c.us",
+                'fromMe' => false,
+                'hasMedia' => true,
+                'type' => 'image',
+                'caption' => 'مرفق إيصال التحويل',
+                'media' => [
+                    'url' => '/api/files/receipt1.png',
+                    'mimetype' => 'image/png',
+                ],
+            ],
+        ])->assertStatus(200)->assertJsonPath('status', 'success');
+
+        $appt1 = Appointment::where('company_id', $company->id)->firstOrFail();
+        $this->assertEquals('pending', $appt1->status);
+        $this->assertTrue($appt1->deposit_required);
+        $this->assertEquals('submitted', $appt1->deposit_status);
+        $this->assertNotNull($appt1->deposit_receipt_path);
+        Storage::disk('local')->assertExists($appt1->deposit_receipt_path);
+
+        // Signed receipt URL serves 200 while tampered hash returns 403
+        $signedUrl = $appt1->receiptSignedUrl();
+        $this->assertNotNull($signedUrl);
+        $this->get($signedUrl)->assertStatus(200);
+        $this->get("/api/booking-receipts/{$appt1->id}/invalidhash")->assertStatus(403);
+
+        // Company API lists deposit info & counts
+        $this->actingAs($manager)
+            ->getJson('/api/company/appointments')
+            ->assertStatus(200)
+            ->assertJsonPath('counts.awaiting_receipt', 1)
+            ->assertJsonPath('appointments.0.deposit_status', 'submitted');
+
+        // 4. Admin approves booking -> status approved + deposit verified
+        $this->actingAs($manager)
+            ->postJson("/api/company/appointments/{$appt1->id}/approve")
+            ->assertStatus(200);
+
+        $appt1->refresh();
+        $this->assertEquals('approved', $appt1->status);
+        $this->assertEquals('verified', $appt1->deposit_status);
+
+        // 5. Second customer uploads receipt, Admin rejects with reason -> deposit rejected + reason stored
+        $custPhone2 = '967771110002';
+        $ai->handleCustomerMessage($company, $custPhone2, "أبغى أحجز\nالاسم: سارة علي\nالتاريخ: غداً\nالوقت: 6 مساءً");
+        $this->postJson('/api/webhook/waha', [
+            'event' => 'message',
+            'session' => "company_{$company->id}",
+            'payload' => [
+                'from' => "{$custPhone2}@c.us",
+                'fromMe' => false,
+                'hasMedia' => true,
+                'type' => 'image',
+                'media' => [
+                    'url' => '/api/files/receipt2.png',
+                    'mimetype' => 'image/png',
+                ],
+            ],
+        ])->assertStatus(200);
+
+        $appt2 = Appointment::where('customer_phone', $custPhone2)->firstOrFail();
+
+        $this->actingAs($manager)
+            ->postJson("/api/company/appointments/{$appt2->id}/reject", [
+                'reason' => 'الإيصال غير واضح',
+            ])
+            ->assertStatus(200);
+
+        $appt2->refresh();
+        $this->assertEquals('rejected', $appt2->status);
+        $this->assertEquals('rejected', $appt2->deposit_status);
+        $this->assertEquals('الإيصال غير واضح', $appt2->rejection_reason);
+    }
+
+    public function test_booking_step_by_step_and_transfer_reference_deposit_flow(): void
+    {
+        $company = Company::create([
+            'name' => 'مركز الصيانة',
+            'slug' => 'fix-center',
+            'industry_type' => 'services',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['appointments'],
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => [
+                'timezone' => 'Asia/Riyadh',
+                'booking_enabled' => true,
+                'booking_collection_mode' => 'step_by_step',
+                'booking_working_days' => ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri'],
+                'booking_daily_limit' => 15,
+                'booking_fields' => [
+                    ['key' => 'customer_name', 'label' => 'الاسم', 'type' => 'name', 'required' => true, 'prompt' => 'اسمك الثلاثي'],
+                    ['key' => 'appointment_date', 'label' => 'التاريخ', 'type' => 'date', 'required' => true, 'prompt' => 'مثال: غداً'],
+                    ['key' => 'appointment_time', 'label' => 'الوقت', 'type' => 'time', 'required' => false, 'prompt' => 'اختياري'],
+                ],
+                'booking_deposit' => [
+                    'enabled' => true,
+                    'type' => 'transfer_reference',
+                    'amount' => 30,
+                    'currency' => 'ر.س',
+                    'instructions' => 'حوالة سريعة إلى 0555000111',
+                ],
+            ],
+        ]);
+
+        /** @var AiChatService $ai */
+        $ai = app(AiChatService::class);
+        $phone = '967771119999';
+
+        $step1 = $ai->handleCustomerMessage($company, $phone, 'أبغى أحجز');
+        $this->assertStringContainsString('الاسم', $step1['reply']);
+
+        $step2 = $ai->handleCustomerMessage($company, $phone, 'فهد القحطاني');
+        $this->assertStringContainsString('التاريخ', $step2['reply']);
+
+        // Optional time field skipped cleanly -> moves straight to deposit prompt
+        $step3 = $ai->handleCustomerMessage($company, $phone, 'غداً');
+        $this->assertStringContainsString('30 ر.س', $step3['reply']);
+        $this->assertStringContainsString('رقم الحوالة', $step3['reply']);
+
+        $step4 = $ai->handleCustomerMessage($company, $phone, 'TRX-99887766');
+        $this->assertStringContainsString('BK-', $step4['reply']);
+
+        $appt = Appointment::where('company_id', $company->id)->firstOrFail();
+        $this->assertEquals('TRX-99887766', $appt->deposit_reference);
+        $this->assertEquals('pending', $appt->status);
+        $this->assertEquals('submitted', $appt->deposit_status);
+    }
+}

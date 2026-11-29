@@ -53,7 +53,13 @@
               ? 'bg-white border border-gray-200 text-[#181A1F] rounded-tr-xs'
               : 'bg-[#1F2227] text-white rounded-tl-xs'"
           >
-            <p>{{ m.message }}</p>
+            <img
+              v-if="m.imagePreview"
+              :src="m.imagePreview"
+              alt="مرفق العميل"
+              class="mb-2 max-h-48 rounded-xl border border-gray-100 object-contain"
+            />
+            <p v-if="m.message">{{ m.message }}</p>
             <p class="mt-1 text-[10px] text-slate-400">{{ m.time }}</p>
           </div>
         </div>
@@ -79,17 +85,40 @@
           </button>
         </div>
 
+        <div v-if="attachedPreview" class="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-1.5 text-xs">
+          <img :src="attachedPreview" alt="معاينة الإيصال" class="h-10 w-10 rounded-lg object-cover border border-emerald-200" />
+          <span class="font-bold text-emerald-900 truncate flex-1">{{ attachedImage?.name }}</span>
+          <button type="button" class="rounded-lg p-1 text-rose-600 hover:bg-rose-50" @click="clearAttachment">
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
         <form class="flex items-center gap-2" @submit.prevent="sendText(input)">
+          <input
+            ref="fileInput"
+            type="file"
+            accept="image/*"
+            class="hidden"
+            @change="onFilePicked"
+          />
+          <button
+            type="button"
+            class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-slate-50 text-slate-600 transition hover:border-[#10B981] hover:bg-emerald-50 hover:text-emerald-700"
+            title="إرفاق صورة إيصال العربون"
+            @click="fileInput?.click()"
+          >
+            <ImagePlus class="h-4.5 w-4.5" />
+          </button>
           <input
             v-model="input"
             type="text"
             :disabled="sending"
-            placeholder="اكتب رسالتك هنا كأنك عميل على الواتساب..."
+            placeholder="اكتب رسالتك هنا أو أرفق صورة إيصال الحجز..."
             class="flex-1 rounded-xl border border-gray-200 bg-slate-50/50 px-4 py-2.5 text-sm focus:border-[#10B981] focus:bg-white focus:outline-none"
           />
           <button
             type="submit"
-            :disabled="sending || !input.trim()"
+            :disabled="sending || (!input.trim() && !attachedImage)"
             class="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white transition hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
           >
             <Send class="h-4 w-4" />
@@ -102,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { Bot, RotateCcw, Send } from 'lucide-vue-next'
+import { Bot, ImagePlus, RotateCcw, Send, X } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
@@ -117,7 +146,24 @@ const customerPhone = ref('96777000888')
 const input = ref('')
 const sending = ref(false)
 const scrollBox = ref<HTMLElement | null>(null)
-const messages = ref<Array<{ sender: 'user' | 'bot'; message: string; time: string }>>([])
+const fileInput = ref<HTMLInputElement | null>(null)
+const attachedImage = ref<File | null>(null)
+const attachedPreview = ref<string | null>(null)
+const messages = ref<Array<{ sender: 'user' | 'bot'; message: string; imagePreview?: string | null; time: string }>>([])
+
+const onFilePicked = (e: Event) => {
+  const el = e.target as HTMLInputElement
+  const f = el.files?.[0] || null
+  if (!f) return
+  attachedImage.value = f
+  attachedPreview.value = URL.createObjectURL(f)
+}
+
+const clearAttachment = () => {
+  attachedImage.value = null
+  attachedPreview.value = null
+  if (fileInput.value) fileInput.value.value = ''
+}
 
 const quickPrompts = [
   'السلام عليكم',
@@ -149,21 +195,35 @@ const resetChat = async () => {
 
 const sendText = async (text: string) => {
   const clean = text.trim()
-  if (!clean || sending.value) return
+  const imgFile = attachedImage.value
+  const imgUrl = attachedPreview.value
+  if ((!clean && !imgFile) || sending.value) return
   input.value = ''
+  attachedImage.value = null
+  attachedPreview.value = null
+  if (fileInput.value) fileInput.value.value = ''
 
   messages.value.push({
     sender: 'user',
-    message: clean,
+    message: clean || (imgFile ? '[مرفق صورة إيصال]' : ''),
+    imagePreview: imgUrl,
     time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
   })
   scrollToBottom()
 
   sending.value = true
   try {
+    let bodyPayload: any = { message: clean, customer_phone: customerPhone.value }
+    if (imgFile) {
+      const fd = new FormData()
+      fd.append('message', clean)
+      fd.append('customer_phone', customerPhone.value)
+      fd.append('image', imgFile)
+      bodyPayload = fd
+    }
     const res = await request<any>('/company/simulator/send', {
       method: 'POST',
-      body: { message: clean, customer_phone: customerPhone.value },
+      body: bodyPayload,
     })
     messages.value.push({
       sender: 'bot',

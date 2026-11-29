@@ -17,12 +17,15 @@ use App\Services\AppointmentBookingService;
 use App\Services\AutomationService;
 use App\Services\DocumentParserService;
 use App\Services\GoogleSheetsService;
+use App\Services\MediaAttachmentService;
+use App\Support\BookingSettings;
 use App\Support\FeatureCatalog;
 use App\Support\PhoneNormalizer;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class CompanyController extends Controller
 {
@@ -703,8 +706,11 @@ class CompanyController extends Controller
             'all' => (clone $countsBase)->count(),
             'pending' => (clone $countsBase)->where('status', 'pending')->count(),
             'approved' => (clone $countsBase)->where('status', 'approved')->count(),
+            'completed' => (clone $countsBase)->where('status', 'completed')->count(),
             'rejected' => (clone $countsBase)->where('status', 'rejected')->count(),
             'cancelled' => (clone $countsBase)->where('status', 'cancelled')->count(),
+            'with_deposit' => (clone $countsBase)->where('deposit_required', true)->count(),
+            'awaiting_receipt' => (clone $countsBase)->where('deposit_required', true)->where('deposit_status', 'submitted')->count(),
         ];
 
         $query = Appointment::where('company_id', $company->id)->latest('created_at');
@@ -712,6 +718,11 @@ class CompanyController extends Controller
         $status = trim((string) $request->query('status', 'all'));
         if ($status !== '' && $status !== 'all') {
             $query->where('status', $status);
+        }
+
+        $depositStatus = trim((string) $request->query('deposit_status', 'all'));
+        if ($depositStatus !== '' && $depositStatus !== 'all') {
+            $query->where('deposit_status', $depositStatus);
         }
 
         $channel = trim((string) $request->query('channel', 'all'));
@@ -753,6 +764,15 @@ class CompanyController extends Controller
             'sheet_row_number' => $a->sheet_row_number,
             'sheet_synced_at' => $a->sheet_synced_at?->format('Y-m-d H:i'),
             'form_data' => $a->form_data ?? [],
+            'deposit_required' => (bool) $a->deposit_required,
+            'deposit_type' => $a->deposit_type,
+            'deposit_amount' => $a->deposit_amount,
+            'deposit_currency' => $a->deposit_currency,
+            'deposit_status' => $a->deposit_status ?: 'none',
+            'deposit_status_label' => $a->depositStatusLabelArabic(),
+            'deposit_reference' => $a->deposit_reference,
+            'deposit_receipt_url' => $a->receiptSignedUrl(),
+            'deposit_submitted_at' => $a->deposit_submitted_at?->format('Y-m-d H:i'),
             'created_at' => $a->created_at?->format('Y-m-d H:i'),
             'created_at_human' => $a->created_at?->diffForHumans(),
         ]);
@@ -790,8 +810,43 @@ class CompanyController extends Controller
                 'rejection_reason' => $appt->rejection_reason,
                 'sheet_row_number' => $appt->sheet_row_number,
                 'form_data' => $appt->form_data ?? [],
+                'deposit_required' => (bool) $appt->deposit_required,
+                'deposit_type' => $appt->deposit_type,
+                'deposit_amount' => $appt->deposit_amount,
+                'deposit_currency' => $appt->deposit_currency,
+                'deposit_status' => $appt->deposit_status ?: 'none',
+                'deposit_status_label' => $appt->depositStatusLabelArabic(),
+                'deposit_reference' => $appt->deposit_reference,
+                'deposit_receipt_url' => $appt->receiptSignedUrl(),
+                'deposit_submitted_at' => $appt->deposit_submitted_at?->format('Y-m-d H:i'),
                 'created_at' => $appt->created_at?->format('Y-m-d H:i'),
             ],
+        ]);
+    }
+
+    /**
+     * Serve an uploaded booking deposit receipt image using a signed HMAC token.
+     */
+    public function serveBookingReceipt(int $appointment, string $hash): BinaryFileResponse|JsonResponse
+    {
+        $appt = Appointment::findOrFail($appointment);
+        $path = (string) ($appt->deposit_receipt_path ?? '');
+
+        if ($path === '' || !Storage::disk('local')->exists($path)) {
+            return response()->json(['message' => 'صورة الإيصال غير موجودة'], 404);
+        }
+
+        $expected = hash_hmac('sha256', "{$appt->id}|{$path}", (string) config('app.key'));
+        if (!hash_equals($expected, $hash)) {
+            return response()->json(['message' => 'رابط الإيصال غير مصرح به'], 403);
+        }
+
+        $fullPath = Storage::disk('local')->path($path);
+        $mime = $appt->deposit_receipt_mime ?: 'image/jpeg';
+
+        return response()->file($fullPath, [
+            'Content-Type' => $mime,
+            'Cache-Control' => 'private, max-age=3600',
         ]);
     }
 
@@ -938,6 +993,7 @@ class CompanyController extends Controller
         }
 
         $settings = is_array($company->settings) ? $company->settings : [];
+        $bookingCfg = BookingSettings::forCompany($company);
         $customFields = $settings['booking_custom_fields'] ?? ['الاسم', 'العمر', 'التاريخ', 'الوقت'];
         $customFieldsStr = is_array($customFields) ? implode('، ', $customFields) : (string) $customFields;
 
@@ -953,6 +1009,12 @@ class CompanyController extends Controller
             'booking_sheet_tab' => $settings['booking_sheet_tab'] ?? '',
             'booking_sheet_headers' => $settings['booking_sheet_headers'] ?? [],
             'booking_custom_fields' => $customFieldsStr,
+            'fields' => $bookingCfg['fields'],
+            'presets' => $bookingCfg['presets'],
+            'deposit_types' => $bookingCfg['deposit_types'],
+            'collection_mode' => $bookingCfg['collection_mode'],
+            'welcome_message' => $bookingCfg['welcome_message'],
+            'deposit' => $bookingCfg['deposit'],
             'service_account_configured' => $sheets->isConfigured(),
             'service_account_email' => $sheets->getServiceAccountEmail() ?: 'لم يتم تهيئة ملف Google Service Account على السيرفر بعد',
         ]);
@@ -979,6 +1041,21 @@ class CompanyController extends Controller
             'booking_sheet_url' => 'nullable|string|max:1000',
             'booking_sheet_tab' => 'nullable|string|max:120',
             'booking_custom_fields' => 'nullable|string|max:1000',
+            'fields' => 'nullable|array|min:1|max:12',
+            'fields.*.key' => 'nullable|string|max:60',
+            'fields.*.label' => 'required_with:fields|string|max:100',
+            'fields.*.type' => 'nullable|in:name,date,time,phone,text',
+            'fields.*.required' => 'nullable|boolean',
+            'fields.*.prompt' => 'nullable|string|max:250',
+            'collection_mode' => 'nullable|in:all_at_once,step_by_step',
+            'welcome_message' => 'nullable|string|max:1000',
+            'deposit' => 'nullable|array',
+            'deposit.enabled' => 'nullable|boolean',
+            'deposit.type' => 'nullable|in:receipt_image,transfer_reference,receipt_or_reference',
+            'deposit.amount' => 'nullable|numeric|min:0|max:1000000',
+            'deposit.currency' => 'nullable|string|max:20',
+            'deposit.instructions' => 'nullable|string|max:1500',
+            'deposit.prompt' => 'nullable|string|max:1000',
         ]);
 
         $settings = is_array($company->settings) ? $company->settings : [];
@@ -1009,13 +1086,34 @@ class CompanyController extends Controller
         $settings['booking_sheet_url'] = $sheetUrl;
         $settings['booking_sheet_id'] = $sheetId;
         $settings['booking_sheet_tab'] = trim((string) ($validated['booking_sheet_tab'] ?? ''));
-        $settings['booking_custom_fields'] = !empty($customFields) ? $customFields : ['الاسم', 'العمر', 'التاريخ', 'الوقت'];
+
+        if (!empty($validated['fields']) && is_array($validated['fields'])) {
+            $sanitizedFields = BookingSettings::sanitizeFields($validated['fields']);
+            $settings['booking_fields'] = $sanitizedFields;
+            $settings['booking_custom_fields'] = array_map(fn ($f) => $f['label'], $sanitizedFields);
+        } else {
+            $settings['booking_custom_fields'] = !empty($customFields) ? $customFields : ['الاسم', 'العمر', 'التاريخ', 'الوقت'];
+        }
+
+        if (!empty($validated['collection_mode'])) {
+            $settings['booking_collection_mode'] = $validated['collection_mode'];
+        }
+        if (array_key_exists('welcome_message', $validated)) {
+            $settings['booking_welcome_message'] = trim((string) ($validated['welcome_message'] ?? ''));
+        }
+        if (array_key_exists('deposit', $validated) && is_array($validated['deposit'])) {
+            $settings['booking_deposit'] = BookingSettings::sanitizeDeposit($validated['deposit']);
+        }
 
         $company->update(['settings' => $settings]);
 
+        $freshCfg = BookingSettings::forCompany($company->fresh());
+
         return response()->json([
-            'message' => 'تم حفظ إعدادات الحجز و Google Sheets بنجاح!',
+            'message' => 'تم حفظ إعدادات الحجز والعربون بنجاح!',
             'booking_sheet_id' => $sheetId,
+            'fields' => $freshCfg['fields'],
+            'deposit' => $freshCfg['deposit'],
         ]);
     }
 
@@ -1211,7 +1309,7 @@ class CompanyController extends Controller
     /**
      * AI Simulator Send & Reset.
      */
-    public function simulatorSend(Request $request, AiChatService $aiService): JsonResponse
+    public function simulatorSend(Request $request, AiChatService $aiService, MediaAttachmentService $mediaService): JsonResponse
     {
         $company = $this->resolveCompany($request);
         if (!$company) {
@@ -1219,12 +1317,26 @@ class CompanyController extends Controller
         }
 
         $validated = $request->validate([
-            'message' => 'required|string|max:2000',
+            'message' => 'nullable|string|max:2000',
             'customer_phone' => 'nullable|string|max:40',
+            'image' => 'nullable|file|image|max:10240',
         ]);
 
+        $msgText = trim((string) ($validated['message'] ?? ''));
+        $mediaAttachment = null;
+        if ($request->hasFile('image')) {
+            $mediaAttachment = $mediaService->storeUploadedFile($company, $request->file('image'));
+            if ($msgText === '' && $mediaAttachment !== null) {
+                $msgText = '[مرفق صورة إيصال]';
+            }
+        }
+
+        if ($msgText === '' && $mediaAttachment === null) {
+            return response()->json(['message' => 'يرجى كتابة رسالة أو إرفاق صورة الإيصال'], 422);
+        }
+
         $phone = trim((string) ($validated['customer_phone'] ?? '')) ?: '96777000888';
-        $res = $aiService->handleCustomerMessage($company, $phone, trim($validated['message']));
+        $res = $aiService->handleCustomerMessage($company, $phone, $msgText, 'whatsapp', null, $mediaAttachment);
 
         return response()->json([
             'reply' => $res['reply'] ?? 'لم يتم استلام رد من المحرك.',

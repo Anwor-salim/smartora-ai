@@ -6,6 +6,7 @@ use App\Models\Appointment;
 use App\Models\Company;
 use App\Models\Conversation;
 use App\Models\SystemNotification;
+use App\Support\BookingSettings;
 use Carbon\Carbon;
 use DateTimeZone;
 use Illuminate\Support\Facades\DB;
@@ -74,15 +75,10 @@ class AppointmentBookingService
             return $classified;
         }
 
-        // Fallback to custom fields configured in Company Booking Settings
-        $rawCustom = $settings['booking_custom_fields'] ?? ['الاسم', 'التاريخ', 'الوقت'];
-        if (is_string($rawCustom)) {
-            $customFields = array_values(array_filter(array_map('trim', preg_split('/[,،\n]+/u', $rawCustom) ?: [])));
-        } elseif (is_array($rawCustom)) {
-            $customFields = array_values(array_filter(array_map('trim', $rawCustom)));
-        } else {
-            $customFields = ['الاسم', 'التاريخ', 'الوقت'];
-        }
+        // Fallback to structured booking fields (or legacy booking_custom_fields)
+        $bookingCfg = BookingSettings::forCompany($company);
+        $structuredFields = $bookingCfg['fields'] ?? [];
+        $customFields = array_values(array_filter(array_map(fn ($f) => trim((string) ($f['label'] ?? '')), $structuredFields)));
 
         if (empty($customFields)) {
             $customFields = ['الاسم', 'التاريخ', 'الوقت'];
@@ -95,6 +91,24 @@ class AppointmentBookingService
         );
 
         $classified = $this->sheetsService->classifyHeaders($fallbackHeaders);
+        $metaByLabel = [];
+        foreach ($structuredFields as $sf) {
+            $metaByLabel[$sf['label']] = $sf;
+        }
+        foreach ($classified['customer_fields'] as &$cf) {
+            if (isset($metaByLabel[$cf['label']])) {
+                $cf['required'] = (bool) ($metaByLabel[$cf['label']]['required'] ?? true);
+                $cf['prompt'] = (string) ($metaByLabel[$cf['label']]['prompt'] ?? '');
+                if (!empty($metaByLabel[$cf['label']]['type'])) {
+                    $cf['type'] = $metaByLabel[$cf['label']]['type'];
+                }
+            } else {
+                $cf['required'] = true;
+                $cf['prompt'] = '';
+            }
+        }
+        unset($cf);
+
         $classified['source'] = 'custom_fields';
         return $classified;
     }
@@ -413,13 +427,14 @@ class AppointmentBookingService
         array $formData,
         Carbon $date,
         ?string $time = null,
-        ?string $customerName = null
+        ?string $customerName = null,
+        ?array $depositData = null
     ): array {
         $tz = $this->getCompanyTimezone($company);
         $targetDate = $date->copy()->setTimezone($tz)->startOfDay();
         $dateString = $targetDate->toDateString();
 
-        $txResult = DB::transaction(function () use ($company, $conversation, $formData, $targetDate, $dateString, $time, $customerName) {
+        $txResult = DB::transaction(function () use ($company, $conversation, $formData, $targetDate, $dateString, $time, $customerName, $depositData) {
             $existing = $this->findActiveAppointment($company, $conversation->customer_phone);
             if ($existing) {
                 return [
@@ -448,8 +463,9 @@ class AppointmentBookingService
                 $bookingCode .= '-' . strtoupper(Str::random(3));
             }
 
+            $hasDeposit = !empty($depositData['required']);
             $approvalMode = (string) ($company->settings['booking_approval_mode'] ?? 'reception_approval');
-            $initialStatus = $approvalMode === 'auto_confirm' ? 'approved' : 'pending';
+            $initialStatus = ($hasDeposit || $approvalMode !== 'auto_confirm') ? 'pending' : 'approved';
 
             $resolvedName = $customerName ?: $this->extractNameFromFormData($formData) ?: $conversation->customer_name;
             if ($resolvedName && $resolvedName !== $conversation->customer_name && str_starts_with((string) $conversation->customer_name, 'عميل ')) {
@@ -467,6 +483,15 @@ class AppointmentBookingService
                 'appointment_time' => $time,
                 'queue_number' => $queueNumber,
                 'form_data' => $formData,
+                'deposit_required' => $hasDeposit,
+                'deposit_type' => $hasDeposit ? ($depositData['type'] ?? null) : null,
+                'deposit_amount' => $hasDeposit ? ($depositData['amount'] ?? null) : null,
+                'deposit_currency' => $hasDeposit ? ($depositData['currency'] ?? null) : null,
+                'deposit_status' => $hasDeposit ? ($depositData['status'] ?? 'submitted') : 'none',
+                'deposit_reference' => $hasDeposit ? ($depositData['reference'] ?? null) : null,
+                'deposit_receipt_path' => $hasDeposit ? ($depositData['receipt_path'] ?? null) : null,
+                'deposit_receipt_mime' => $hasDeposit ? ($depositData['receipt_mime'] ?? null) : null,
+                'deposit_submitted_at' => $hasDeposit ? Carbon::now() : null,
                 'status' => $initialStatus,
                 'approved_at' => $initialStatus === 'approved' ? Carbon::now() : null,
                 'notified_status' => $initialStatus === 'approved' ? 'approved' : null,
@@ -474,12 +499,15 @@ class AppointmentBookingService
             ]);
 
             $dayName = $this->arabicDayName($targetDate);
-            $notifTitle = $initialStatus === 'approved'
-                ? "حجز مؤكد جديد ({$bookingCode})"
-                : "طلب حجز جديد بانتظار المراجعة ({$bookingCode})";
+            $notifTitle = $hasDeposit
+                ? "طلب حجز جديد مع إيصال عربون ({$bookingCode})"
+                : ($initialStatus === 'approved'
+                    ? "حجز مؤكد جديد ({$bookingCode})"
+                    : "طلب حجز جديد بانتظار المراجعة ({$bookingCode})");
             $notifMsg = "العميل: {$resolvedName} ({$conversation->customer_phone}) | الموعد: {$dayName} {$dateString}"
                 . ($time ? " الساعة {$time}" : '')
-                . " | الدور #{$queueNumber}";
+                . " | الدور #{$queueNumber}"
+                . ($hasDeposit ? ' | مرفق إثبات العربون للمراجعة' : '');
 
             SystemNotification::create([
                 'company_id' => $company->id,
@@ -515,6 +543,7 @@ class AppointmentBookingService
             . "• العميل: {$appointment->customer_name} ({$appointment->customer_phone})\n"
             . "• الموعد: {$dayName} {$dateString}" . ($time ? " — {$time}" : '') . "\n"
             . "• الدور: *#{$appointment->queue_number}*\n"
+            . ($appointment->deposit_required ? "• العربون: *مرفق بانتظار المراجعة 🧾*\n" : '')
             . "• الحالة: {$appointment->statusLabelArabic()}";
 
         $this->channelService->notifyReception($company, $receptionText);
@@ -575,11 +604,15 @@ class AppointmentBookingService
         $statusChanged = $appointment->status !== 'approved';
         $alreadyNotified = $appointment->notified_status === 'approved';
 
-        $appointment->update([
+        $updates = [
             'status' => 'approved',
             'approved_at' => $appointment->approved_at ?: Carbon::now(),
             'rejection_reason' => null,
-        ]);
+        ];
+        if ($appointment->deposit_required) {
+            $updates['deposit_status'] = 'verified';
+        }
+        $appointment->update($updates);
 
         if ($syncToSheet && $statusChanged) {
             $this->updateAppointmentStatusInSheet($appointment);
@@ -597,6 +630,9 @@ class AppointmentBookingService
                 $msg .= "• الوقت: *{$appointment->appointment_time}*\n";
             }
             $msg .= "• رقم الدور: *#{$appointment->queue_number}*\n";
+            if ($appointment->deposit_required) {
+                $msg .= "• العربون / الإيصال: *تمت المراجعة والتأكيد ✅*\n";
+            }
             if ($company->address) {
                 $msg .= "📍 الموقع: {$company->address}\n";
             }
@@ -627,11 +663,15 @@ class AppointmentBookingService
         $alreadyNotified = $appointment->notified_status === 'rejected';
         $cleanReason = trim((string) ($reason ?? ''));
 
-        $appointment->update([
+        $rejectUpdates = [
             'status' => 'rejected',
             'rejected_at' => $appointment->rejected_at ?: Carbon::now(),
             'rejection_reason' => $cleanReason !== '' ? $cleanReason : null,
-        ]);
+        ];
+        if ($appointment->deposit_required) {
+            $rejectUpdates['deposit_status'] = 'rejected';
+        }
+        $appointment->update($rejectUpdates);
 
         if ($syncToSheet) {
             $this->updateAppointmentStatusInSheet($appointment);

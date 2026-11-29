@@ -11,6 +11,7 @@ use App\Models\Lead;
 use App\Models\Message;
 use App\Models\Order;
 use App\Models\SystemNotification;
+use App\Support\BookingSettings;
 use App\Support\ComplaintSettings;
 use Carbon\Carbon;
 use DateTimeZone;
@@ -28,7 +29,8 @@ class AiChatService
         string $customerPhone,
         string $incomingMessage,
         string $channel = 'whatsapp',
-        ?string $customerName = null
+        ?string $customerName = null,
+        ?array $mediaAttachment = null
     ): array {
         // 1. Check Subscription Status
         if (!$company->isSubscriptionActive()) {
@@ -218,7 +220,7 @@ class AiChatService
 
         // 4b. Dynamic Google Sheets-Driven Booking Coordinator (when appointments module + booking_enabled)
         if ($this->isBookingEnabled($company)) {
-            $bookingResult = $this->handleBookingFlowIfActive($company, $conversation, $incomingMessage, $channel);
+            $bookingResult = $this->handleBookingFlowIfActive($company, $conversation, $incomingMessage, $channel, $mediaAttachment);
             if ($bookingResult !== null) {
                 return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $bookingResult, $channel, 'booking_engine', $isNewCustomer);
             }
@@ -364,7 +366,8 @@ class AiChatService
         Company $company,
         Conversation $conversation,
         string $incomingMessage,
-        string $channel
+        string $channel,
+        ?array $mediaAttachment = null
     ): ?array {
         $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
         $hasActiveDraft = !empty($contextData['booking_draft']) && is_array($contextData['booking_draft']);
@@ -562,7 +565,9 @@ class AiChatService
             ];
         }
 
-        // Load dynamic columns from the company's Google Sheet (or fallback custom fields)
+        // Load dynamic columns from Google Sheet (or structured BookingSettings)
+        $bookingCfg = BookingSettings::forCompany($company);
+        $depositCfg = $bookingCfg['deposit'];
         $schema = $bookingService->refreshSheetHeaders($company);
         $customerFields = $schema['customer_fields'] ?? [];
 
@@ -574,234 +579,390 @@ class AiChatService
                 'parsed_time' => null,
                 'suggested_date' => null,
                 'last_asked_field' => null,
+                'awaiting_deposit' => false,
                 'missed_turns' => 0,
                 'updated_at' => Carbon::now()->toIso8601String(),
             ];
 
-        // Pre-fill clinic/service field from prior chat topic on initial booking trigger
-        if (!$hasActiveDraft && !empty($contextData['last_matched_title'])) {
-            $topicTitle = trim((string) $contextData['last_matched_title']);
-            if (!$this->isGenericDocumentSectionTitle($topicTitle)) {
-                foreach ($customerFields as $f) {
-                    if (
-                        $f['type'] === 'text'
-                        && empty($draft['collected'][$f['label']])
-                        && preg_match('/(عياده|قسم|خدمه|تخصص|clinic|service|department)/u', $this->normalizeArabic($f['label']))
-                    ) {
-                        $draft['collected'][$f['label']] = $topicTitle;
-                        break;
-                    }
+        $hasImageAttachment = $mediaAttachment !== null && ($mediaAttachment['type'] ?? '') === 'image' && !empty($mediaAttachment['path']);
+        $depositPayload = null;
+
+        // If we already collected booking data and are waiting for the customer's deposit proof
+        if ($hasActiveDraft && !empty($draft['awaiting_deposit']) && !empty($depositCfg['enabled'])) {
+            $depType = $depositCfg['type'] ?? 'receipt_image';
+            $hasValidRef = mb_strlen($rawTrim) >= 3
+                && $rawTrim !== '[مرفق صورة إيصال]'
+                && !$this->isBookingGreetingMessage($normMsg)
+                && !$this->isBookingInterruptMessage($rawTrim, $normMsg);
+
+            if ($depType === 'receipt_image') {
+                if (!$hasImageAttachment) {
+                    $draft['updated_at'] = Carbon::now()->toIso8601String();
+                    $contextData['booking_draft'] = $draft;
+                    $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+                    return [
+                        'reply' => "لم يتم إرفاق صورة الإيصال بعد 📄\nيرجى إرسال **صورة إيصال الحجز/التحويل** الآن ليتم مراجعتها من الإدارة وتأكيد موعدك.\n_(أو أرسل \"إلغاء\" لإلغاء الحجز)_",
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_awaiting_deposit_receipt',
+                    ];
                 }
-            }
-        }
 
-        $newlyParsedDate = null;
-        $handledSuggestedDate = false;
+                $depositPayload = [
+                    'required' => true,
+                    'type' => $depType,
+                    'amount' => $depositCfg['amount'],
+                    'currency' => $depositCfg['currency'],
+                    'status' => 'submitted',
+                    'reference' => $hasValidRef ? mb_substr($rawTrim, 0, 180) : null,
+                    'receipt_path' => $mediaAttachment['path'],
+                    'receipt_mime' => $mediaAttachment['mime'] ?? 'image/jpeg',
+                ];
+            } elseif ($depType === 'transfer_reference') {
+                if (!$hasValidRef) {
+                    $draft['updated_at'] = Carbon::now()->toIso8601String();
+                    $contextData['booking_draft'] = $draft;
+                    $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
 
-        // Handle affirmative/negative reply to a suggested rollover date
-        if (!empty($draft['suggested_date'])) {
-            if (preg_match('/^(نعم|ايوه|ايه|اي|تمام|موافق|طيب|سجلني|سجل|اوكي|اوك|مناسب|yes|ok|sure)$/ui', $normMsg)) {
-                $suggestedCarbon = Carbon::parse((string) $draft['suggested_date'], $tz)->startOfDay();
-                $newlyParsedDate = $suggestedCarbon;
-                $draft['suggested_date'] = null;
-                $handledSuggestedDate = true;
-            } elseif (preg_match('/^(لا|ما يناسب|لا يناسب|يوم ثاني|تاريخ ثاني|no)$/ui', $normMsg)) {
-                $draft['suggested_date'] = null;
-                $draft['missed_turns'] = 0;
-                $draft['updated_at'] = Carbon::now()->toIso8601String();
-                $contextData['booking_draft'] = $draft;
-                $conversation->update([
-                    'conversation_state' => 'booking',
-                    'context_data' => $contextData,
-                ]);
+                    return [
+                        'reply' => "يرجى إرسال **رقم الحوالة / المرجع البنكي** (واسم المحوّل) الآن لمراجعة العربون وتأكيد موعدك.\n_(أو أرسل \"إلغاء\" لإلغاء الحجز)_",
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_awaiting_deposit_reference',
+                    ];
+                }
 
-                return [
-                    'reply' => 'حسناً، ما هو اليوم أو التاريخ المناسب لك لكي أفحص لك المقاعد المتاحة؟',
-                    'conversation_state' => 'booking',
-                    'intent' => 'booking_ask_date',
+                $depositPayload = [
+                    'required' => true,
+                    'type' => $depType,
+                    'amount' => $depositCfg['amount'],
+                    'currency' => $depositCfg['currency'],
+                    'status' => 'submitted',
+                    'reference' => mb_substr($rawTrim, 0, 180),
+                    'receipt_path' => $hasImageAttachment ? $mediaAttachment['path'] : null,
+                    'receipt_mime' => $hasImageAttachment ? ($mediaAttachment['mime'] ?? 'image/jpeg') : null,
+                ];
+            } else {
+                // receipt_or_reference
+                if (!$hasImageAttachment && !$hasValidRef) {
+                    $draft['updated_at'] = Carbon::now()->toIso8601String();
+                    $contextData['booking_draft'] = $draft;
+                    $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+                    return [
+                        'reply' => "يرجى إرفاق **صورة إيصال التحويل** أو كتابة **رقم الحوالة** الآن لإتمام إرسال الطلب للمراجعة.\n_(أو أرسل \"إلغاء\" لإلغاء الحجز)_",
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_awaiting_deposit',
+                    ];
+                }
+
+                $depositPayload = [
+                    'required' => true,
+                    'type' => $depType,
+                    'amount' => $depositCfg['amount'],
+                    'currency' => $depositCfg['currency'],
+                    'status' => 'submitted',
+                    'reference' => $hasValidRef ? mb_substr($rawTrim, 0, 180) : null,
+                    'receipt_path' => $hasImageAttachment ? $mediaAttachment['path'] : null,
+                    'receipt_mime' => $hasImageAttachment ? ($mediaAttachment['mime'] ?? 'image/jpeg') : null,
                 ];
             }
         }
 
-        // Extract field values from the customer's message
-        $extracted = $this->extractBookingFieldsFromMessage(
-            $company,
-            $incomingMessage,
-            $customerFields,
-            $draft,
-            $bookingService,
-            $tz
-        );
-
-        foreach ($extracted['fields'] as $label => $val) {
-            if (trim((string) $val) !== '') {
-                $draft['collected'][$label] = trim((string) $val);
-            }
-        }
-        if ($extracted['parsed_time'] !== null) {
-            $draft['parsed_time'] = $extracted['parsed_time'];
-        }
-        if ($newlyParsedDate === null && $extracted['parsed_date'] !== null) {
-            $newlyParsedDate = $extracted['parsed_date'];
-        }
-
-        $extractedAnyData = !empty($extracted['fields'])
-            || $extracted['parsed_date'] !== null
-            || $extracted['parsed_time'] !== null
-            || $newlyParsedDate !== null
-            || $handledSuggestedDate;
-
-        if ($extractedAnyData) {
-            $draft['missed_turns'] = 0;
-        }
-
-        // Validate date capacity & auto-rollover if a date was provided in this message
-        if ($newlyParsedDate !== null) {
-            $remaining = $bookingService->getRemainingSlots($company, $newlyParsedDate);
-            $requestedDay = $bookingService->arabicDayName($newlyParsedDate);
-            $requestedDateStr = $newlyParsedDate->toDateString();
-
-            if ($remaining <= 0) {
-                $isWorking = $bookingService->isWorkingDay($company, $newlyParsedDate);
-                $next = $bookingService->findNextAvailableDate($company, $newlyParsedDate->copy()->addDay());
-
-                $draft['parsed_date'] = null;
-                foreach ($customerFields as $f) {
-                    if ($f['type'] === 'date') {
-                        unset($draft['collected'][$f['label']]);
+        if ($depositPayload === null) {
+            // Pre-fill clinic/service field from prior chat topic on initial booking trigger
+            if (!$hasActiveDraft && !empty($contextData['last_matched_title'])) {
+                $topicTitle = trim((string) $contextData['last_matched_title']);
+                if (!$this->isGenericDocumentSectionTitle($topicTitle)) {
+                    foreach ($customerFields as $f) {
+                        if (
+                            $f['type'] === 'text'
+                            && empty($draft['collected'][$f['label']])
+                            && preg_match('/(عياده|قسم|خدمه|تخصص|clinic|service|department)/u', $this->normalizeArabic($f['label']))
+                        ) {
+                            $draft['collected'][$f['label']] = $topicTitle;
+                            break;
+                        }
                     }
                 }
-                $draft['suggested_date'] = $next['date_string'] ?? null;
+            }
+
+            $newlyParsedDate = null;
+            $handledSuggestedDate = false;
+
+            // Handle affirmative/negative reply to a suggested rollover date
+            if (!empty($draft['suggested_date'])) {
+                if (preg_match('/^(نعم|ايوه|ايه|اي|تمام|موافق|طيب|سجلني|سجل|اوكي|اوك|مناسب|yes|ok|sure)$/ui', $normMsg)) {
+                    $suggestedCarbon = Carbon::parse((string) $draft['suggested_date'], $tz)->startOfDay();
+                    $newlyParsedDate = $suggestedCarbon;
+                    $draft['suggested_date'] = null;
+                    $handledSuggestedDate = true;
+                } elseif (preg_match('/^(لا|ما يناسب|لا يناسب|يوم ثاني|تاريخ ثاني|no)$/ui', $normMsg)) {
+                    $draft['suggested_date'] = null;
+                    $draft['missed_turns'] = 0;
+                    $draft['updated_at'] = Carbon::now()->toIso8601String();
+                    $contextData['booking_draft'] = $draft;
+                    $conversation->update([
+                        'conversation_state' => 'booking',
+                        'context_data' => $contextData,
+                    ]);
+
+                    return [
+                        'reply' => 'حسناً، ما هو اليوم أو التاريخ المناسب لك لكي أفحص لك المقاعد المتاحة؟',
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_ask_date',
+                    ];
+                }
+            }
+
+            // Extract field values from the customer's message
+            $extracted = $this->extractBookingFieldsFromMessage(
+                $company,
+                $incomingMessage,
+                $customerFields,
+                $draft,
+                $bookingService,
+                $tz
+            );
+
+            foreach ($extracted['fields'] as $label => $val) {
+                if (trim((string) $val) !== '') {
+                    $draft['collected'][$label] = trim((string) $val);
+                }
+            }
+            if ($extracted['parsed_time'] !== null) {
+                $draft['parsed_time'] = $extracted['parsed_time'];
+            }
+            if ($newlyParsedDate === null && $extracted['parsed_date'] !== null) {
+                $newlyParsedDate = $extracted['parsed_date'];
+            }
+
+            $extractedAnyData = !empty($extracted['fields'])
+                || $extracted['parsed_date'] !== null
+                || $extracted['parsed_time'] !== null
+                || $newlyParsedDate !== null
+                || $handledSuggestedDate;
+
+            if ($extractedAnyData) {
                 $draft['missed_turns'] = 0;
-                $draft['updated_at'] = Carbon::now()->toIso8601String();
-                $contextData['booking_draft'] = $draft;
-                $contextData['last_intent'] = 'booking_day_full';
-                $conversation->update([
-                    'conversation_state' => 'booking',
-                    'context_data' => $contextData,
-                ]);
+            }
 
-                $reasonText = $isWorking
-                    ? "اكتمل العدد المحدد ليوم **{$requestedDay} ({$requestedDateStr})**"
-                    : "يوم **{$requestedDay} ({$requestedDateStr})** يوم إجازة ولا تتوفر فيه حجوزات";
+            // Validate date capacity & auto-rollover if a date was provided in this message
+            if ($newlyParsedDate !== null) {
+                $remaining = $bookingService->getRemainingSlots($company, $newlyParsedDate);
+                $requestedDay = $bookingService->arabicDayName($newlyParsedDate);
+                $requestedDateStr = $newlyParsedDate->toDateString();
 
-                if ($next) {
-                    $skippedFullNote = '';
-                    $fullSkipped = array_values(array_filter(
-                        $next['skipped_days'] ?? [],
-                        fn ($d) => ($d['reason'] ?? '') === 'full'
-                    ));
-                    if (!empty($fullSkipped)) {
-                        $names = array_map(fn ($d) => "{$d['day']} ({$d['date']})", array_slice($fullSkipped, 0, 3));
-                        $skippedFullNote = ' (وكذلك ' . implode(' و ', $names) . ' مكتمل)';
+                if ($remaining <= 0) {
+                    $isWorking = $bookingService->isWorkingDay($company, $newlyParsedDate);
+                    $next = $bookingService->findNextAvailableDate($company, $newlyParsedDate->copy()->addDay());
+
+                    $draft['parsed_date'] = null;
+                    foreach ($customerFields as $f) {
+                        if ($f['type'] === 'date') {
+                            unset($draft['collected'][$f['label']]);
+                        }
+                    }
+                    $draft['suggested_date'] = $next['date_string'] ?? null;
+                    $draft['missed_turns'] = 0;
+                    $draft['updated_at'] = Carbon::now()->toIso8601String();
+                    $contextData['booking_draft'] = $draft;
+                    $contextData['last_intent'] = 'booking_day_full';
+                    $conversation->update([
+                        'conversation_state' => 'booking',
+                        'context_data' => $contextData,
+                    ]);
+
+                    $reasonText = $isWorking
+                        ? "اكتمل العدد المحدد ليوم **{$requestedDay} ({$requestedDateStr})**"
+                        : "يوم **{$requestedDay} ({$requestedDateStr})** يوم إجازة ولا تتوفر فيه حجوزات";
+
+                    if ($next) {
+                        $skippedFullNote = '';
+                        $fullSkipped = array_values(array_filter(
+                            $next['skipped_days'] ?? [],
+                            fn ($d) => ($d['reason'] ?? '') === 'full'
+                        ));
+                        if (!empty($fullSkipped)) {
+                            $names = array_map(fn ($d) => "{$d['day']} ({$d['date']})", array_slice($fullSkipped, 0, 3));
+                            $skippedFullNote = ' (وكذلك ' . implode(' و ', $names) . ' مكتمل)';
+                        }
+
+                        return [
+                            'reply' => "نعتذر منك، {$reasonText}{$skippedFullNote}.\n"
+                                . "💡 أقرب يوم متاح حالياً هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).\n\n"
+                                . 'هل تريد أن أسجّلك في هذا اليوم؟',
+                            'conversation_state' => 'booking',
+                            'intent' => 'booking_day_full',
+                        ];
                     }
 
                     return [
-                        'reply' => "نعتذر منك، {$reasonText}{$skippedFullNote}.\n"
-                            . "💡 أقرب يوم متاح حالياً هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).\n\n"
-                            . 'هل تريد أن أسجّلك في هذا اليوم؟',
+                        'reply' => "نعتذر منك، {$reasonText} ولا تتوفر مقاعد متاحة خلال الأيام القادمة. يرجى ذكر تاريخ آخر أو التواصل مع الإدارة.",
                         'conversation_state' => 'booking',
                         'intent' => 'booking_day_full',
                     ];
                 }
 
-                return [
-                    'reply' => "نعتذر منك، {$reasonText} ولا تتوفر مقاعد متاحة خلال الأيام القادمة. يرجى ذكر تاريخ آخر أو التواصل مع الإدارة.",
+                // Date is available — lock it and populate date field(s)
+                $draft['parsed_date'] = $requestedDateStr;
+                $draft['suggested_date'] = null;
+                $formattedDateVal = "{$requestedDay} {$requestedDateStr}";
+                foreach ($customerFields as $f) {
+                    if ($f['type'] === 'date') {
+                        $draft['collected'][$f['label']] = $formattedDateVal;
+                    }
+                }
+            }
+
+            // Check which required dynamic fields are still missing
+            $missingFields = [];
+            foreach ($customerFields as $f) {
+                $isReq = array_key_exists('required', $f) ? (bool) $f['required'] : true;
+                if (!$isReq) {
+                    continue;
+                }
+                $val = trim((string) ($draft['collected'][$f['label']] ?? ''));
+                if ($val === '') {
+                    $missingFields[] = $f;
+                }
+            }
+
+            $needsDate = empty($draft['parsed_date']);
+
+            if (!empty($missingFields) || $needsDate) {
+                if ($hasActiveDraft && empty($draft['suggested_date']) && !$extractedAnyData) {
+                    $isInterrupt = $this->isBookingInterruptMessage($rawTrim, $normMsg);
+                    $isGreeting = $this->isBookingGreetingMessage($normMsg);
+                    $hasAnyCollectedSoFar = !empty($draft['collected']) || !empty($draft['parsed_date']) || !empty($draft['parsed_time']);
+                    $missedTurns = ((int) ($draft['missed_turns'] ?? 0)) + 1;
+                    $draft['missed_turns'] = $missedTurns;
+
+                    if ($isInterrupt || $missedTurns >= 2 || (!$hasAnyCollectedSoFar && !$isBookingTrigger && !$isBookingFollowUp)) {
+                        if ($missedTurns >= 2 || !$hasAnyCollectedSoFar || $isGreeting) {
+                            unset($contextData['booking_draft']);
+                            $contextData['last_intent'] = 'booking_interrupted';
+                            $conversation->update([
+                                'conversation_state' => 'browsing',
+                                'context_data' => $contextData,
+                            ]);
+                        } else {
+                            $draft['updated_at'] = Carbon::now()->toIso8601String();
+                            $contextData['booking_draft'] = $draft;
+                            $conversation->update([
+                                'conversation_state' => 'booking',
+                                'context_data' => $contextData,
+                            ]);
+                        }
+
+                        return null;
+                    }
+                }
+
+                $collectionMode = $bookingCfg['collection_mode'] ?? 'all_at_once';
+                $customWelcome = trim((string) ($bookingCfg['welcome_message'] ?? ''));
+
+                if ($collectionMode === 'step_by_step' && !empty($missingFields)) {
+                    $nextField = $missingFields[0];
+                    $draft['last_asked_field'] = $nextField['label'];
+                    $draft['updated_at'] = Carbon::now()->toIso8601String();
+                    $contextData['booking_draft'] = $draft;
+                    $contextData['last_intent'] = 'booking_collecting';
+                    $conversation->update([
+                        'conversation_state' => 'booking',
+                        'context_data' => $contextData,
+                    ]);
+
+                    $hint = !empty($nextField['prompt']) ? "\n_({$nextField['prompt']})_" : '';
+                    $intro = !$hasActiveDraft
+                        ? ($customWelcome !== '' ? "{$customWelcome}\n\n" : "بكل سرور! لبدء حجزك في **{$company->name}**:\n")
+                        : '';
+
+                    return [
+                        'reply' => "{$intro}يرجى تزويدي بـ **{$nextField['label']}**:{$hint}",
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_collecting',
+                    ];
+                }
+
+                $missingLabels = array_map(function ($f) {
+                    $hint = !empty($f['prompt']) ? " _({$f['prompt']})_" : '';
+
+                    return "• **{$f['label']}**{$hint}";
+                }, $missingFields);
+                if ($needsDate && empty(array_filter($missingFields, fn ($f) => $f['type'] === 'date'))) {
+                    $missingLabels[] = '• **اليوم أو التاريخ المناسب**';
+                }
+
+                $draft['last_asked_field'] = count($missingFields) === 1 ? $missingFields[0]['label'] : null;
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+                $contextData['last_intent'] = 'booking_collecting';
+                $conversation->update([
                     'conversation_state' => 'booking',
-                    'intent' => 'booking_day_full',
+                    'context_data' => $contextData,
+                ]);
+
+                $rawTopicTitle = trim((string) ($contextData['last_matched_title'] ?? ''));
+                $topicHint = (!$hasActiveDraft && $rawTopicTitle !== '' && !$this->isGenericDocumentSectionTitle($rawTopicTitle))
+                    ? " (بخصوص **{$rawTopicTitle}**)"
+                    : '';
+
+                $bullets = implode("\n", $missingLabels);
+                if (!$hasActiveDraft) {
+                    $prefix = $customWelcome !== ''
+                        ? $customWelcome
+                        : "بكل سرور! لإتمام حجزك في **{$company->name}**{$topicHint} يرجى تزويدي بالبيانات التالية:";
+                    $footer = '';
+                } elseif ($extractedAnyData) {
+                    $prefix = 'شكراً لك! لإتمام الحجز، يرجى تزويدي بالبيانات المتبقية التالية:';
+                    $footer = '';
+                } else {
+                    $prefix = 'لم أتمكن من التقاط باقي بيانات الحجز. لإتمام الحجز يرجى تزويدي بالبيانات المتبقية التالية:';
+                    $footer = "\n\n_(أو أرسل \"إلغاء\" للعودة للمحادثة العادية)_";
+                }
+
+                return [
+                    'reply' => "{$prefix}\n{$bullets}{$footer}",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_collecting',
                 ];
             }
 
-            // Date is available — lock it and populate date field(s)
-            $draft['parsed_date'] = $requestedDateStr;
-            $draft['suggested_date'] = null;
-            $formattedDateVal = "{$requestedDay} {$requestedDateStr}";
-            foreach ($customerFields as $f) {
-                if ($f['type'] === 'date') {
-                    $draft['collected'][$f['label']] = $formattedDateVal;
+            // All required fields & valid date collected! Check if deposit is required before creating appointment
+            if (!empty($depositCfg['enabled'])) {
+                if ($hasImageAttachment && in_array($depositCfg['type'], ['receipt_image', 'receipt_or_reference'], true)) {
+                    $depositPayload = [
+                        'required' => true,
+                        'type' => $depositCfg['type'],
+                        'amount' => $depositCfg['amount'],
+                        'currency' => $depositCfg['currency'],
+                        'status' => 'submitted',
+                        'reference' => null,
+                        'receipt_path' => $mediaAttachment['path'],
+                        'receipt_mime' => $mediaAttachment['mime'] ?? 'image/jpeg',
+                    ];
+                } else {
+                    $draft['awaiting_deposit'] = true;
+                    $draft['last_asked_field'] = null;
+                    $draft['missed_turns'] = 0;
+                    $draft['updated_at'] = Carbon::now()->toIso8601String();
+                    $contextData['booking_draft'] = $draft;
+                    $contextData['last_intent'] = 'booking_awaiting_deposit';
+                    $conversation->update([
+                        'conversation_state' => 'booking',
+                        'context_data' => $contextData,
+                    ]);
+
+                    return [
+                        'reply' => BookingSettings::formatDepositPrompt($company),
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_awaiting_deposit',
+                    ];
                 }
             }
         }
 
-        // Check which dynamic fields are still missing
-        $missingFields = [];
-        foreach ($customerFields as $f) {
-            $val = trim((string) ($draft['collected'][$f['label']] ?? ''));
-            if ($val === '') {
-                $missingFields[] = $f;
-            }
-        }
-
-        $needsDate = empty($draft['parsed_date']);
-
-        if (!empty($missingFields) || $needsDate) {
-            if ($hasActiveDraft && empty($draft['suggested_date']) && !$extractedAnyData) {
-                $isInterrupt = $this->isBookingInterruptMessage($rawTrim, $normMsg);
-                $isGreeting = $this->isBookingGreetingMessage($normMsg);
-                $hasAnyCollectedSoFar = !empty($draft['collected']) || !empty($draft['parsed_date']) || !empty($draft['parsed_time']);
-                $missedTurns = ((int) ($draft['missed_turns'] ?? 0)) + 1;
-                $draft['missed_turns'] = $missedTurns;
-
-                if ($isInterrupt || $missedTurns >= 2 || (!$hasAnyCollectedSoFar && !$isBookingTrigger && !$isBookingFollowUp)) {
-                    if ($missedTurns >= 2 || !$hasAnyCollectedSoFar || $isGreeting) {
-                        unset($contextData['booking_draft']);
-                        $contextData['last_intent'] = 'booking_interrupted';
-                        $conversation->update([
-                            'conversation_state' => 'browsing',
-                            'context_data' => $contextData,
-                        ]);
-                    } else {
-                        $draft['updated_at'] = Carbon::now()->toIso8601String();
-                        $contextData['booking_draft'] = $draft;
-                        $conversation->update([
-                            'conversation_state' => 'booking',
-                            'context_data' => $contextData,
-                        ]);
-                    }
-
-                    return null;
-                }
-            }
-
-            $missingLabels = array_map(fn ($f) => $f['label'], $missingFields);
-            if ($needsDate && empty(array_filter($missingFields, fn ($f) => $f['type'] === 'date'))) {
-                $missingLabels[] = 'اليوم أو التاريخ المناسب';
-            }
-
-            $draft['last_asked_field'] = count($missingFields) === 1 ? $missingFields[0]['label'] : null;
-            $draft['updated_at'] = Carbon::now()->toIso8601String();
-            $contextData['booking_draft'] = $draft;
-            $contextData['last_intent'] = 'booking_collecting';
-            $conversation->update([
-                'conversation_state' => 'booking',
-                'context_data' => $contextData,
-            ]);
-
-            $rawTopicTitle = trim((string) ($contextData['last_matched_title'] ?? ''));
-            $topicHint = (!$hasActiveDraft && $rawTopicTitle !== '' && !$this->isGenericDocumentSectionTitle($rawTopicTitle))
-                ? " (بخصوص **{$rawTopicTitle}**)"
-                : '';
-
-            $bullets = implode("\n", array_map(fn ($lbl) => "• **{$lbl}**", $missingLabels));
-            if (!$hasActiveDraft) {
-                $prefix = "بكل سرور! لإتمام حجزك في **{$company->name}**{$topicHint} يرجى تزويدي بالبيانات التالية:";
-                $footer = '';
-            } elseif ($extractedAnyData) {
-                $prefix = 'شكراً لك! لإتمام الحجز، يرجى تزويدي بالبيانات المتبقية التالية:';
-                $footer = '';
-            } else {
-                $prefix = 'لم أتمكن من التقاط باقي بيانات الحجز. لإتمام الحجز يرجى تزويدي بالبيانات المتبقية التالية:';
-                $footer = "\n\n_(أو أرسل \"إلغاء\" للعودة للمحادثة العادية)_";
-            }
-
-            return [
-                'reply' => "{$prefix}\n{$bullets}{$footer}",
-                'conversation_state' => 'booking',
-                'intent' => 'booking_collecting',
-            ];
-        }
-
-        // All required dynamic fields & valid date collected -> create appointment!
+        // All required dynamic fields & valid date (and deposit proof if enabled) collected -> create appointment!
         $targetDate = Carbon::parse((string) $draft['parsed_date'], $tz)->startOfDay();
         $timeVal = $draft['parsed_time'];
         $nameVal = null;
@@ -820,7 +981,8 @@ class AiChatService
             $draft['collected'],
             $targetDate,
             $timeVal,
-            $nameVal
+            $nameVal,
+            $depositPayload
         );
 
         if (!$createRes['ok']) {
@@ -874,9 +1036,11 @@ class AiChatService
             }
         }
 
-        $statusFooter = $appointment->status === 'pending'
-            ? "\n\n⏳ **طلبك الآن قيد المراجعة لدى الاستقبال**، وسيصلك تأكيد فوري عبر الواتساب بمجرد قبوله."
-            : "\n\n✅ **تم تأكيد حجزك مباشرة**! يسعدنا استقبالك في الموعد المحدد.";
+        $statusFooter = $appointment->deposit_required
+            ? "\n\n🧾 **تم استلام طلب الحجز مع إثبات العربون بنجاح!**\n⏳ الطلب الآن قيد المراجعة لدى الإدارة، وسيصلك التأكيد (أو سبب الرفض إن وُجد) فور مراجعته."
+            : ($appointment->status === 'pending'
+                ? "\n\n⏳ **طلبك الآن قيد المراجعة لدى الاستقبال**، وسيصلك تأكيد فوري عبر الواتساب بمجرد قبوله."
+                : "\n\n✅ **تم تأكيد حجزك مباشرة**! يسعدنا استقبالك في الموعد المحدد.");
 
         return [
             'reply' => "✅ **تم تسجيل طلب حجزك بنجاح في {$company->name}!**\n\n"
@@ -2050,28 +2214,38 @@ class AiChatService
             }
         }
 
-        // Single-field direct answer (e.g., bot asked only for "الاسم" or "نوع التأمين")
+        // Direct answer for a specifically asked field (single remaining field OR step_by_step collection mode)
+        $askedTarget = null;
+        if (!empty($draft['last_asked_field'])) {
+            foreach ($stillMissing as $sf) {
+                if ($sf['label'] === $draft['last_asked_field']) {
+                    $askedTarget = $sf;
+                    break;
+                }
+            }
+        }
+        $isStepMode = (($company->settings['booking_collection_mode'] ?? 'all_at_once') === 'step_by_step');
+
         if (
-            count($stillMissing) === 1
+            $askedTarget !== null
+            && (count($stillMissing) === 1 || $isStepMode)
             && !$isPureTrigger
             && !$this->isBookingInterruptMessage($cleanMsg, $normMsg)
-            && $stillMissing[0]['type'] !== 'date'
-            && !empty($draft['last_asked_field'])
-            && $draft['last_asked_field'] === $stillMissing[0]['label']
+            && !$this->isBookingGreetingMessage($normMsg)
+            && $askedTarget['type'] !== 'date'
         ) {
-            $targetField = $stillMissing[0];
-            if ($targetField['type'] === 'number') {
+            if ($askedTarget['type'] === 'number') {
                 if (preg_match('/(\d{1,3})/', $cleanMsg, $m)) {
-                    $fields[$targetField['label']] = $m[1];
+                    $fields[$askedTarget['label']] = $m[1];
                 }
-            } elseif ($targetField['type'] === 'time') {
+            } elseif ($askedTarget['type'] === 'time') {
                 $sanitizedTime = $this->sanitizeTimeFieldValue($parsedTime ?: $cleanMsg);
                 if ($sanitizedTime !== null) {
-                    $fields[$targetField['label']] = $sanitizedTime;
+                    $fields[$askedTarget['label']] = $sanitizedTime;
                     $parsedTime = $sanitizedTime;
                 }
             } else {
-                $fields[$targetField['label']] = $cleanMsg;
+                $fields[$askedTarget['label']] = $cleanMsg;
             }
         } elseif (count($stillMissing) >= 1 && !$isPureTrigger) {
             // Try Gemini JSON extraction for free-form multi-field Arabic messages when valid key is configured

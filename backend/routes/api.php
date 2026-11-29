@@ -35,6 +35,9 @@ Route::post('/webhook/messenger', [WebhookController::class, 'handleMessengerWeb
 Route::get('/webhook/messenger/{company}', [WebhookController::class, 'verifyMessengerWebhook']);
 Route::post('/webhook/messenger/{company}', [WebhookController::class, 'handleMessengerWebhook']);
 
+// Public signed booking deposit receipt image viewer
+Route::get('/booking-receipts/{appointment}/{hash}', [CompanyController::class, 'serveBookingReceipt']);
+
 // Public read of active companies list for simulator / dropdown
 Route::get('/companies/public', function () {
     return response()->json([

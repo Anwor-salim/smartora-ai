@@ -23,6 +23,15 @@ class Appointment extends Model
         'appointment_time',
         'queue_number',
         'form_data',
+        'deposit_required',
+        'deposit_type',
+        'deposit_amount',
+        'deposit_currency',
+        'deposit_status',
+        'deposit_reference',
+        'deposit_receipt_path',
+        'deposit_receipt_mime',
+        'deposit_submitted_at',
         'status',
         'rejection_reason',
         'sheet_row_number',
@@ -40,6 +49,9 @@ class Appointment extends Model
     protected $casts = [
         'appointment_date' => 'date',
         'form_data' => 'array',
+        'deposit_required' => 'boolean',
+        'deposit_amount' => 'float',
+        'deposit_submitted_at' => 'datetime',
         'sheet_synced_at' => 'datetime',
         'customer_notified_at' => 'datetime',
         'reminder_24h_sent_at' => 'datetime',
@@ -69,5 +81,31 @@ class Appointment extends Model
             'completed' => 'مكتمل',
             default => 'قيد المراجعة',
         };
+    }
+
+    public function depositStatusLabelArabic(): string
+    {
+        if (!$this->deposit_required) {
+            return 'بدون عربون';
+        }
+
+        return match ($this->deposit_status) {
+            'submitted' => 'بانتظار مراجعة الإيصال',
+            'verified' => 'تم تأكيد العربون',
+            'rejected' => 'العربون مرفوض',
+            'pending' => 'بانتظار العربون',
+            default => 'بدون عربون',
+        };
+    }
+
+    public function receiptSignedUrl(): ?string
+    {
+        if (empty($this->deposit_receipt_path)) {
+            return null;
+        }
+
+        $hash = hash_hmac('sha256', "{$this->id}|{$this->deposit_receipt_path}", (string) config('app.key'));
+
+        return url("/api/booking-receipts/{$this->id}/{$hash}");
     }
 }

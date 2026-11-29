@@ -1,15 +1,25 @@
 <template>
   <div class="space-y-5">
-    <!-- Page Header (matching reference /dashboard/orders) -->
-    <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+    <!-- Page Header -->
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div>
         <h1 class="text-2xl font-black text-[#181A1F] sm:text-[28px]">الحجوزات والمواعيد</h1>
         <p class="mt-1 text-xs font-medium text-slate-500 sm:text-sm">
-          إدارة طلبات الحجز الواردة من الواتساب وانستقرام وماسنجر مع إمكانية الاعتماد والمزامنة الفورية مع Google Sheets.
+          إدارة طلبات الحجز ومراجعة إيصالات العربون وتخصيص حقول التسجيل والمزامنة مع Google Sheets من مكان واحد.
         </p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2.5">
+      <div class="flex flex-wrap items-center gap-2 self-start">
+        <button
+          v-if="activeView === 'appointments'"
+          type="button"
+          class="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-extrabold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+          @click="activeView = 'settings'"
+        >
+          <Settings2 class="h-4 w-4 text-emerald-600" />
+          <span>إعدادات الحجز والعربون</span>
+        </button>
+
         <button
           type="button"
           :disabled="syncing"
@@ -19,344 +29,1002 @@
           <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': syncing }" />
           <span>{{ syncing ? 'جاري المزامنة...' : 'مزامنة من Google Sheet' }}</span>
         </button>
-
-        <NuxtLink
-          to="/company/booking-settings"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#1F2227] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#2A2E35] sm:text-sm"
-        >
-          <SlidersHorizontal class="h-4 w-4" />
-          <span>إعدادات الحجز</span>
-        </NuxtLink>
       </div>
     </div>
 
-    <!-- Filter & Tabs Card (matching reference Image 3) -->
-    <div class="rounded-2xl border border-gray-100 bg-white p-4 sm:p-5 space-y-4">
-      <!-- Top Dropdown Filters Row -->
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <select
-          v-model="filters.channel"
-          class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
-          @change="loadAppointments"
+    <!-- Top View Switcher (Unified like Complaints) -->
+    <div class="rounded-2xl border border-gray-100 bg-white px-5 pt-3">
+      <div class="flex items-center gap-6 overflow-x-auto text-xs font-bold sm:text-sm">
+        <button
+          type="button"
+          class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition"
+          :class="activeView === 'appointments' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+          @click="activeView = 'appointments'"
         >
-          <option value="all">جميع القنوات</option>
-          <option value="whatsapp">واتساب</option>
-          <option value="instagram">انستقرام</option>
-          <option value="messenger">ماسنجر</option>
-        </select>
-
-        <div class="flex items-center gap-2">
-          <input
-            v-model="filters.date_from"
-            type="date"
-            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
-            @change="loadAppointments"
-          />
-          <span class="text-xs font-bold text-slate-400">إلى</span>
-          <input
-            v-model="filters.date_to"
-            type="date"
-            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
-            @change="loadAppointments"
-          />
-        </div>
+          <CalendarCheck class="h-4 w-4" />
+          <span>قائمة الحجوزات</span>
+          <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-extrabold text-slate-600">{{ counts.all ?? 0 }}</span>
+          <span
+            v-if="counts.pending > 0"
+            class="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-extrabold text-amber-700"
+          >
+            {{ counts.pending }} للمراجعة
+          </span>
+        </button>
 
         <button
-          v-if="hasActiveFilters"
           type="button"
-          class="rounded-xl border border-gray-200 px-3.5 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
-          @click="resetFilters"
+          class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition"
+          :class="activeView === 'settings' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+          @click="activeView = 'settings'"
         >
-          مسح الفلاتر
+          <Settings2 class="h-4 w-4" />
+          <span>إعدادات الحجز والعربون</span>
+          <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-extrabold text-emerald-700">
+            {{ settingsForm.fields.length }} حقول
+          </span>
+          <span
+            v-if="settingsForm.deposit.enabled"
+            class="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-extrabold text-sky-700"
+          >
+            العربون مفعّل
+          </span>
         </button>
       </div>
-
-      <!-- Bottom Row: Golden Underline Status Tabs + Search Input -->
-      <div class="flex flex-col-reverse gap-3 border-t border-gray-100 pt-3 lg:flex-row lg:items-center lg:justify-between">
-        <div class="relative w-full lg:max-w-md">
-          <Search class="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            v-model="filters.search"
-            type="text"
-            placeholder="ابحث باسم العميل، رقم الجوال، أو كود الحجز..."
-            class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium text-[#181A1F] focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
-            @input="debouncedSearch"
-          />
-        </div>
-
-        <div class="flex items-center gap-4 overflow-x-auto pb-1 lg:pb-0">
-          <button
-            v-for="tab in statusTabs"
-            :key="tab.key"
-            type="button"
-            class="flex shrink-0 items-center gap-2 border-b-2 pb-2 text-xs font-extrabold transition sm:text-sm"
-            :class="filters.status === tab.key
-              ? 'border-[#10B981] text-[#181A1F]'
-              : 'border-transparent text-slate-400 hover:text-slate-700'"
-            @click="filters.status = tab.key; loadAppointments()"
-          >
-            <span>{{ tab.label }}</span>
-            <span
-              class="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-black"
-              :class="filters.status === tab.key
-                ? 'bg-emerald-50 text-emerald-700'
-                : 'bg-slate-100 text-slate-500'"
-            >
-              {{ counts[tab.key] ?? 0 }}
-            </span>
-          </button>
-        </div>
-      </div>
     </div>
 
-    <!-- Data Table Card -->
-    <div class="overflow-hidden rounded-2xl border border-gray-100 bg-white">
-      <div v-if="loading" class="p-8 text-center text-sm font-bold text-slate-400">
-        جاري تحميل الحجوزات...
+    <!-- ==================== VIEW 1: RESTRUCTURED APPOINTMENTS ==================== -->
+    <template v-if="activeView === 'appointments'">
+      <!-- KPI Summary Strip -->
+      <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div class="rounded-2xl border border-gray-100 bg-white p-4">
+          <p class="text-xs font-bold text-slate-400">إجمالي الحجوزات</p>
+          <p class="mt-1 text-2xl font-black text-[#181A1F]">{{ counts.all ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-4">
+          <p class="text-xs font-bold text-amber-600">بانتظار مراجعة الإدارة</p>
+          <div class="mt-1 flex items-center justify-between gap-2">
+            <p class="text-2xl font-black text-amber-600">{{ counts.pending ?? 0 }}</p>
+            <span
+              v-if="counts.awaiting_receipt > 0"
+              class="rounded-lg bg-sky-50 px-2 py-0.5 text-[11px] font-extrabold text-sky-700"
+            >
+              {{ counts.awaiting_receipt }} بإيصال
+            </span>
+          </div>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-4">
+          <p class="text-xs font-bold text-emerald-600">مواعيد مؤكدة</p>
+          <p class="mt-1 text-2xl font-black text-[#10B981]">{{ counts.approved ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-4">
+          <p class="text-xs font-bold text-slate-400">مكتملة / مرفوضة</p>
+          <p class="mt-1 text-2xl font-black text-slate-700">
+            {{ (counts.completed ?? 0) + (counts.rejected ?? 0) }}
+          </p>
+        </div>
       </div>
 
-      <div v-else-if="!appointments.length" class="p-12 text-center">
-        <CalendarX2 class="mx-auto h-10 w-10 text-slate-300" />
-        <p class="mt-3 text-sm font-extrabold text-[#181A1F]">لا توجد حجوزات مطابقة</p>
-        <p class="mt-1 text-xs text-slate-400">ستظهر هنا طلبات الحجز الجديدة فور تسجيلها عبر البوت.</p>
+      <!-- Filters & Status Tabs Card -->
+      <div class="rounded-2xl border border-gray-100 bg-white p-4 sm:p-5 space-y-4">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <select
+            v-model="filters.channel"
+            class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
+            @change="loadAppointments"
+          >
+            <option value="all">جميع القنوات</option>
+            <option value="whatsapp">واتساب</option>
+            <option value="instagram">انستقرام</option>
+            <option value="messenger">ماسنجر</option>
+          </select>
+
+          <select
+            v-model="filters.deposit_status"
+            class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
+            @change="loadAppointments"
+          >
+            <option value="all">جميع حالات العربون</option>
+            <option value="submitted">بانتظار مراجعة الإيصال</option>
+            <option value="verified">عربون مؤكد</option>
+            <option value="rejected">عربون مرفوض</option>
+            <option value="none">بدون عربون</option>
+          </select>
+
+          <div class="flex items-center gap-2 lg:col-span-2">
+            <input
+              v-model="filters.date_from"
+              type="date"
+              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
+              @change="loadAppointments"
+            />
+            <span class="text-xs font-bold text-slate-400">إلى</span>
+            <input
+              v-model="filters.date_to"
+              type="date"
+              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
+              @change="loadAppointments"
+            />
+            <button
+              v-if="hasActiveFilters"
+              type="button"
+              class="shrink-0 rounded-xl border border-gray-200 px-3 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              @click="resetFilters"
+            >
+              مسح
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-col-reverse gap-3 border-t border-gray-100 pt-3 lg:flex-row lg:items-center lg:justify-between">
+          <div class="relative w-full lg:max-w-md">
+            <Search class="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              v-model="filters.search"
+              type="text"
+              placeholder="ابحث باسم العميل، رقم الجوال، أو كود الحجز..."
+              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 py-2.5 pr-10 pl-4 text-xs font-medium text-[#181A1F] focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
+              @input="debouncedSearch"
+            />
+          </div>
+
+          <div class="flex items-center gap-4 overflow-x-auto pb-1 lg:pb-0">
+            <button
+              v-for="tab in statusTabs"
+              :key="tab.key"
+              type="button"
+              class="flex shrink-0 items-center gap-2 border-b-2 pb-2 text-xs font-extrabold transition sm:text-sm"
+              :class="filters.status === tab.key
+                ? 'border-[#10B981] text-[#181A1F]'
+                : 'border-transparent text-slate-400 hover:text-slate-700'"
+              @click="filters.status = tab.key; loadAppointments()"
+            >
+              <span>{{ tab.label }}</span>
+              <span
+                class="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-black"
+                :class="filters.status === tab.key
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-slate-100 text-slate-500'"
+              >
+                {{ counts[tab.key] ?? 0 }}
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
 
-      <template v-else>
-        <!-- Desktop Table -->
-        <div class="hidden overflow-x-auto md:block">
-          <table class="w-full text-start text-sm">
-            <thead class="border-b border-gray-100 bg-slate-50/70 text-xs font-extrabold text-slate-500">
-              <tr>
-                <th class="px-4 py-3.5 text-start">الكود</th>
-                <th class="px-4 py-3.5 text-center">الدور</th>
-                <th class="px-4 py-3.5 text-start">العميل</th>
-                <th class="px-4 py-3.5 text-start">تاريخ الموعد</th>
-                <th class="px-4 py-3.5 text-start">القناة</th>
-                <th class="px-4 py-3.5 text-start">الحالة</th>
-                <th class="px-4 py-3.5 text-center">مزامنة Sheet</th>
-                <th class="px-4 py-3.5 text-end">إجراءات</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100">
-              <tr v-for="a in appointments" :key="a.id" class="transition hover:bg-slate-50/60">
-                <td class="px-4 py-3.5 font-extrabold text-[#181A1F] whitespace-nowrap">{{ a.booking_code }}</td>
-                <td class="px-4 py-3.5 text-center">
-                  <span class="inline-flex rounded-lg bg-emerald-50 px-2.5 py-0.5 text-xs font-black text-emerald-700">#{{ a.queue_number }}</span>
-                </td>
-                <td class="px-4 py-3.5">
-                  <p class="font-bold text-[#181A1F]">{{ a.customer_name || 'عميل' }}</p>
-                  <p class="text-xs text-slate-400" dir="ltr">{{ a.customer_phone }}</p>
-                </td>
-                <td class="px-4 py-3.5 whitespace-nowrap">
-                  <p class="font-bold text-[#181A1F]">{{ a.appointment_date }}</p>
-                  <p v-if="a.appointment_time" class="text-xs text-slate-400">{{ a.appointment_time }}</p>
-                </td>
-                <td class="px-4 py-3.5">
-                  <UiStatusBadge :label="channelLabel(a.channel)" :tone="channelTone(a.channel)" />
-                </td>
-                <td class="px-4 py-3.5">
-                  <UiStatusBadge :label="a.status_label" :tone="statusTone(a.status)" dot />
-                </td>
-                <td class="px-4 py-3.5 text-center">
-                  <UiStatusBadge
-                    :label="a.sheet_row_number ? `صف #${a.sheet_row_number}` : 'غير متزامن'"
-                    :tone="a.sheet_row_number ? 'emerald' : 'slate'"
-                  />
-                </td>
-                <td class="px-4 py-3.5">
-                  <div class="flex items-center justify-end gap-1.5">
+      <!-- Restructured Data Card -->
+      <div class="overflow-hidden rounded-2xl border border-gray-100 bg-white">
+        <div v-if="loading" class="p-8 text-center text-sm font-bold text-slate-400">
+          جاري تحميل الحجوزات...
+        </div>
+
+        <div v-else-if="!appointments.length" class="p-12 text-center">
+          <CalendarX2 class="mx-auto h-10 w-10 text-slate-300" />
+          <p class="mt-3 text-sm font-extrabold text-[#181A1F]">لا توجد حجوزات مطابقة</p>
+          <p class="mt-1 text-xs text-slate-400">ستظهر هنا طلبات الحجز الجديدة فور تسجيلها عبر البوت.</p>
+        </div>
+
+        <template v-else>
+          <!-- Desktop Table -->
+          <div class="hidden overflow-x-auto md:block">
+            <table class="w-full min-w-[1000px] text-start text-sm">
+              <thead class="border-b border-gray-100 bg-slate-50/70 text-xs font-extrabold text-slate-500">
+                <tr>
+                  <th class="px-4 py-3.5 text-start">الحجز / الدور</th>
+                  <th class="px-4 py-3.5 text-start">العميل والقناة</th>
+                  <th class="px-4 py-3.5 text-start">الموعد والبيانات المسجّلة</th>
+                  <th class="px-4 py-3.5 text-start">العربون والإيصال</th>
+                  <th class="px-4 py-3.5 text-start">الحالة</th>
+                  <th class="px-4 py-3.5 text-end">المراجعة والإجراءات</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100">
+                <tr v-for="a in appointments" :key="a.id" class="transition hover:bg-slate-50/60">
+                  <td class="px-4 py-3.5 whitespace-nowrap">
+                    <p class="font-mono text-xs font-black text-[#181A1F]">{{ a.booking_code }}</p>
+                    <div class="mt-1 flex items-center gap-1.5">
+                      <span class="inline-flex rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-black text-emerald-700">
+                        دور #{{ a.queue_number }}
+                      </span>
+                      <span v-if="a.sheet_row_number" class="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-500">
+                        صف #{{ a.sheet_row_number }}
+                      </span>
+                    </div>
+                  </td>
+
+                  <td class="px-4 py-3.5">
+                    <p class="font-bold text-[#181A1F]">{{ a.customer_name || 'عميل' }}</p>
+                    <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span class="font-mono text-xs text-slate-400" dir="ltr">{{ a.customer_phone }}</span>
+                      <UiStatusBadge :label="channelLabel(a.channel)" :tone="channelTone(a.channel)" />
+                    </div>
+                  </td>
+
+                  <td class="px-4 py-3.5 max-w-[320px]">
+                    <p class="font-extrabold text-[#181A1F] whitespace-nowrap">
+                      {{ a.appointment_date }}
+                      <span v-if="a.appointment_time" class="mr-1.5 text-xs font-bold text-emerald-700">{{ a.appointment_time }}</span>
+                    </p>
+                    <div v-if="displayFormFields(a).length" class="mt-1.5 flex flex-wrap gap-1">
+                      <span
+                        v-for="(cf, idx) in displayFormFields(a)"
+                        :key="idx"
+                        class="inline-block max-w-full truncate rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700"
+                      >
+                        <strong class="text-slate-900">{{ cf.label }}:</strong> {{ cf.value }}
+                      </span>
+                    </div>
+                  </td>
+
+                  <td class="px-4 py-3.5">
+                    <template v-if="a.deposit_required">
+                      <div class="space-y-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <UiStatusBadge
+                            :label="a.deposit_status_label"
+                            :tone="depositTone(a.deposit_status)"
+                            dot
+                          />
+                          <span v-if="a.deposit_amount" class="text-xs font-black text-[#181A1F]">
+                            {{ a.deposit_amount }} {{ a.deposit_currency || 'ر.س' }}
+                          </span>
+                        </div>
+                        <p v-if="a.deposit_reference" class="truncate max-w-[200px] text-[11px] font-bold text-slate-500">
+                          مرجع: {{ a.deposit_reference }}
+                        </p>
+                        <button
+                          v-if="a.deposit_receipt_url"
+                          type="button"
+                          class="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-extrabold text-sky-700 hover:bg-sky-100"
+                          @click="openDetailModal(a)"
+                        >
+                          <FileImage class="h-3.5 w-3.5" />
+                          <span>عرض صورة الإيصال</span>
+                        </button>
+                      </div>
+                    </template>
+                    <span v-else class="text-xs font-medium text-slate-400">بدون عربون</span>
+                  </td>
+
+                  <td class="px-4 py-3.5">
+                    <UiStatusBadge :label="a.status_label" :tone="statusTone(a.status)" dot />
+                    <p v-if="a.rejection_reason" class="mt-1 max-w-[160px] truncate text-[11px] text-rose-600" :title="a.rejection_reason">
+                      {{ a.rejection_reason }}
+                    </p>
+                  </td>
+
+                  <td class="px-4 py-3.5">
+                    <div class="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-black transition"
+                        :class="a.status === 'pending'
+                          ? 'bg-[#10B981] text-white hover:bg-[#059669]'
+                          : 'border border-gray-200 bg-white text-slate-700 hover:bg-slate-50'"
+                        @click="openDetailModal(a)"
+                      >
+                        <Eye class="h-3.5 w-3.5" />
+                        <span>{{ a.status === 'pending' ? 'مراجعة الطلب' : 'التفاصيل' }}</span>
+                      </button>
+
+                      <button
+                        v-if="a.status === 'approved'"
+                        type="button"
+                        class="rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-extrabold text-sky-700 hover:bg-sky-100"
+                        @click="completeAppt(a)"
+                      >
+                        إكمال
+                      </button>
+
+                      <button
+                        v-if="a.status === 'pending' || a.status === 'approved'"
+                        type="button"
+                        class="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-200"
+                        @click="cancel(a)"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Mobile Cards -->
+          <div class="divide-y divide-gray-100 md:hidden">
+            <div v-for="a in appointments" :key="a.id" class="space-y-3 p-4">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <p class="text-sm font-black text-[#181A1F]">{{ a.customer_name || a.customer_phone }}</p>
+                  <p class="text-xs text-slate-400">{{ a.booking_code }} · الدور #{{ a.queue_number }}</p>
+                </div>
+                <UiStatusBadge :label="a.status_label" :tone="statusTone(a.status)" dot />
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <span>📅 {{ a.appointment_date }}</span>
+                <span v-if="a.appointment_time">⏰ {{ a.appointment_time }}</span>
+                <UiStatusBadge :label="channelLabel(a.channel)" :tone="channelTone(a.channel)" />
+                <UiStatusBadge
+                  v-if="a.deposit_required"
+                  :label="a.deposit_status_label"
+                  :tone="depositTone(a.deposit_status)"
+                />
+              </div>
+
+              <div v-if="displayFormFields(a).length" class="flex flex-wrap gap-1">
+                <span
+                  v-for="(cf, idx) in displayFormFields(a)"
+                  :key="idx"
+                  class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700"
+                >
+                  <strong>{{ cf.label }}:</strong> {{ cf.value }}
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  class="rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-black text-white"
+                  @click="openDetailModal(a)"
+                >
+                  {{ a.status === 'pending' ? 'مراجعة الطلب والعربون' : 'عرض التفاصيل' }}
+                </button>
+                <button
+                  v-if="a.status === 'approved'"
+                  type="button"
+                  class="rounded-lg bg-sky-50 px-3 py-1.5 text-xs font-extrabold text-sky-700"
+                  @click="completeAppt(a)"
+                >
+                  إكمال الموعد
+                </button>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+    </template>
+
+    <!-- ==================== VIEW 2: UNIFIED BOOKING & DEPOSIT SETTINGS ==================== -->
+    <template v-else>
+      <div v-if="settingsLoading" class="rounded-2xl border border-gray-100 bg-white p-10 text-center text-sm font-bold text-slate-400">
+        جاري تحميل إعدادات الحجز والعربون...
+      </div>
+
+      <div v-else class="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <!-- Main Settings Column -->
+        <div class="space-y-5 lg:col-span-8">
+          <!-- Card 1: Activation, Capacity & Working Days -->
+          <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-base font-black text-[#181A1F]">التفعيل والسعة اليومية</h2>
+                <p class="text-xs text-slate-500">تحكم في استقبال الحجوزات تلقائياً وسعة كل يوم وأيام العمل.</p>
+              </div>
+            </div>
+
+            <label class="flex items-start justify-between gap-4 rounded-2xl border border-gray-200 bg-slate-50/50 p-4 cursor-pointer">
+              <div>
+                <p class="text-sm font-extrabold text-[#181A1F]">تفعيل الحجز التلقائي عبر البوت</p>
+                <p class="mt-0.5 text-xs text-slate-500">عند التفعيل، يجمع البوت الحقول المحددة من العميل ويفحص السعة اليومية ويسجل الحجز.</p>
+              </div>
+              <input v-model="settingsForm.booking_enabled" type="checkbox" class="mt-1 h-5 w-5 accent-[#10B981]" />
+            </label>
+
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div>
+                <label class="mb-1.5 block text-xs font-extrabold text-slate-700">نظام اعتماد الطلبات</label>
+                <select
+                  v-model="settingsForm.booking_approval_mode"
+                  :disabled="settingsForm.deposit.enabled"
+                  class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold focus:border-[#10B981] focus:bg-white focus:outline-none disabled:opacity-60"
+                >
+                  <option value="reception_approval">مراجعة الإدارة أولاً (قيد المراجعة)</option>
+                  <option value="auto_confirm">تأكيد فوري تلقائي مباشرة</option>
+                </select>
+                <p v-if="settingsForm.deposit.enabled" class="mt-1 text-[11px] font-bold text-sky-700">
+                  عند تفعيل العربون تمر الطلبات للمراجعة تلقائياً.
+                </p>
+              </div>
+
+              <div>
+                <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الحد الأقصى للحجوزات باليوم</label>
+                <input
+                  v-model.number="settingsForm.booking_daily_limit"
+                  type="number"
+                  min="1"
+                  max="500"
+                  class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+
+              <label class="flex items-start justify-between gap-3 rounded-xl border border-gray-200 bg-slate-50/50 p-3 cursor-pointer">
+                <div>
+                  <p class="text-xs font-extrabold text-[#181A1F]">تنبيه واتساب للاستقبال</p>
+                  <p class="mt-0.5 text-[11px] text-slate-500">إرسال إشعار لرقم الدعم عند وصول حجز.</p>
+                </div>
+                <input v-model="settingsForm.booking_notify_reception_whatsapp" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+              </label>
+            </div>
+
+            <div>
+              <label class="mb-2 block text-xs font-extrabold text-slate-700">أيام العمل المتاحة للحجز</label>
+              <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                <label
+                  v-for="day in weekDays"
+                  :key="day.key"
+                  class="flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition"
+                  :class="settingsForm.booking_working_days.includes(day.key)
+                    ? 'border-[#10B981] bg-emerald-50/60 text-[#181A1F]'
+                    : 'border-gray-200 text-slate-500'"
+                >
+                  <input v-model="settingsForm.booking_working_days" type="checkbox" :value="day.key" class="accent-[#10B981]" />
+                  <span>{{ day.label }}</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="space-y-2.5 border-t border-gray-100 pt-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <p class="text-xs font-extrabold text-slate-700">استثناءات تواريخ محددة (اختياري)</p>
+                  <p class="text-[11px] text-slate-400">0 = إجازة / مغلق، أو حدد سعة مخصصة ليوم معين.</p>
+                </div>
+                <button type="button" class="rounded-xl border border-gray-200 px-3 py-1.5 text-xs font-bold hover:bg-slate-50" @click="addOverride">
+                  + إضافة تاريخ
+                </button>
+              </div>
+              <div v-for="(ov, idx) in overridesList" :key="idx" class="flex flex-wrap items-center gap-2">
+                <input v-model="ov.date" type="date" class="rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold" />
+                <input v-model.number="ov.limit" type="number" min="0" placeholder="السعة" class="w-28 rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold" />
+                <button type="button" class="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-600" @click="overridesList.splice(idx, 1)">
+                  حذف
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2: Dynamic Booking Fields Builder (ComplaintSettings UX) -->
+          <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-base font-black text-[#181A1F]">الحقول المطلوبة من العميل عند حجز موعد</h2>
+                <p class="text-xs text-slate-500">حدّد المعلومات التي يطلبها البوت من العميل بالترتيب ويسجلها في بطاقة الحجز.</p>
+              </div>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100"
+                @click="addEmptyField"
+              >
+                <Plus class="h-3.5 w-3.5" />
+                <span>إضافة حقل مخصص</span>
+              </button>
+            </div>
+
+            <!-- Quick Presets -->
+            <div class="space-y-1.5">
+              <p class="text-[11px] font-extrabold text-slate-500">إضافة سريعة لحقول جاهزة:</p>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="preset in presets"
+                  :key="preset.key"
+                  type="button"
+                  class="rounded-lg border px-2.5 py-1 text-xs font-bold transition"
+                  :class="hasFieldKey(preset.key)
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-gray-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50'"
+                  @click="addPresetField(preset)"
+                >
+                  {{ hasFieldKey(preset.key) ? '✓ ' : '+ ' }}{{ preset.label }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Fields List -->
+            <div class="space-y-3">
+              <div
+                v-for="(field, idx) in settingsForm.fields"
+                :key="idx"
+                class="rounded-2xl border border-gray-200 bg-slate-50/50 p-3.5 space-y-2.5"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-black text-slate-500">الحقل #{{ idx + 1 }}</span>
+                  <div class="flex items-center gap-1">
                     <button
-                      v-if="a.status === 'pending'"
                       type="button"
-                      class="rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100"
-                      @click="approve(a)"
+                      :disabled="idx === 0"
+                      class="rounded-lg border border-gray-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                      title="تحريك للأعلى"
+                      @click="moveField(idx, -1)"
                     >
-                      قبول
+                      <ArrowUp class="h-3.5 w-3.5" />
                     </button>
                     <button
-                      v-if="a.status === 'approved'"
                       type="button"
-                      class="rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-extrabold text-sky-700 hover:bg-sky-100"
-                      @click="completeAppt(a)"
+                      :disabled="idx === settingsForm.fields.length - 1"
+                      class="rounded-lg border border-gray-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                      title="تحريك للأسفل"
+                      @click="moveField(idx, 1)"
                     >
-                      إكمال الموعد
-                    </button>
-                    <button
-                      v-if="a.status === 'pending' || a.status === 'approved'"
-                      type="button"
-                      class="rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100"
-                      @click="openRejectModal(a)"
-                    >
-                      رفض
-                    </button>
-                    <button
-                      v-if="a.status === 'pending' || a.status === 'approved'"
-                      type="button"
-                      class="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-200"
-                      @click="cancel(a)"
-                    >
-                      إلغاء
+                      <ArrowDown class="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
-                      class="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                      @click="openDetailModal(a)"
+                      :disabled="settingsForm.fields.length <= 1"
+                      class="rounded-lg bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100 disabled:opacity-40"
+                      title="حذف الحقل"
+                      @click="removeField(idx)"
                     >
-                      <Eye class="h-3.5 w-3.5" />
-                      <span>التفاصيل</span>
+                      <Trash2 class="h-3.5 w-3.5" />
                     </button>
                   </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                </div>
 
-        <!-- Mobile Cards -->
-        <div class="divide-y divide-gray-100 md:hidden">
-          <div v-for="a in appointments" :key="a.id" class="space-y-3 p-4">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <p class="text-sm font-black text-[#181A1F]">{{ a.customer_name || a.customer_phone }}</p>
-                <p class="text-xs text-slate-400">{{ a.booking_code }} · الدور #{{ a.queue_number }}</p>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div class="sm:col-span-4">
+                    <label class="mb-1 block text-[11px] font-extrabold text-slate-600">عنوان الحقل *</label>
+                    <input
+                      v-model="field.label"
+                      type="text"
+                      placeholder="مثال: الاسم الكامل"
+                      class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"
+                    />
+                  </div>
+                  <div class="sm:col-span-3">
+                    <label class="mb-1 block text-[11px] font-extrabold text-slate-600">نوع الحقل</label>
+                    <select
+                      v-model="field.type"
+                      class="w-full rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none"
+                    >
+                      <option value="name">اسم العميل</option>
+                      <option value="date">تاريخ الموعد</option>
+                      <option value="time">وقت الموعد</option>
+                      <option value="phone">رقم جوال</option>
+                      <option value="text">نص عام</option>
+                    </select>
+                  </div>
+                  <div class="sm:col-span-3">
+                    <label class="mb-1 block text-[11px] font-extrabold text-slate-600">تلميح / مثال</label>
+                    <input
+                      v-model="field.prompt"
+                      type="text"
+                      placeholder="مثال: 5 مساءً"
+                      class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"
+                    />
+                  </div>
+                  <div class="sm:col-span-2 flex items-end pb-1.5">
+                    <label class="flex items-center gap-2 text-xs font-extrabold text-slate-700 cursor-pointer">
+                      <input v-model="field.required" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+                      <span>إلزامي</span>
+                    </label>
+                  </div>
+                </div>
               </div>
-              <UiStatusBadge :label="a.status_label" :tone="statusTone(a.status)" dot />
             </div>
-            <div class="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-              <span>📅 {{ a.appointment_date }}</span>
-              <span v-if="a.appointment_time">⏰ {{ a.appointment_time }}</span>
-              <UiStatusBadge :label="channelLabel(a.channel)" :tone="channelTone(a.channel)" />
+
+            <!-- Collection Mode & Welcome Message -->
+            <div class="border-t border-gray-100 pt-4 space-y-4">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label
+                  class="flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition"
+                  :class="settingsForm.collection_mode === 'all_at_once' ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
+                >
+                  <input v-model="settingsForm.collection_mode" value="all_at_once" type="radio" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                  <div>
+                    <p class="text-xs font-extrabold text-[#181A1F]">عرض جميع الحقول المطلوبة معاً</p>
+                    <p class="text-[11px] text-slate-500">يرسل البوت القائمة كاملة ويكمل أي حقل ناقص تلقائياً.</p>
+                  </div>
+                </label>
+
+                <label
+                  class="flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition"
+                  :class="settingsForm.collection_mode === 'step_by_step' ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
+                >
+                  <input v-model="settingsForm.collection_mode" value="step_by_step" type="radio" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                  <div>
+                    <p class="text-xs font-extrabold text-[#181A1F]">سؤال العميل خطوة بخطوة</p>
+                    <p class="text-[11px] text-slate-500">يسأل البوت عن كل حقل على حدة بالترتيب.</p>
+                  </div>
+                </label>
+              </div>
+
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">رسالة الترحيب عند بدء حجز موعد (اختياري)</label>
+                <input
+                  v-model="settingsForm.welcome_message"
+                  type="text"
+                  placeholder="مثال: أهلاً بك! لحجز موعدك يرجى تزويدنا بالبيانات التالية:"
+                  class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2 pt-1">
+          </div>
+
+          <!-- Card 3: Deposit (العربون) Configuration -->
+          <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5">
+                <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-[#10B981]">
+                  <Wallet class="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 class="text-base font-black text-[#181A1F]">إعدادات العربون وإرفاق إيصال الحجز</h2>
+                  <p class="text-xs text-slate-500">اطلب من العميل دفع العربون وإرفاق صورة الإيصال قبل إرسال الطلب لمراجعة الإدارة.</p>
+                </div>
+              </div>
+              <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-gray-200 bg-slate-50 px-3.5 py-2 text-xs font-black text-[#181A1F]">
+                <input v-model="settingsForm.deposit.enabled" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+                <span>تفعيل العربون</span>
+              </label>
+            </div>
+
+            <div v-if="settingsForm.deposit.enabled" class="space-y-4 border-t border-gray-100 pt-4">
+              <div class="rounded-xl border border-sky-200 bg-sky-50/70 p-3 text-xs font-bold text-sky-900">
+                عند تفعيل العربون، يجمع البوت بيانات الحجز ثم يطلب إثبات العربون، وتُرفع صورة الإيصال إلى نافذة «مراجعة الطلب» ليقوم الأدمن بتأكيد الموعد أو رفضه مع إرسال السبب للعميل.
+              </div>
+
+              <div>
+                <label class="mb-2 block text-xs font-extrabold text-slate-700">شكل إثبات العربون المطلوب من العميل</label>
+                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <label
+                    v-for="dt in depositTypes"
+                    :key="dt.key"
+                    class="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition"
+                    :class="settingsForm.deposit.type === dt.key ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
+                  >
+                    <input v-model="settingsForm.deposit.type" :value="dt.key" type="radio" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                    <div>
+                      <p class="text-xs font-extrabold text-[#181A1F]">{{ dt.label }}</p>
+                      <p class="mt-0.5 text-[11px] leading-relaxed text-slate-500">{{ dt.desc }}</p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label class="mb-1 block text-xs font-extrabold text-slate-700">قيمة العربون (اختياري)</label>
+                  <input
+                    v-model.number="settingsForm.deposit.amount"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="مثال: 50"
+                    class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label class="mb-1 block text-xs font-extrabold text-slate-700">العملة</label>
+                  <input
+                    v-model="settingsForm.deposit.currency"
+                    type="text"
+                    placeholder="ر.س"
+                    class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">بيانات الحساب البنكي / طريقة الدفع (تُعرض للعميل)</label>
+                <textarea
+                  v-model="settingsForm.deposit.instructions"
+                  rows="3"
+                  placeholder="مثال: مصرف الراجحي — الآيبان SA0000000000000000000000 — باسم عيادة النخبة"
+                  class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"
+                ></textarea>
+              </div>
+
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">نص طلب الإيصال المخصص (اختياري — اتركه فارغاً للنص التلقائي)</label>
+                <textarea
+                  v-model="settingsForm.deposit.prompt"
+                  rows="2"
+                  placeholder="مثال: يرجى تحويل العربون وإرفاق صورة الإيصال هنا لمراجعة الطلب وتأكيد موعدك."
+                  class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"
+                ></textarea>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 4: Optional Google Sheets Link -->
+          <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-4">
+            <div class="flex items-center gap-2">
+              <FileSpreadsheet class="h-5 w-5 text-emerald-600" />
+              <h2 class="text-base font-black text-[#181A1F]">ربط Google Sheets (اختياري)</h2>
+            </div>
+
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">بريد الخدمة (شارِك ملف Sheet مع هذا البريد كـ Editor)</label>
+              <div class="flex items-center gap-2">
+                <input :value="serviceAccountEmail" readonly dir="ltr" class="w-full rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600" />
+                <button v-if="serviceAccountConfigured" type="button" class="shrink-0 rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold hover:bg-slate-50" @click="copyEmail">
+                  نسخ
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">رابط ملف Google Sheet</label>
+                <input v-model="settingsForm.booking_sheet_url" type="text" dir="ltr" placeholder="https://docs.google.com/spreadsheets/d/..." class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">اسم الورقة / التبويب (اختياري)</label>
+                <input v-model="settingsForm.booking_sheet_tab" type="text" placeholder="الورقة الأولى افتراضياً" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+              </div>
+            </div>
+
+            <div v-if="sheetHeaders.length" class="rounded-xl border border-emerald-100 bg-emerald-50/50 p-3">
+              <p class="text-xs font-extrabold text-emerald-800">الأعمدة المتزامنة من Google Sheet:</p>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                <span v-for="h in sheetHeaders" :key="h" class="rounded-lg bg-white px-2.5 py-1 text-xs font-bold text-emerald-700">{{ h }}</span>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-end gap-2 pt-2">
               <button
-                v-if="a.status === 'pending'"
                 type="button"
-                class="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-700"
-                @click="approve(a)"
+                :disabled="syncing"
+                class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 px-4 py-2.5 text-xs font-extrabold text-slate-700 hover:bg-slate-50"
+                @click="syncHeaders"
               >
-                قبول
+                <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': syncing }" />
+                <span>فحص أعمدة Google Sheet</span>
               </button>
-              <button
-                v-if="a.status === 'approved'"
-                type="button"
-                class="rounded-lg bg-sky-50 px-3 py-1.5 text-xs font-extrabold text-sky-700"
-                @click="completeAppt(a)"
-              >
-                إكمال الموعد
-              </button>
-              <button
-                v-if="a.status === 'pending' || a.status === 'approved'"
-                type="button"
-                class="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-700"
-                @click="openRejectModal(a)"
-              >
-                رفض
-              </button>
+
               <button
                 type="button"
-                class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-bold text-slate-700"
-                @click="openDetailModal(a)"
+                :disabled="savingSettings"
+                class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60"
+                @click="saveBookingSettings"
               >
-                عرض التفاصيل
+                <Save class="h-4 w-4" />
+                <span>{{ savingSettings ? 'جاري الحفظ...' : 'حفظ إعدادات الحجز والعربون' }}</span>
               </button>
             </div>
           </div>
         </div>
-      </template>
-    </div>
 
-    <!-- Appointment Details Modal -->
+        <!-- Sticky Live Bot Preview Column -->
+        <div class="lg:col-span-4">
+          <div class="sticky top-24 rounded-2xl border border-gray-100 bg-white p-5 space-y-3">
+            <h3 class="text-sm font-black text-[#181A1F]">معاينة محادثة البوت المباشرة</h3>
+            <p class="text-[11px] text-slate-500">هكذا سيتفاعل البوت مع العميل وفق إعداداتك الحالية:</p>
+
+            <div class="rounded-2xl bg-[#EFEAE2] p-4 space-y-3 text-xs">
+              <div class="mr-auto max-w-[85%] rounded-xl bg-[#D9FDD3] px-3 py-2 font-bold text-[#181A1F]">
+                أبغى أحجز موعد
+              </div>
+
+              <div class="ml-auto max-w-[95%] rounded-xl bg-white px-3.5 py-2.5 text-[#181A1F] shadow-xs whitespace-pre-line leading-relaxed">
+                {{ previewBookingReply }}
+              </div>
+
+              <template v-if="settingsForm.deposit.enabled">
+                <div class="mr-auto max-w-[85%] rounded-xl bg-[#D9FDD3] px-3 py-2 font-bold text-[#181A1F]">
+                  تم تزويدك بجميع البيانات ✅
+                </div>
+                <div class="ml-auto max-w-[95%] rounded-xl bg-white px-3.5 py-2.5 text-[#181A1F] shadow-xs whitespace-pre-line leading-relaxed">
+                  {{ previewDepositReply }}
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ==================== RICH REVIEW MODAL (BOOKING + RECEIPT + APPROVE/REJECT) ==================== -->
     <UiModalDialog
-      v-model="detailOpen"
-      :title="`تفاصيل الحجز ${selectedAppt?.booking_code || ''}`"
-      subtitle="كافة البيانات المسجلة والمجمّعة من العميل"
+      :open="detailOpen"
+      :title="`مراجعة طلب الحجز: ${selectedAppt?.booking_code || ''}`"
+      max-width="max-w-2xl"
+      @close="detailOpen = false"
     >
-      <div v-if="selectedAppt" class="space-y-4">
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div class="rounded-xl bg-slate-50 p-3">
-            <p class="text-[11px] font-bold text-slate-400">اسم العميل</p>
-            <p class="mt-0.5 text-sm font-extrabold text-[#181A1F]">{{ selectedAppt.customer_name || '—' }}</p>
+      <div v-if="selectedAppt" class="space-y-4 text-sm">
+        <!-- Top Info Grid -->
+        <div class="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-4 text-xs sm:grid-cols-3">
+          <div>
+            <p class="text-slate-400">العميل</p>
+            <p class="mt-0.5 font-extrabold text-[#181A1F]">{{ selectedAppt.customer_name || 'عميل' }}</p>
           </div>
-          <div class="rounded-xl bg-slate-50 p-3">
-            <p class="text-[11px] font-bold text-slate-400">رقم / معرّف العميل</p>
-            <p class="mt-0.5 text-sm font-extrabold text-[#181A1F]" dir="ltr">{{ selectedAppt.customer_phone }}</p>
+          <div>
+            <p class="text-slate-400">رقم الهاتف</p>
+            <p class="mt-0.5 font-mono font-bold text-[#181A1F]" dir="ltr">{{ selectedAppt.customer_phone }}</p>
           </div>
-          <div class="rounded-xl bg-slate-50 p-3">
-            <p class="text-[11px] font-bold text-slate-400">تاريخ ووقت الموعد</p>
-            <p class="mt-0.5 text-sm font-extrabold text-[#181A1F]">
-              {{ selectedAppt.appointment_date }} {{ selectedAppt.appointment_time ? `— ${selectedAppt.appointment_time}` : '' }}
-            </p>
+          <div>
+            <p class="text-slate-400">القناة والدور</p>
+            <p class="mt-0.5 font-extrabold text-[#181A1F]">{{ channelLabel(selectedAppt.channel) }} · دور #{{ selectedAppt.queue_number }}</p>
           </div>
-          <div class="rounded-xl bg-slate-50 p-3">
-            <p class="text-[11px] font-bold text-slate-400">الحالة والدور</p>
-            <p class="mt-0.5 text-sm font-extrabold text-[#181A1F]">{{ selectedAppt.status_label }} · الدور #{{ selectedAppt.queue_number }}</p>
+          <div>
+            <p class="text-slate-400">تاريخ الموعد</p>
+            <p class="mt-0.5 font-extrabold text-[#181A1F]">{{ selectedAppt.appointment_date }}</p>
+          </div>
+          <div>
+            <p class="text-slate-400">الوقت</p>
+            <p class="mt-0.5 font-extrabold text-[#181A1F]">{{ selectedAppt.appointment_time || 'غير محدد' }}</p>
+          </div>
+          <div>
+            <p class="text-slate-400">حالة الطلب</p>
+            <div class="mt-0.5">
+              <UiStatusBadge :label="selectedAppt.status_label" :tone="statusTone(selectedAppt.status)" dot />
+            </div>
           </div>
         </div>
 
-        <div v-if="selectedAppt.rejection_reason" class="rounded-xl border border-rose-100 bg-rose-50 p-3 text-xs font-bold text-rose-700">
-          سبب الرفض: {{ selectedAppt.rejection_reason }}
-        </div>
-
+        <!-- Collected Dynamic Form Fields -->
         <div v-if="selectedAppt.form_data && Object.keys(selectedAppt.form_data).length" class="space-y-2">
-          <h4 class="text-xs font-extrabold text-slate-500">الحقول المجمّعة (Google Sheet):</h4>
-          <div class="divide-y divide-gray-100 rounded-xl border border-gray-100">
-            <div v-for="(val, key) in selectedAppt.form_data" :key="key" class="flex items-center justify-between px-4 py-2.5 text-xs">
+          <p class="text-xs font-extrabold text-slate-600">بيانات الحجز المسجّلة من العميل:</p>
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div
+              v-for="(val, key) in selectedAppt.form_data"
+              :key="key"
+              class="flex items-center justify-between gap-2 rounded-xl border border-gray-100 bg-white px-3.5 py-2.5 text-xs"
+            >
               <span class="font-bold text-slate-500">{{ key }}</span>
               <span class="font-extrabold text-[#181A1F]">{{ val }}</span>
             </div>
           </div>
         </div>
-      </div>
-    </UiModalDialog>
 
-    <!-- Reject Modal -->
-    <UiModalDialog
-      v-model="rejectOpen"
-      title="رفض طلب الحجز"
-      subtitle="سيتم إشعار العميل بالرفض وإفراغ المقعد في اليوم المحدد"
-      size="sm"
-    >
-      <div class="space-y-3">
-        <label class="block text-xs font-extrabold text-slate-700">سبب الرفض (اختياري - يُرسل للعميل)</label>
-        <textarea
-          v-model="rejectReason"
-          rows="3"
-          placeholder="مثال: الطبيب غير متاح في هذا الوقت..."
-          class="w-full rounded-xl border border-gray-200 p-3 text-sm focus:border-[#10B981] focus:outline-none"
-        ></textarea>
+        <!-- Deposit & Receipt Image Section -->
+        <div v-if="selectedAppt.deposit_required" class="space-y-3 rounded-2xl border border-sky-200 bg-sky-50/40 p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <Wallet class="h-4 w-4 text-sky-700" />
+              <span class="text-xs font-black text-sky-950">بيانات العربون والإيصال</span>
+            </div>
+            <UiStatusBadge :label="selectedAppt.deposit_status_label" :tone="depositTone(selectedAppt.deposit_status)" dot />
+          </div>
+
+          <div class="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+            <div v-if="selectedAppt.deposit_amount">
+              <span class="text-slate-500">المبلغ المطلوب: </span>
+              <strong class="text-[#181A1F]">{{ selectedAppt.deposit_amount }} {{ selectedAppt.deposit_currency || 'ر.س' }}</strong>
+            </div>
+            <div v-if="selectedAppt.deposit_reference">
+              <span class="text-slate-500">رقم الحوالة / الملاحظة: </span>
+              <strong class="text-[#181A1F]">{{ selectedAppt.deposit_reference }}</strong>
+            </div>
+          </div>
+
+          <div v-if="selectedAppt.deposit_receipt_url" class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-extrabold text-slate-700">صورة إيصال الحجز المرفقة:</span>
+              <a
+                :href="selectedAppt.deposit_receipt_url"
+                target="_blank"
+                rel="noopener"
+                class="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-700 hover:underline"
+              >
+                <ExternalLink class="h-3.5 w-3.5" />
+                <span>فتح بالحجم الكامل</span>
+              </a>
+            </div>
+            <div class="overflow-hidden rounded-xl border border-gray-200 bg-white p-2 text-center">
+              <img
+                :src="selectedAppt.deposit_receipt_url"
+                alt="صورة إيصال الحجز"
+                class="mx-auto max-h-80 w-auto rounded-lg object-contain"
+              />
+            </div>
+          </div>
+          <p v-else class="text-xs font-bold text-slate-500">لم تُرفق صورة إيصال (تم الاكتفاء بالبيانات المرجعية).</p>
+        </div>
+
+        <!-- Existing Rejection Reason -->
+        <div v-if="selectedAppt.rejection_reason" class="rounded-xl bg-rose-50 p-3 text-xs font-bold text-rose-700">
+          سبب الرفض المرسل للعميل: {{ selectedAppt.rejection_reason }}
+        </div>
+
+        <!-- Admin Decision Actions (Approve / Reject with Reason) -->
+        <div v-if="selectedAppt.status === 'pending'" class="border-t border-gray-100 pt-4 space-y-3">
+          <div v-if="inlineRejectOpen" class="space-y-2.5 rounded-2xl border border-rose-200 bg-rose-50/40 p-3.5">
+            <p class="text-xs font-black text-rose-900">تحديد سبب الرفض (سيصل تلقائياً للعميل):</p>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="r in quickRejectReasons"
+                :key="r"
+                type="button"
+                class="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                @click="rejectReason = r"
+              >
+                {{ r }}
+              </button>
+            </div>
+            <textarea
+              v-model="rejectReason"
+              rows="2"
+              placeholder="اكتب سبب الرفض للعميل..."
+              class="w-full rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs focus:border-rose-400 focus:outline-none"
+            ></textarea>
+            <div class="flex justify-end gap-2">
+              <button type="button" class="rounded-xl border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-600" @click="inlineRejectOpen = false">
+                تراجع
+              </button>
+              <button
+                type="button"
+                :disabled="deciding"
+                class="rounded-xl bg-rose-600 px-4 py-1.5 text-xs font-black text-white hover:bg-rose-700 disabled:opacity-60"
+                @click="confirmReject"
+              >
+                {{ deciding ? 'جاري الإرسال...' : 'تأكيد الرفض وإشعار العميل' }}
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100"
+              @click="inlineRejectOpen = true; rejectReason = ''"
+            >
+              <XCircle class="h-4 w-4" />
+              <span>رفض مع إرسال السبب</span>
+            </button>
+            <button
+              type="button"
+              :disabled="deciding"
+              class="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white shadow-xs hover:bg-[#059669] disabled:opacity-60"
+              @click="approveFromModal"
+            >
+              <CheckCircle2 class="h-4 w-4" />
+              <span>{{ deciding ? 'جاري التأكيد...' : 'قبول وتأكيد الحجز والعربون' }}</span>
+            </button>
+          </div>
+        </div>
       </div>
-      <template #footer>
-        <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="rejectOpen = false">
-          إلغاء
-        </button>
-        <button type="button" class="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700" @click="confirmReject">
-          تأكيد الرفض
-        </button>
-      </template>
     </UiModalDialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { RefreshCw, SlidersHorizontal, Search, CalendarX2, Eye } from 'lucide-vue-next'
+import {
+  ArrowDown,
+  ArrowUp,
+  CalendarCheck,
+  CalendarX2,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  FileImage,
+  FileSpreadsheet,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Settings2,
+  Trash2,
+  Wallet,
+  XCircle,
+} from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
   middleware: 'auth',
 })
 
+const route = useRoute()
 const { request, extractErrorMessage } = useApi()
+const { hasModule } = useAuth()
 const toast = useToast()
 const pendingBadge = useState<number>('pending_appointments_badge', () => 0)
 
+const activeView = ref<'appointments' | 'settings'>('appointments')
+
+// ==================== APPOINTMENTS LIST STATE ====================
 const loading = ref(true)
 const syncing = ref(false)
+const deciding = ref(false)
 const appointments = ref<any[]>([])
-const counts = ref<Record<string, number>>({})
+const counts = ref<any>({ all: 0, pending: 0, approved: 0, completed: 0, rejected: 0, cancelled: 0, with_deposit: 0, awaiting_receipt: 0 })
 
 const filters = ref({
   status: 'all',
   channel: 'all',
+  deposit_status: 'all',
   date_from: '',
   date_to: '',
   search: '',
@@ -366,18 +1034,42 @@ const statusTabs = [
   { key: 'all', label: 'الكل' },
   { key: 'pending', label: 'قيد المراجعة' },
   { key: 'approved', label: 'مؤكد' },
+  { key: 'completed', label: 'مكتمل' },
   { key: 'rejected', label: 'مرفوض' },
   { key: 'cancelled', label: 'ملغي' },
 ]
 
 const hasActiveFilters = computed(() =>
-  filters.value.channel !== 'all' || filters.value.date_from !== '' || filters.value.date_to !== '' || filters.value.search !== ''
+  filters.value.channel !== 'all' ||
+  filters.value.deposit_status !== 'all' ||
+  filters.value.date_from !== '' ||
+  filters.value.date_to !== '' ||
+  filters.value.search.trim() !== ''
 )
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+const detailOpen = ref(false)
+const selectedAppt = ref<any>(null)
+const inlineRejectOpen = ref(false)
+const rejectReason = ref('')
+const quickRejectReasons = [
+  'صورة الإيصال غير واضحة، يرجى إعادة إرسالها',
+  'لم يصل مبلغ العربون إلى الحساب البنكي بعد',
+  'مبلغ العربون المحوّل غير مطابق للقيمة المطلوبة',
+  'الموعد المطلوب غير متاح حالياً',
+]
+
+let searchTimer: any = null
 const debouncedSearch = () => {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(loadAppointments, 300)
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(loadAppointments, 350)
+}
+
+const displayFormFields = (a: any) => {
+  const raw = a.form_data
+  if (!raw || typeof raw !== 'object') return []
+  return Object.entries(raw)
+    .filter(([, val]) => String(val ?? '').trim() !== '')
+    .map(([label, val]) => ({ label, value: String(val) }))
 }
 
 const loadAppointments = async () => {
@@ -386,6 +1078,7 @@ const loadAppointments = async () => {
     const params = new URLSearchParams()
     if (filters.value.status) params.set('status', filters.value.status)
     if (filters.value.channel) params.set('channel', filters.value.channel)
+    if (filters.value.deposit_status) params.set('deposit_status', filters.value.deposit_status)
     if (filters.value.date_from) params.set('date_from', filters.value.date_from)
     if (filters.value.date_to) params.set('date_to', filters.value.date_to)
     if (filters.value.search.trim()) params.set('search', filters.value.search.trim())
@@ -402,48 +1095,47 @@ const loadAppointments = async () => {
 }
 
 const resetFilters = () => {
-  filters.value = { status: 'all', channel: 'all', date_from: '', date_to: '', search: '' }
+  filters.value = { status: 'all', channel: 'all', deposit_status: 'all', date_from: '', date_to: '', search: '' }
   loadAppointments()
 }
 
-const approve = async (appt: any) => {
-  try {
-    const res = await request<any>(`/company/appointments/${appt.id}/approve`, { method: 'POST' })
-    toast.success(res.message)
-    await loadAppointments()
-  } catch (err: any) {
-    toast.error('فشل قبول الحجز', extractErrorMessage(err))
-  }
-}
-
-const detailOpen = ref(false)
-const selectedAppt = ref<any>(null)
 const openDetailModal = (appt: any) => {
   selectedAppt.value = appt
+  inlineRejectOpen.value = false
+  rejectReason.value = ''
   detailOpen.value = true
 }
 
-const rejectOpen = ref(false)
-const rejectReason = ref('')
-const rejectTarget = ref<any>(null)
-const openRejectModal = (appt: any) => {
-  rejectTarget.value = appt
-  rejectReason.value = ''
-  rejectOpen.value = true
+const approveFromModal = async () => {
+  if (!selectedAppt.value) return
+  deciding.value = true
+  try {
+    const res = await request<any>(`/company/appointments/${selectedAppt.value.id}/approve`, { method: 'POST' })
+    toast.success(res.message)
+    detailOpen.value = false
+    await loadAppointments()
+  } catch (err: any) {
+    toast.error('فشل قبول الحجز', extractErrorMessage(err))
+  } finally {
+    deciding.value = false
+  }
 }
 
 const confirmReject = async () => {
-  if (!rejectTarget.value) return
+  if (!selectedAppt.value) return
+  deciding.value = true
   try {
-    const res = await request<any>(`/company/appointments/${rejectTarget.value.id}/reject`, {
+    const res = await request<any>(`/company/appointments/${selectedAppt.value.id}/reject`, {
       method: 'POST',
       body: { reason: rejectReason.value },
     })
     toast.warning(res.message)
-    rejectOpen.value = false
+    detailOpen.value = false
     await loadAppointments()
   } catch (err: any) {
     toast.error('فشل رفض الحجز', extractErrorMessage(err))
+  } finally {
+    deciding.value = false
   }
 }
 
@@ -481,10 +1173,243 @@ const syncFromSheet = async () => {
   }
 }
 
+// ==================== SETTINGS & DEPOSIT STATE ====================
+const settingsLoading = ref(true)
+const savingSettings = ref(false)
+const presets = ref<any[]>([])
+const depositTypes = ref<any[]>([])
+const serviceAccountEmail = ref('')
+const serviceAccountConfigured = ref(false)
+const sheetHeaders = ref<string[]>([])
+const overridesList = ref<Array<{ date: string; limit: number }>>([])
+
+const weekDays = [
+  { key: 'sat', label: 'السبت' },
+  { key: 'sun', label: 'الأحد' },
+  { key: 'mon', label: 'الإثنين' },
+  { key: 'tue', label: 'الثلاثاء' },
+  { key: 'wed', label: 'الأربعاء' },
+  { key: 'thu', label: 'الخميس' },
+  { key: 'fri', label: 'الجمعة' },
+]
+
+const settingsForm = ref({
+  booking_enabled: false,
+  booking_approval_mode: 'reception_approval',
+  booking_notify_reception_whatsapp: false,
+  booking_daily_limit: 10,
+  booking_working_days: ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'] as string[],
+  booking_sheet_url: '',
+  booking_sheet_tab: '',
+  fields: [] as Array<{ key: string; label: string; type: string; required: boolean; prompt: string }>,
+  collection_mode: 'all_at_once' as 'all_at_once' | 'step_by_step',
+  welcome_message: '',
+  deposit: {
+    enabled: false,
+    type: 'receipt_image',
+    amount: null as number | null,
+    currency: 'ر.س',
+    instructions: '',
+    prompt: '',
+  },
+})
+
+const loadBookingSettings = async () => {
+  settingsLoading.value = true
+  try {
+    const res = await request<any>('/company/booking-settings')
+    settingsForm.value.booking_enabled = Boolean(res.booking_enabled)
+    settingsForm.value.booking_approval_mode = res.booking_approval_mode || 'reception_approval'
+    settingsForm.value.booking_notify_reception_whatsapp = Boolean(res.booking_notify_reception_whatsapp)
+    settingsForm.value.booking_daily_limit = Number(res.booking_daily_limit || 10)
+    settingsForm.value.booking_working_days = Array.isArray(res.booking_working_days) ? res.booking_working_days : ['sat', 'sun', 'mon', 'tue', 'wed', 'thu']
+    settingsForm.value.booking_sheet_url = res.booking_sheet_url || ''
+    settingsForm.value.booking_sheet_tab = res.booking_sheet_tab || ''
+    settingsForm.value.fields = Array.isArray(res.fields) && res.fields.length
+      ? res.fields.map((f: any) => ({ ...f }))
+      : [
+          { key: 'customer_name', label: 'الاسم', type: 'name', required: true, prompt: '' },
+          { key: 'appointment_date', label: 'التاريخ', type: 'date', required: true, prompt: 'مثال: غداً' },
+          { key: 'appointment_time', label: 'الوقت', type: 'time', required: true, prompt: 'مثال: 5 مساءً' },
+        ]
+    settingsForm.value.collection_mode = res.collection_mode || 'all_at_once'
+    settingsForm.value.welcome_message = res.welcome_message || ''
+    settingsForm.value.deposit = {
+      enabled: Boolean(res.deposit?.enabled),
+      type: res.deposit?.type || 'receipt_image',
+      amount: res.deposit?.amount ?? null,
+      currency: res.deposit?.currency || 'ر.س',
+      instructions: res.deposit?.instructions || '',
+      prompt: res.deposit?.prompt || '',
+    }
+
+    presets.value = res.presets || []
+    depositTypes.value = res.deposit_types || []
+    serviceAccountEmail.value = res.service_account_email || ''
+    serviceAccountConfigured.value = Boolean(res.service_account_configured)
+    sheetHeaders.value = Array.isArray(res.booking_sheet_headers) ? res.booking_sheet_headers : []
+
+    const ov = res.booking_date_overrides || {}
+    overridesList.value = Object.entries(ov).map(([date, limit]) => ({ date, limit: Number(limit) }))
+  } catch (err: any) {
+    toast.error('تعذر تحميل إعدادات الحجز', extractErrorMessage(err))
+  } finally {
+    settingsLoading.value = false
+  }
+}
+
+const hasFieldKey = (key: string) => settingsForm.value.fields.some(f => f.key === key)
+
+const addEmptyField = () => {
+  if (settingsForm.value.fields.length >= 12) return
+  settingsForm.value.fields.push({
+    key: `field_${Date.now()}`,
+    label: '',
+    type: 'text',
+    required: true,
+    prompt: '',
+  })
+}
+
+const addPresetField = (preset: any) => {
+  if (hasFieldKey(preset.key) || settingsForm.value.fields.length >= 12) return
+  settingsForm.value.fields.push({
+    key: preset.key,
+    label: preset.label,
+    type: preset.type || 'text',
+    required: Boolean(preset.required),
+    prompt: preset.prompt || '',
+  })
+}
+
+const removeField = (idx: number) => {
+  if (settingsForm.value.fields.length <= 1) return
+  settingsForm.value.fields.splice(idx, 1)
+}
+
+const moveField = (idx: number, dir: -1 | 1) => {
+  const next = idx + dir
+  if (next < 0 || next >= settingsForm.value.fields.length) return
+  const arr = [...settingsForm.value.fields]
+  const temp = arr[idx]!
+  arr[idx] = arr[next]!
+  arr[next] = temp
+  settingsForm.value.fields = arr
+}
+
+const addOverride = () => {
+  overridesList.value.push({ date: '', limit: 0 })
+}
+
+const saveBookingSettings = async () => {
+  const cleanFields = settingsForm.value.fields.filter(f => f.label.trim() !== '')
+  if (!cleanFields.length) {
+    toast.warning('تنبيه', 'يرجى إضافة حقل واحد على الأقل')
+    return
+  }
+
+  savingSettings.value = true
+  try {
+    const overridesObj: Record<string, number> = {}
+    for (const item of overridesList.value) {
+      if (item.date) overridesObj[item.date] = Math.max(0, Number(item.limit || 0))
+    }
+
+    const res = await request<any>('/company/booking-settings', {
+      method: 'PUT',
+      body: {
+        booking_enabled: settingsForm.value.booking_enabled,
+        booking_approval_mode: settingsForm.value.deposit.enabled ? 'reception_approval' : settingsForm.value.booking_approval_mode,
+        booking_notify_reception_whatsapp: settingsForm.value.booking_notify_reception_whatsapp,
+        booking_daily_limit: settingsForm.value.booking_daily_limit,
+        booking_working_days: settingsForm.value.booking_working_days,
+        booking_date_overrides: overridesObj,
+        booking_sheet_url: settingsForm.value.booking_sheet_url,
+        booking_sheet_tab: settingsForm.value.booking_sheet_tab,
+        fields: cleanFields,
+        collection_mode: settingsForm.value.collection_mode,
+        welcome_message: settingsForm.value.welcome_message,
+        deposit: settingsForm.value.deposit,
+      },
+    })
+    toast.success(res.message)
+    await loadBookingSettings()
+  } catch (err: any) {
+    toast.error('تعذر حفظ الإعدادات', extractErrorMessage(err))
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+const syncHeaders = async () => {
+  syncing.value = true
+  try {
+    const res = await request<any>('/company/booking-settings/sync-headers', {
+      method: 'POST',
+      body: {
+        booking_sheet_url: settingsForm.value.booking_sheet_url,
+        booking_sheet_tab: settingsForm.value.booking_sheet_tab,
+      },
+    })
+    sheetHeaders.value = res.headers || []
+    toast.success('تمت المزامنة بنجاح', res.message)
+  } catch (err: any) {
+    toast.error('تعذر مزامنة Google Sheet', extractErrorMessage(err))
+  } finally {
+    syncing.value = false
+  }
+}
+
+const copyEmail = async () => {
+  try {
+    await navigator.clipboard.writeText(serviceAccountEmail.value)
+    toast.success('تم نسخ البريد')
+  } catch {
+    toast.info('انسخ البريد يدوياً من الحقل')
+  }
+}
+
+const previewBookingReply = computed(() => {
+  const fields = settingsForm.value.fields.filter(f => f.label.trim() !== '')
+  const reqFields = fields.filter(f => f.required)
+  const list = reqFields.length ? reqFields : fields
+  const intro = settingsForm.value.welcome_message.trim() || 'بكل سرور! لإتمام حجزك يرجى تزويدي بالبيانات التالية:'
+
+  if (settingsForm.value.collection_mode === 'step_by_step' && list.length) {
+    const first = list[0]!
+    return `${intro}\n\nيرجى تزويدي بـ **${first.label}**:` + (first.prompt ? `\n_(${first.prompt})_` : '')
+  }
+
+  const lines = list.map(f => `• **${f.label}**` + (f.prompt ? ` _(${f.prompt})_` : ''))
+  return `${intro}\n${lines.join('\n')}`
+})
+
+const previewDepositReply = computed(() => {
+  const d = settingsForm.value.deposit
+  if (d.prompt.trim()) return d.prompt.trim()
+  const lines = ['💳 خطوة أخيرة لتسجيل حجزك (العربون):']
+  if (d.amount) lines.push(`• قيمة العربون: ${d.amount} ${d.currency || 'ر.س'}`)
+  if (d.instructions.trim()) lines.push(`• بيانات التحويل:\n${d.instructions.trim()}`)
+  const req = d.type === 'transfer_reference'
+    ? 'يرجى إرسال رقم الحوالة / المرجع البنكي الآن للمراجعة.'
+    : d.type === 'receipt_or_reference'
+      ? 'يرجى إرفاق صورة الإيصال أو إرسال رقم الحوالة الآن للمراجعة.'
+      : 'يرجى إرفاق صورة إيصال التحويل/الحجز الآن لتظهر للإدارة عند مراجعة الطلب.'
+  lines.push(`\n${req}`)
+  return lines.join('\n')
+})
+
 const statusTone = (status: string) => {
-  if (status === 'approved') return 'emerald'
+  if (status === 'approved' || status === 'completed') return 'emerald'
   if (status === 'rejected') return 'rose'
   if (status === 'pending') return 'amber'
+  return 'slate'
+}
+
+const depositTone = (depStatus: string) => {
+  if (depStatus === 'verified') return 'emerald'
+  if (depStatus === 'rejected') return 'rose'
+  if (depStatus === 'submitted') return 'sky'
   return 'slate'
 }
 
@@ -492,11 +1417,14 @@ const channelLabel = (c: string) => (c === 'instagram' ? 'انستقرام' : c 
 const channelTone = (c: string) => (c === 'instagram' ? 'pink' : c === 'messenger' ? 'sky' : 'emerald')
 
 onMounted(async () => {
-  if (!useAuth().hasModule('appointments')) {
+  if (!hasModule('appointments')) {
     toast.warning('ميزة الحجوزات غير مفعّلة لمنشأتك', 'يمكنك طلب تفعيلها من قسم الإضافات.')
-    await navigateTo('/company/addons', { replace: true })
+    await navigateTo('/company/addons')
     return
   }
-  loadAppointments()
+  if (route.query.view === 'settings') {
+    activeView.value = 'settings'
+  }
+  await Promise.all([loadAppointments(), loadBookingSettings()])
 })
 </script>

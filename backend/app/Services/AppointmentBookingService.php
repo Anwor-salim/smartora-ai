@@ -144,6 +144,37 @@ class AppointmentBookingService
             : true;
     }
 
+    public function isSameDayAllowed(Company $company): bool
+    {
+        $settings = is_array($company->settings) ? $company->settings : [];
+
+        return array_key_exists('booking_allow_same_day', $settings)
+            ? (bool) $settings['booking_allow_same_day']
+            : true;
+    }
+
+    public function isPastDate(Company $company, Carbon $date): bool
+    {
+        $tz = $this->getCompanyTimezone($company);
+        $today = Carbon::now($tz)->startOfDay();
+        $target = $date->copy()->setTimezone($tz)->startOfDay();
+
+        return $target->lt($today);
+    }
+
+    public function isSameDayBlocked(Company $company, Carbon $date): bool
+    {
+        if ($this->isSameDayAllowed($company)) {
+            return false;
+        }
+
+        $tz = $this->getCompanyTimezone($company);
+        $today = Carbon::now($tz)->startOfDay();
+        $target = $date->copy()->setTimezone($tz)->startOfDay();
+
+        return $target->equalTo($today);
+    }
+
     /**
      * Get the current booking week bounds [start, end] in the company's timezone.
      *
@@ -221,7 +252,7 @@ class AppointmentBookingService
 
     public function getRemainingSlots(Company $company, Carbon $date): int
     {
-        if ($this->isDateBeyondCurrentWeek($company, $date)) {
+        if ($this->isPastDate($company, $date) || $this->isSameDayBlocked($company, $date) || $this->isDateBeyondCurrentWeek($company, $date)) {
             return 0;
         }
 
@@ -498,6 +529,24 @@ class AppointmentBookingService
                 ];
             }
 
+            if ($this->isPastDate($company, $targetDate)) {
+                return [
+                    'ok' => false,
+                    'reason' => 'past_date',
+                    'requested_date' => $targetDate,
+                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()),
+                ];
+            }
+
+            if ($this->isSameDayBlocked($company, $targetDate)) {
+                return [
+                    'ok' => false,
+                    'reason' => 'same_day_blocked',
+                    'requested_date' => $targetDate,
+                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()->addDay()),
+                ];
+            }
+
             if ($this->isDateBeyondCurrentWeek($company, $targetDate)) {
                 return [
                     'ok' => false,
@@ -646,7 +695,25 @@ class AppointmentBookingService
             $updates = [];
 
             if ($dateChanged && $targetDate && $newDateStr) {
-                if ($this->isDateBeyondCurrentWeek($company, $targetDate)) {
+                if ($this->isPastDate($company, $targetDate)) {
+                return [
+                    'ok' => false,
+                    'reason' => 'past_date',
+                    'requested_date' => $targetDate,
+                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()),
+                ];
+            }
+
+            if ($this->isSameDayBlocked($company, $targetDate)) {
+                return [
+                    'ok' => false,
+                    'reason' => 'same_day_blocked',
+                    'requested_date' => $targetDate,
+                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()->addDay()),
+                ];
+            }
+
+            if ($this->isDateBeyondCurrentWeek($company, $targetDate)) {
                 return [
                     'ok' => false,
                     'reason' => 'next_week_blocked',

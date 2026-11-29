@@ -493,15 +493,26 @@
                   <span>{{ day.label }}</span>
                 </label>
               </div>
-              <label class="mt-3 flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-gray-200 bg-slate-50/60 p-3">
-                <div>
-                  <p class="text-xs font-extrabold text-[#181A1F]">السماح بالحجز للأسبوع القادم</p>
-                  <p class="mt-0.5 text-[11px] text-slate-500">
-                    عند التعطيل، يُسمح بالحجز فقط ضمن أيام العمل المتاحة في <strong>الأسبوع الحالي</strong> ويُمنع الحجز للأسبوع القادم.
-                  </p>
-                </div>
-                <input v-model="settingsForm.booking_allow_next_week" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
-              </label>
+              <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label class="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-gray-200 bg-slate-50/60 p-3">
+                  <div>
+                    <p class="text-xs font-extrabold text-[#181A1F]">السماح بالحجز لنفس اليوم (اليوم الحالي)</p>
+                    <p class="mt-0.5 text-[11px] text-slate-500">
+                      عند التعطيل، يُغلق الحجز لليوم الحالي (مثلاً بعد انتهاء الدوام) ويبدأ الحجز من الغد.
+                    </p>
+                  </div>
+                  <input v-model="settingsForm.booking_allow_same_day" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                </label>
+                <label class="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-gray-200 bg-slate-50/60 p-3">
+                  <div>
+                    <p class="text-xs font-extrabold text-[#181A1F]">السماح بالحجز للأسبوع القادم</p>
+                    <p class="mt-0.5 text-[11px] text-slate-500">
+                      عند التعطيل، يُسمح بالحجز فقط ضمن أيام العمل المتاحة في <strong>الأسبوع الحالي</strong> ويُمنع الحجز للأسبوع القادم.
+                    </p>
+                  </div>
+                  <input v-model="settingsForm.booking_allow_next_week" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                </label>
+              </div>
             </div>
 
             <div class="space-y-2.5 border-t border-gray-100 pt-3">
@@ -1262,6 +1273,7 @@ const settingsForm = ref({
   booking_daily_limit: 10,
   booking_working_days: ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'] as string[],
   booking_allow_next_week: true,
+  booking_allow_same_day: true,
   booking_sheet_url: '',
   booking_sheet_tab: '',
   fields: [] as Array<{ key: string; label: string; type: string; required: boolean; prompt: string }>,
@@ -1287,6 +1299,7 @@ const loadBookingSettings = async () => {
     settingsForm.value.booking_daily_limit = Number(res.booking_daily_limit || 10)
     settingsForm.value.booking_working_days = Array.isArray(res.booking_working_days) ? res.booking_working_days : ['sat', 'sun', 'mon', 'tue', 'wed', 'thu']
     settingsForm.value.booking_allow_next_week = res.booking_allow_next_week !== undefined ? Boolean(res.booking_allow_next_week) : true
+    settingsForm.value.booking_allow_same_day = res.booking_allow_same_day !== undefined ? Boolean(res.booking_allow_same_day) : true
     settingsForm.value.booking_sheet_url = res.booking_sheet_url || ''
     settingsForm.value.booking_sheet_tab = res.booking_sheet_tab || ''
     settingsForm.value.fields = Array.isArray(res.fields) && res.fields.length
@@ -1388,6 +1401,7 @@ const saveBookingSettings = async () => {
         booking_daily_limit: settingsForm.value.booking_daily_limit,
         booking_working_days: settingsForm.value.booking_working_days,
         booking_allow_next_week: settingsForm.value.booking_allow_next_week,
+        booking_allow_same_day: settingsForm.value.booking_allow_same_day,
         booking_date_overrides: overridesObj,
         booking_sheet_url: settingsForm.value.booking_sheet_url,
         booking_sheet_tab: settingsForm.value.booking_sheet_tab,

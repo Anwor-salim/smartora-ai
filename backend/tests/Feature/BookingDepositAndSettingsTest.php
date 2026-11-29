@@ -462,5 +462,26 @@ class BookingDepositAndSettingsTest extends TestCase
             ->getJson('/api/company/appointments?weekdays=sat,thu')
             ->assertStatus(200)
             ->assertJsonCount(2, 'appointments');
+
+        // 4. Past date is always blocked, and booking_allow_same_day=false blocks today while allowing tomorrow
+        $yesterday = Carbon::now('Asia/Riyadh')->subDay()->toDateString();
+        $today = Carbon::now('Asia/Riyadh')->toDateString();
+        $tomorrow = Carbon::now('Asia/Riyadh')->addDay()->toDateString();
+
+        $company->update([
+            'settings' => array_merge($company->fresh()->settings ?? [], [
+                'booking_allow_same_day' => false,
+                'booking_allow_next_week' => true,
+            ]),
+        ]);
+
+        $pastRes = $ai->handleCustomerMessage($company->fresh(), '967771222555', "أبغى أحجز\nالاسم: نبيل\nالتاريخ: {$yesterday}");
+        $this->assertStringContainsString('قد مضى', $pastRes['reply']);
+
+        $sameDayRes = $ai->handleCustomerMessage($company->fresh(), '967771222666', "أبغى أحجز\nالاسم: وليد\nالتاريخ: {$today}");
+        $this->assertStringContainsString('نفس اليوم', $sameDayRes['reply']);
+
+        $tomorrowRes = $ai->handleCustomerMessage($company->fresh(), '967771222777', "أبغى أحجز\nالاسم: مازن\nالتاريخ: {$tomorrow}");
+        $this->assertStringContainsString('BK-', $tomorrowRes['reply']);
     }
 }

@@ -1055,6 +1055,9 @@ class CompanyController extends Controller
             'booking_allow_next_week' => array_key_exists('booking_allow_next_week', $settings)
                 ? (bool) $settings['booking_allow_next_week']
                 : true,
+            'booking_allow_same_day' => array_key_exists('booking_allow_same_day', $settings)
+                ? (bool) $settings['booking_allow_same_day']
+                : true,
             'booking_date_overrides' => $settings['booking_date_overrides'] ?? new \stdClass(),
             'booking_sheet_url' => $settings['booking_sheet_url'] ?? '',
             'booking_sheet_id' => $settings['booking_sheet_id'] ?? null,
@@ -1090,6 +1093,7 @@ class CompanyController extends Controller
             'booking_working_days' => 'required|array|min:1',
             'booking_working_days.*' => 'in:sat,sun,mon,tue,wed,thu,fri',
             'booking_allow_next_week' => 'nullable|boolean',
+            'booking_allow_same_day' => 'nullable|boolean',
             'booking_date_overrides' => 'nullable|array',
             'booking_sheet_url' => 'nullable|string|max:1000',
             'booking_sheet_tab' => 'nullable|string|max:120',
@@ -1138,6 +1142,9 @@ class CompanyController extends Controller
         if (array_key_exists('booking_allow_next_week', $validated)) {
             $settings['booking_allow_next_week'] = (bool) $validated['booking_allow_next_week'];
         }
+        if (array_key_exists('booking_allow_same_day', $validated)) {
+            $settings['booking_allow_same_day'] = (bool) $validated['booking_allow_same_day'];
+        }
         $settings['booking_date_overrides'] = $overrides;
         $settings['booking_sheet_url'] = $sheetUrl;
         $settings['booking_sheet_id'] = $sheetId;
@@ -1170,6 +1177,9 @@ class CompanyController extends Controller
             'booking_sheet_id' => $sheetId,
             'booking_allow_next_week' => array_key_exists('booking_allow_next_week', $settings)
                 ? (bool) $settings['booking_allow_next_week']
+                : true,
+            'booking_allow_same_day' => array_key_exists('booking_allow_same_day', $settings)
+                ? (bool) $settings['booking_allow_same_day']
                 : true,
             'fields' => $freshCfg['fields'],
             'deposit' => $freshCfg['deposit'],

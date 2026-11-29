@@ -9,3 +9,4 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('appointments:sync-sheets')->everyMinute()->withoutOverlapping();
+Schedule::command('smartora:send-reminders')->everyFiveMinutes()->withoutOverlapping();

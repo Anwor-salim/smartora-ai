@@ -87,6 +87,10 @@
               <td class="px-4 py-3.5">
                 <p class="font-bold text-[#181A1F]">{{ c.name }}</p>
                 <p class="text-xs text-slate-400" dir="ltr">{{ c.admin_user?.email || c.email || 'بدون حساب دخول' }}</p>
+                <p v-if="c.phone" class="mt-0.5 font-mono text-[11px] text-slate-500" dir="ltr">{{ c.phone }}</p>
+                <p v-if="c.registration_notes" class="mt-1 max-w-[220px] truncate rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800" :title="c.registration_notes">
+                  ملاحظة: {{ c.registration_notes }}
+                </p>
               </td>
 
               <td class="px-4 py-3.5">
@@ -154,6 +158,27 @@
                     @click="openEditModal(c)"
                   >
                     <Pencil class="h-4 w-4" />
+                  </button>
+
+                  <a
+                    v-if="waContactHref(c)"
+                    :href="waContactHref(c)!"
+                    target="_blank"
+                    rel="noopener"
+                    class="rounded-lg bg-emerald-50 p-1.5 text-emerald-700 transition hover:bg-emerald-100"
+                    title="تواصل عبر واتساب"
+                  >
+                    <MessageCircle class="h-4 w-4" />
+                  </a>
+
+                  <button
+                    v-if="c.admin_user?.email || c.email"
+                    type="button"
+                    class="rounded-lg bg-indigo-50 p-1.5 text-indigo-700 transition hover:bg-indigo-100"
+                    title="مراسلة عبر الإيميل"
+                    @click="openEmailModal(c)"
+                  >
+                    <Mail class="h-4 w-4" />
                   </button>
 
                   <button
@@ -494,6 +519,43 @@
       </div>
     </UiModalDialog>
 
+    <!-- Direct Email Modal -->
+    <UiModalDialog :open="Boolean(emailTarget)" :title="`إرسال بريد إلكتروني إلى: ${emailTarget?.name || ''}`" @close="emailTarget = null">
+      <div class="space-y-4">
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">البريد الإلكتروني المستلم *</label>
+          <input v-model="emailForm.email" type="email" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">عنوان الرسالة *</label>
+          <input v-model="emailForm.subject" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">نص الرسالة *</label>
+          <textarea v-model="emailForm.message" rows="6" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm leading-relaxed focus:border-[#10B981] focus:outline-none"></textarea>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
+          <a
+            :href="`mailto:${encodeURIComponent(emailForm.email)}?subject=${encodeURIComponent(emailForm.subject)}&body=${encodeURIComponent(emailForm.message)}`"
+            class="text-xs font-bold text-slate-500 underline hover:text-slate-700"
+          >
+            فتح في تطبيق البريد الافتراضي
+          </a>
+          <div class="flex gap-2">
+            <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="emailTarget = null">إلغاء</button>
+            <button
+              type="button"
+              :disabled="sendingEmail"
+              class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-60"
+              @click="submitCompanyEmail"
+            >
+              {{ sendingEmail ? 'جاري الإرسال...' : 'إرسال عبر النظام (SMTP)' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </UiModalDialog>
+
     <!-- Delete Confirmation Modal -->
     <UiModalDialog :open="Boolean(deleteTarget)" title="تأكيد حذف المنشأة" @close="deleteTarget = null">
       <div class="space-y-4">
@@ -510,7 +572,7 @@
 </template>
 
 <script setup lang="ts">
-import { Plus, Search, ExternalLink, Pencil, KeyRound, CalendarPlus, Pause, Play, Trash2 } from 'lucide-vue-next'
+import { Plus, Search, ExternalLink, Pencil, KeyRound, CalendarPlus, Pause, Play, Trash2, Mail, MessageCircle } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'admin',
@@ -540,6 +602,9 @@ const credentialsTarget = ref<any>(null)
 const credForm = ref({ name: '', email: '', password: '' })
 const extendTarget = ref<any>(null)
 const extendDays = ref(30)
+const emailTarget = ref<any>(null)
+const sendingEmail = ref(false)
+const emailForm = ref({ email: '', subject: '', message: '' })
 const deleteTarget = ref<any>(null)
 
 const statusTabs = [
@@ -696,7 +761,7 @@ const confirmApprove = async () => {
       method: 'POST',
       body: { approved_plan: approvedPlan.value },
     })
-    toast.success(res.message)
+    toast.success(res.message + (res.welcome_email_sent ? ' (تم إرسال بريد التفعيل)' : ''))
     approveTarget.value = null
     await loadCompanies()
   } catch (err: any) {
@@ -792,11 +857,57 @@ const industryLabel = (key: string) =>
     custom: 'مخصص',
   }[key] || 'مخصص')
 
+const waContactHref = (c: any): string | null => {
+  const raw = String(c.phone || c.whatsapp_number || '').replace(/\D/g, '')
+  if (raw.length < 10) return null
+  const num = raw.startsWith('00') ? raw.slice(2) : raw
+  const text = encodeURIComponent(`مرحباً فريق ${c.name}، معك إدارة منصة SmartOra للمساعدة في إعداد حسابكم والربط.`)
+  return `https://wa.me/${num}?text=${text}`
+}
+
+const openEmailModal = (c: any) => {
+  emailTarget.value = c
+  const contactEmail = c.admin_user?.email || c.email || ''
+  emailForm.value = {
+    email: contactEmail,
+    subject: `تجهيز وربط حساب منشأة ${c.name} على منصة SmartOra`,
+    message: `السلام عليكم أ. ${c.admin_user?.name || c.name}،\n\n`
+      + `يسعدنا ترحيبكم في منصة SmartOra! حساب منشأتكم "${c.name}" جاهز الآن ويمكنكم الدخول عبر:\nhttps://smartora.orderssoft.com/login\n\n`
+      + `يرجى تزويدنا برقم الواتساب مع مفتاح الدولة واحتياجات نشاطكم حتى نساعدكم في إتمام الربط وتفعيل الوحدات المناسبة لكم مباشرة.\n\n`
+      + `تحياتنا،\nفريق SmartOra`,
+  }
+}
+
+const submitCompanyEmail = async () => {
+  if (!emailTarget.value) return
+  if (!emailForm.value.email.trim() || !emailForm.value.subject.trim() || !emailForm.value.message.trim()) {
+    toast.warning('تنبيه', 'يرجى تعبئة البريد والعنوان ونص الرسالة')
+    return
+  }
+  sendingEmail.value = true
+  try {
+    const res = await request<any>(`/admin/companies/${emailTarget.value.id}/send-email`, {
+      method: 'POST',
+      body: emailForm.value,
+    })
+    toast.success(res.message)
+    emailTarget.value = null
+  } catch (err: any) {
+    toast.error('تعذر الإرسال عبر SMTP', extractErrorMessage(err))
+  } finally {
+    sendingEmail.value = false
+  }
+}
+
 const moduleShortLabel = (key: string) => ({
   appointments: 'الحجوزات',
   orders: 'الطلبات',
   complaints: 'الشكاوى',
   leads: 'العملاء المحتملون',
+  catalog: 'الكتالوج',
+  reminders: 'التذكيرات',
+  feedback: 'التقييمات',
+  voice_notes: 'الصوتيات',
 }[key] || key)
 
 const applyIndustryPreset = () => {

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Mail\CompanyApprovedMail;
 use App\Models\Appointment;
 use App\Models\Company;
 use App\Models\Conversation;
@@ -17,6 +18,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
@@ -694,8 +697,23 @@ class AdminController extends Controller
             ->with(['users' => fn ($q) => $q->where('role', 'company_admin')])
             ->findOrFail($company->id);
 
+        $adminUser = $fresh->users->first();
+        $recipient = trim((string) ($adminUser?->email ?: $fresh->email ?: ''));
+        $welcomeEmailSent = false;
+
+        if ($recipient !== '') {
+            $loginUrl = rtrim((string) config('app.url', 'https://smartora.orderssoft.com'), '/') . '/login';
+            try {
+                Mail::to($recipient)->send(new CompanyApprovedMail($fresh, $adminUser, $loginUrl));
+                $welcomeEmailSent = true;
+            } catch (\Throwable $e) {
+                Log::warning("Failed sending company approval email to {$recipient}: " . $e->getMessage());
+            }
+        }
+
         return response()->json([
             'message' => 'تم اعتماد وتفعيل المنشأة وحساب المدير بنجاح',
+            'welcome_email_sent' => $welcomeEmailSent,
             'company' => $this->formatCompanyRow($fresh),
         ]);
     }
@@ -1583,5 +1601,56 @@ class AdminController extends Controller
             'message' => 'تم رفض الطلب',
             'request' => $featReq->fresh(),
         ]);
+    }
+
+    /**
+     * Send a direct onboarding/support email from Super Admin to a company's contact email.
+     */
+    public function sendCompanyEmail(Request $request, int $id): JsonResponse
+    {
+        if ($resp = $this->ensureSuperAdmin($request)) {
+            return $resp;
+        }
+
+        $company = Company::with(['users' => fn ($q) => $q->where('role', 'company_admin')])->findOrFail($id);
+
+        $validated = $request->validate([
+            'subject' => 'required|string|max:200',
+            'message' => 'required|string|max:3000',
+            'email' => 'nullable|email|max:150',
+        ]);
+
+        $adminUser = $company->users->first();
+        $targetEmail = trim((string) ($validated['email'] ?? ($adminUser?->email ?: $company->email ?: '')));
+
+        if ($targetEmail === '') {
+            return response()->json([
+                'message' => 'لا يوجد بريد إلكتروني مسجل لهذه المنشأة',
+            ], 422);
+        }
+
+        $loginUrl = rtrim((string) config('app.url', 'https://smartora.orderssoft.com'), '/') . '/login';
+
+        try {
+            Mail::to($targetEmail)->send(new CompanyApprovedMail(
+                $company,
+                $adminUser,
+                $loginUrl,
+                trim($validated['subject']),
+                trim($validated['message'])
+            ));
+
+            return response()->json([
+                'message' => "تم إرسال البريد الإلكتروني إلى ({$targetEmail}) بنجاح",
+                'recipient' => $targetEmail,
+            ]);
+        } catch (\Throwable $e) {
+            Log::error("Super Admin sendCompanyEmail failed for company {$company->id}: " . $e->getMessage());
+
+            return response()->json([
+                'message' => 'تعذر إرسال البريد عبر خادم SMTP حالياً. تأكد من إعدادات البريد أو استخدم خيار تطبيق البريد المباشر.',
+                'error' => $e->getMessage(),
+            ], 500);
+        }
     }
 }

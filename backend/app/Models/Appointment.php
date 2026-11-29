@@ -29,9 +29,12 @@ class Appointment extends Model
         'sheet_synced_at',
         'customer_notified_at',
         'notified_status',
+        'reminder_24h_sent_at',
+        'reminder_2h_sent_at',
         'approved_at',
         'rejected_at',
         'cancelled_at',
+        'completed_at',
     ];
 
     protected $casts = [
@@ -39,9 +42,12 @@ class Appointment extends Model
         'form_data' => 'array',
         'sheet_synced_at' => 'datetime',
         'customer_notified_at' => 'datetime',
+        'reminder_24h_sent_at' => 'datetime',
+        'reminder_2h_sent_at' => 'datetime',
         'approved_at' => 'datetime',
         'rejected_at' => 'datetime',
         'cancelled_at' => 'datetime',
+        'completed_at' => 'datetime',
     ];
 
     public function company(): BelongsTo

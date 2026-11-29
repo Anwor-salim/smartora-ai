@@ -200,6 +200,10 @@ const moduleRoute = (key: string) => ({
   orders: '/company/orders',
   complaints: '/company/complaints',
   leads: '/company/leads',
+  catalog: '/company/catalog',
+  reminders: '/company/reminders',
+  feedback: '/company/feedback',
+  voice_notes: '/company/channels/whatsapp',
 }[key] || '/company')
 
 const loadFeatures = async () => {

@@ -3,13 +3,18 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Appointment;
+use App\Models\CatalogItem;
 use App\Models\Company;
 use App\Models\Complaint;
+use App\Models\CustomerFeedback;
 use App\Models\FeatureRequest;
 use App\Models\Lead;
 use App\Models\Order;
 use App\Models\SystemNotification;
+use App\Services\AutomationService;
 use App\Services\ChannelMessageService;
+use App\Support\ComplaintSettings;
 use App\Support\FeatureCatalog;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -294,9 +299,30 @@ class CompanyModulesController extends Controller
             );
         }
 
+        $feedbackSent = false;
+        if (
+            $validated['status'] === 'completed'
+            && $company->hasModule('feedback')
+            && (bool) ($company->settings['feedback_auto_send_on_complete'] ?? true)
+            && $order->customer_phone
+        ) {
+            $fb = app(AutomationService::class)->sendFeedbackRequest(
+                $company,
+                $order->customer_phone,
+                $order->customer_name,
+                $order->channel ?: 'whatsapp',
+                'order',
+                $order->id,
+                $order->order_code,
+                $order->conversation
+            );
+            $feedbackSent = $fb !== null;
+        }
+
         return response()->json([
             'message' => 'تم تحديث حالة الطلب بنجاح',
             'delivered' => $delivered,
+            'feedback_sent' => $feedbackSent,
             'order' => $order->fresh(),
         ]);
     }
@@ -351,7 +377,10 @@ class CompanyModulesController extends Controller
                 return false;
             }
             if ($search !== '') {
-                $hay = mb_strtolower("{$c->ticket_code} {$c->customer_name} {$c->customer_phone} {$c->subject} {$c->details}");
+                $customStr = collect(is_array($c->custom_fields) ? $c->custom_fields : [])
+                    ->map(fn ($f) => ($f['label'] ?? '') . ' ' . ($f['value'] ?? ''))
+                    ->implode(' ');
+                $hay = mb_strtolower("{$c->ticket_code} {$c->customer_name} {$c->customer_phone} {$c->subject} {$c->details} {$customStr}");
                 if (!str_contains($hay, $search)) {
                     return false;
                 }
@@ -369,6 +398,7 @@ class CompanyModulesController extends Controller
                 'customer_phone' => $c->customer_phone,
                 'subject' => $c->subject,
                 'details' => $c->details,
+                'custom_fields' => is_array($c->custom_fields) ? $c->custom_fields : [],
                 'priority' => $c->priority ?: 'normal',
                 'priority_label' => $c->priorityLabelArabic(),
                 'status' => $c->status,
@@ -378,6 +408,54 @@ class CompanyModulesController extends Controller
                 'created_at_human' => $c->created_at?->diffForHumans(),
             ])->all(),
             'counts' => $counts,
+            'settings' => ComplaintSettings::forCompany($company),
+        ]);
+    }
+
+    public function complaintSettings(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'complaints')) {
+            return $resp;
+        }
+
+        return response()->json(ComplaintSettings::forCompany($company));
+    }
+
+    public function updateComplaintSettings(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'complaints')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'fields' => 'required|array|min:1|max:12',
+            'fields.*.key' => 'nullable|string|max:60',
+            'fields.*.label' => 'required|string|max:100',
+            'fields.*.required' => 'nullable|boolean',
+            'fields.*.prompt' => 'nullable|string|max:250',
+            'collection_mode' => 'nullable|in:all_at_once,step_by_step',
+            'welcome_message' => 'nullable|string|max:500',
+        ]);
+
+        $sanitizedFields = ComplaintSettings::sanitizeFields($validated['fields']);
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $settings['complaint_fields'] = $sanitizedFields;
+        $settings['complaint_collection_mode'] = $validated['collection_mode'] ?? ($settings['complaint_collection_mode'] ?? 'all_at_once');
+        $settings['complaint_welcome_message'] = trim((string) ($validated['welcome_message'] ?? ''));
+
+        $company->update(['settings' => $settings]);
+
+        return response()->json([
+            'message' => 'تم حفظ إعدادات حقول الشكاوى بنجاح',
+            'settings' => ComplaintSettings::forCompany($company->fresh()),
         ]);
     }
 
@@ -397,7 +475,26 @@ class CompanyModulesController extends Controller
             'subject' => 'required|string|max:200',
             'details' => 'required|string|max:3000',
             'priority' => 'nullable|in:normal,urgent',
+            'custom_fields' => 'nullable|array',
         ]);
+
+        $customFields = [];
+        if (!empty($validated['custom_fields']) && is_array($validated['custom_fields'])) {
+            foreach ($validated['custom_fields'] as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                $label = trim((string) ($item['label'] ?? ''));
+                $value = trim((string) ($item['value'] ?? ''));
+                if ($label !== '' && $value !== '') {
+                    $customFields[] = [
+                        'key' => trim((string) ($item['key'] ?? '')) ?: \Illuminate\Support\Str::slug($label, '_'),
+                        'label' => $label,
+                        'value' => $value,
+                    ];
+                }
+            }
+        }
 
         $ticket = Complaint::create([
             'company_id' => $company->id,
@@ -407,6 +504,7 @@ class CompanyModulesController extends Controller
             'customer_phone' => trim($validated['customer_phone']),
             'subject' => trim($validated['subject']),
             'details' => trim($validated['details']),
+            'custom_fields' => !empty($customFields) ? $customFields : null,
             'priority' => $validated['priority'] ?? 'normal',
             'status' => 'open',
         ]);
@@ -464,9 +562,30 @@ class CompanyModulesController extends Controller
             );
         }
 
+        $feedbackSent = false;
+        if (
+            $validated['status'] === 'resolved'
+            && $company->hasModule('feedback')
+            && (bool) ($company->settings['feedback_auto_send_on_complete'] ?? true)
+            && $ticket->customer_phone
+        ) {
+            $fb = app(AutomationService::class)->sendFeedbackRequest(
+                $company,
+                $ticket->customer_phone,
+                $ticket->customer_name,
+                $ticket->channel ?: 'whatsapp',
+                'complaint',
+                $ticket->id,
+                $ticket->ticket_code,
+                $ticket->conversation
+            );
+            $feedbackSent = $fb !== null;
+        }
+
         return response()->json([
             'message' => 'تم تحديث حالة التذكرة بنجاح',
             'delivered' => $delivered,
+            'feedback_sent' => $feedbackSent,
             'complaint' => $ticket->fresh(),
         ]);
     }
@@ -632,5 +751,404 @@ class CompanyModulesController extends Controller
         $lead->delete();
 
         return response()->json(['message' => 'تم حذف السجل بنجاح']);
+    }
+
+    // ==================== CATALOG MODULE ====================
+
+    public function catalog(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $all = CatalogItem::where('company_id', $company->id)
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        $counts = [
+            'all' => $all->count(),
+            'available' => $all->where('is_available', true)->count(),
+            'unavailable' => $all->where('is_available', false)->count(),
+        ];
+
+        $categories = $all->pluck('category')
+            ->filter(fn ($c) => is_string($c) && trim($c) !== '')
+            ->unique()
+            ->values()
+            ->all();
+
+        $availFilter = (string) $request->query('availability', 'all');
+        $catFilter = trim((string) $request->query('category', ''));
+        $search = mb_strtolower(trim((string) $request->query('search', '')));
+
+        $filtered = $all->filter(function (CatalogItem $item) use ($availFilter, $catFilter, $search) {
+            if ($availFilter === 'available' && !$item->is_available) {
+                return false;
+            }
+            if ($availFilter === 'unavailable' && $item->is_available) {
+                return false;
+            }
+            if ($catFilter !== '' && (string) $item->category !== $catFilter) {
+                return false;
+            }
+            if ($search !== '') {
+                $hay = mb_strtolower("{$item->name} {$item->category} {$item->sku} {$item->description}");
+                if (!str_contains($hay, $search)) {
+                    return false;
+                }
+            }
+
+            return true;
+        })->values();
+
+        return response()->json([
+            'items' => $filtered->all(),
+            'counts' => $counts,
+            'categories' => $categories,
+        ]);
+    }
+
+    public function createCatalogItem(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'name' => 'required|string|max:180',
+            'category' => 'nullable|string|max:100',
+            'sku' => 'nullable|string|max:60',
+            'price' => 'required|numeric|min:0',
+            'currency' => 'nullable|string|max:20',
+            'description' => 'nullable|string|max:1000',
+            'is_available' => 'nullable|boolean',
+            'sort_order' => 'nullable|integer|min:0',
+        ]);
+
+        $item = CatalogItem::create([
+            'company_id' => $company->id,
+            'name' => trim($validated['name']),
+            'category' => !empty($validated['category']) ? trim($validated['category']) : null,
+            'sku' => !empty($validated['sku']) ? trim($validated['sku']) : null,
+            'price' => (float) $validated['price'],
+            'currency' => !empty($validated['currency']) ? trim($validated['currency']) : 'ر.س',
+            'description' => !empty($validated['description']) ? trim($validated['description']) : null,
+            'is_available' => $validated['is_available'] ?? true,
+            'sort_order' => (int) ($validated['sort_order'] ?? 0),
+        ]);
+
+        return response()->json([
+            'message' => 'تم إضافة الصنف إلى الكتالوج بنجاح',
+            'item' => $item,
+        ], 201);
+    }
+
+    public function updateCatalogItem(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $item = CatalogItem::where('company_id', $company->id)->findOrFail($id);
+
+        $validated = $request->validate([
+            'name' => 'sometimes|required|string|max:180',
+            'category' => 'nullable|string|max:100',
+            'sku' => 'nullable|string|max:60',
+            'price' => 'sometimes|required|numeric|min:0',
+            'currency' => 'nullable|string|max:20',
+            'description' => 'nullable|string|max:1000',
+            'is_available' => 'nullable|boolean',
+            'sort_order' => 'nullable|integer|min:0',
+        ]);
+
+        $item->update([
+            'name' => isset($validated['name']) ? trim($validated['name']) : $item->name,
+            'category' => array_key_exists('category', $validated) ? (trim((string) ($validated['category'] ?? '')) ?: null) : $item->category,
+            'sku' => array_key_exists('sku', $validated) ? (trim((string) ($validated['sku'] ?? '')) ?: null) : $item->sku,
+            'price' => array_key_exists('price', $validated) ? (float) $validated['price'] : $item->price,
+            'currency' => array_key_exists('currency', $validated) ? (trim((string) ($validated['currency'] ?? '')) ?: 'ر.س') : $item->currency,
+            'description' => array_key_exists('description', $validated) ? (trim((string) ($validated['description'] ?? '')) ?: null) : $item->description,
+            'is_available' => array_key_exists('is_available', $validated) ? (bool) $validated['is_available'] : $item->is_available,
+            'sort_order' => array_key_exists('sort_order', $validated) ? (int) $validated['sort_order'] : $item->sort_order,
+        ]);
+
+        return response()->json([
+            'message' => 'تم تحديث الصنف بنجاح',
+            'item' => $item->fresh(),
+        ]);
+    }
+
+    public function deleteCatalogItem(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $item = CatalogItem::where('company_id', $company->id)->findOrFail($id);
+        $item->delete();
+
+        return response()->json(['message' => 'تم حذف الصنف بنجاح']);
+    }
+
+    // ==================== REMINDERS MODULE ====================
+
+    public function reminders(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'reminders')) {
+            return $resp;
+        }
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $upcoming = Appointment::where('company_id', $company->id)
+            ->where('status', 'approved')
+            ->whereDate('appointment_date', '>=', Carbon::today()->toDateString())
+            ->orderBy('appointment_date')
+            ->orderBy('queue_number')
+            ->limit(25)
+            ->get()
+            ->map(fn (Appointment $a) => [
+                'id' => $a->id,
+                'booking_code' => $a->booking_code,
+                'customer_name' => $a->customer_name,
+                'customer_phone' => $a->customer_phone,
+                'channel' => $a->channel ?: 'whatsapp',
+                'appointment_date' => $a->appointment_date?->format('Y-m-d'),
+                'appointment_time' => $a->appointment_time,
+                'reminder_24h_sent_at' => $a->reminder_24h_sent_at?->format('Y-m-d H:i'),
+                'reminder_2h_sent_at' => $a->reminder_2h_sent_at?->format('Y-m-d H:i'),
+            ])
+            ->all();
+
+        $total24hSent = Appointment::where('company_id', $company->id)->whereNotNull('reminder_24h_sent_at')->count();
+        $total2hSent = Appointment::where('company_id', $company->id)->whereNotNull('reminder_2h_sent_at')->count();
+
+        return response()->json([
+            'settings' => [
+                'reminders_24h_enabled' => (bool) ($settings['reminders_24h_enabled'] ?? true),
+                'reminders_2h_enabled' => (bool) ($settings['reminders_2h_enabled'] ?? true),
+                'abandoned_followup_enabled' => (bool) ($settings['abandoned_followup_enabled'] ?? false),
+                'reminder_template' => (string) ($settings['reminder_template'] ?? ''),
+            ],
+            'stats' => [
+                'upcoming_count' => count($upcoming),
+                'sent_24h_count' => $total24hSent,
+                'sent_2h_count' => $total2hSent,
+            ],
+            'upcoming' => $upcoming,
+        ]);
+    }
+
+    public function updateReminderSettings(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'reminders')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'reminders_24h_enabled' => 'required|boolean',
+            'reminders_2h_enabled' => 'required|boolean',
+            'abandoned_followup_enabled' => 'required|boolean',
+            'reminder_template' => 'nullable|string|max:1000',
+        ]);
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $settings['reminders_24h_enabled'] = (bool) $validated['reminders_24h_enabled'];
+        $settings['reminders_2h_enabled'] = (bool) $validated['reminders_2h_enabled'];
+        $settings['abandoned_followup_enabled'] = (bool) $validated['abandoned_followup_enabled'];
+        $settings['reminder_template'] = trim((string) ($validated['reminder_template'] ?? ''));
+
+        $company->update(['settings' => $settings]);
+
+        return response()->json([
+            'message' => 'تم حفظ إعدادات التذكيرات التلقائية بنجاح',
+        ]);
+    }
+
+    public function runRemindersNow(Request $request, AutomationService $automation): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'reminders')) {
+            return $resp;
+        }
+
+        $counts = $automation->processDueReminders($company);
+        $total = $counts['reminders_24h'] + $counts['reminders_2h'] + $counts['abandoned_followups'];
+
+        return response()->json([
+            'message' => $total > 0
+                ? "تم فحص وإرسال {$total} تذكير بنجاح"
+                : 'تم الفحص بنجاح — لا توجد تذكيرات مستحقة حالياً',
+            'counts' => $counts,
+        ]);
+    }
+
+    // ==================== FEEDBACK & GOOGLE REVIEWS MODULE ====================
+
+    public function feedback(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'feedback')) {
+            return $resp;
+        }
+
+        $all = CustomerFeedback::where('company_id', $company->id)->latest('id')->get();
+        $rated = $all->whereNotNull('rating');
+
+        $counts = [
+            'all' => $all->count(),
+            'pending' => $all->where('status', 'pending')->count(),
+            'submitted' => $all->where('status', 'submitted')->count(),
+            'alerted' => $all->where('status', 'alerted')->count(),
+            'google_sent' => $all->where('google_review_sent', true)->count(),
+            'avg_rating' => $rated->isNotEmpty() ? round((float) $rated->avg('rating'), 1) : 0.0,
+        ];
+
+        $statusFilter = (string) $request->query('status', 'all');
+        $filtered = $all->filter(function (CustomerFeedback $f) use ($statusFilter) {
+            if ($statusFilter !== '' && $statusFilter !== 'all' && $f->status !== $statusFilter) {
+                return false;
+            }
+
+            return true;
+        })->values();
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+
+        return response()->json([
+            'settings' => [
+                'feedback_auto_send_on_complete' => (bool) ($settings['feedback_auto_send_on_complete'] ?? true),
+                'feedback_min_rating_for_google' => (int) ($settings['feedback_min_rating_for_google'] ?? 4),
+                'feedback_google_review_url' => (string) ($settings['feedback_google_review_url'] ?? $company->google_maps_url ?? ''),
+                'feedback_prompt_template' => (string) ($settings['feedback_prompt_template'] ?? ''),
+            ],
+            'counts' => $counts,
+            'feedbacks' => $filtered->map(fn (CustomerFeedback $f) => [
+                'id' => $f->id,
+                'customer_name' => $f->customer_name ?: 'عميل',
+                'customer_phone' => $f->customer_phone,
+                'channel' => $f->channel ?: 'whatsapp',
+                'reference_type' => $f->reference_type,
+                'reference_code' => $f->reference_code,
+                'rating' => $f->rating,
+                'comment' => $f->comment,
+                'status' => $f->status,
+                'status_label' => $f->statusLabelArabic(),
+                'google_review_sent' => (bool) $f->google_review_sent,
+                'requested_at_formatted' => $f->requested_at?->format('Y-m-d H:i'),
+                'submitted_at_formatted' => $f->submitted_at?->format('Y-m-d H:i'),
+                'created_at_human' => $f->created_at?->diffForHumans(),
+            ])->all(),
+        ]);
+    }
+
+    public function updateFeedbackSettings(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'feedback')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'feedback_auto_send_on_complete' => 'required|boolean',
+            'feedback_min_rating_for_google' => 'required|integer|min:1|max:5',
+            'feedback_google_review_url' => 'nullable|string|max:500',
+            'feedback_prompt_template' => 'nullable|string|max:1000',
+        ]);
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $settings['feedback_auto_send_on_complete'] = (bool) $validated['feedback_auto_send_on_complete'];
+        $settings['feedback_min_rating_for_google'] = (int) $validated['feedback_min_rating_for_google'];
+        $settings['feedback_google_review_url'] = trim((string) ($validated['feedback_google_review_url'] ?? ''));
+        $settings['feedback_prompt_template'] = trim((string) ($validated['feedback_prompt_template'] ?? ''));
+
+        $company->update(['settings' => $settings]);
+
+        return response()->json([
+            'message' => 'تم حفظ إعدادات التقييم وتوجيه خرائط قوقل بنجاح',
+        ]);
+    }
+
+    public function sendFeedbackRequest(Request $request, AutomationService $automation): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'feedback')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'customer_phone' => 'required|string|max:60',
+            'customer_name' => 'nullable|string|max:150',
+            'channel' => 'nullable|in:whatsapp,instagram,messenger',
+            'reference_code' => 'nullable|string|max:60',
+        ]);
+
+        $fb = $automation->sendFeedbackRequest(
+            $company,
+            trim($validated['customer_phone']),
+            !empty($validated['customer_name']) ? trim($validated['customer_name']) : null,
+            $validated['channel'] ?? 'whatsapp',
+            'manual',
+            null,
+            !empty($validated['reference_code']) ? trim($validated['reference_code']) : null
+        );
+
+        return response()->json([
+            'message' => 'تم إرسال طلب التقييم إلى العميل بنجاح',
+            'feedback' => $fb,
+        ], 201);
+    }
+
+    public function deleteFeedback(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'feedback')) {
+            return $resp;
+        }
+
+        $fb = CustomerFeedback::where('company_id', $company->id)->findOrFail($id);
+        $fb->delete();
+
+        return response()->json(['message' => 'تم حذف التقييم بنجاح']);
     }
 }

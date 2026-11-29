@@ -210,6 +210,9 @@ import {
   ShoppingBag,
   MessageSquareWarning,
   UserPlus,
+  Package,
+  BellRing,
+  Star,
   Sparkles,
   MessageSquare,
   FileSpreadsheet,
@@ -260,6 +263,15 @@ const navItems = computed(() => {
   }
   if (hasModule('leads')) {
     items.push({ to: '/company/leads', label: t('leads'), icon: UserPlus, exact: false })
+  }
+  if (hasModule('catalog')) {
+    items.push({ to: '/company/catalog', label: t('catalog'), icon: Package, exact: false })
+  }
+  if (hasModule('reminders')) {
+    items.push({ to: '/company/reminders', label: t('reminders'), icon: BellRing, exact: false })
+  }
+  if (hasModule('feedback')) {
+    items.push({ to: '/company/feedback', label: t('feedback'), icon: Star, exact: false })
   }
 
   items.push({ to: '/company/conversations', label: t('conversations'), icon: MessageSquare, exact: false })

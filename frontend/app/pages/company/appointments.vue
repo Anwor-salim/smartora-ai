@@ -174,6 +174,14 @@
                       قبول
                     </button>
                     <button
+                      v-if="a.status === 'approved'"
+                      type="button"
+                      class="rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-extrabold text-sky-700 hover:bg-sky-100"
+                      @click="completeAppt(a)"
+                    >
+                      إكمال الموعد
+                    </button>
+                    <button
                       v-if="a.status === 'pending' || a.status === 'approved'"
                       type="button"
                       class="rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100"
@@ -227,6 +235,14 @@
                 @click="approve(a)"
               >
                 قبول
+              </button>
+              <button
+                v-if="a.status === 'approved'"
+                type="button"
+                class="rounded-lg bg-sky-50 px-3 py-1.5 text-xs font-extrabold text-sky-700"
+                @click="completeAppt(a)"
+              >
+                إكمال الموعد
               </button>
               <button
                 v-if="a.status === 'pending' || a.status === 'approved'"
@@ -439,6 +455,16 @@ const cancel = async (appt: any) => {
     await loadAppointments()
   } catch (err: any) {
     toast.error('تعذر إلغاء الحجز', extractErrorMessage(err))
+  }
+}
+
+const completeAppt = async (appt: any) => {
+  try {
+    const res = await request<any>(`/company/appointments/${appt.id}/complete`, { method: 'POST' })
+    toast.success(res.message)
+    await loadAppointments()
+  } catch (err: any) {
+    toast.error('تعذر إكمال الموعد', extractErrorMessage(err))
   }
 }
 

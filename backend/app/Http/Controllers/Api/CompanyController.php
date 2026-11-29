@@ -4,14 +4,17 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Appointment;
+use App\Models\CatalogItem;
 use App\Models\Company;
 use App\Models\Complaint;
 use App\Models\Conversation;
+use App\Models\CustomerFeedback;
 use App\Models\KnowledgeDocument;
 use App\Models\Lead;
 use App\Models\Order;
 use App\Services\AiChatService;
 use App\Services\AppointmentBookingService;
+use App\Services\AutomationService;
 use App\Services\DocumentParserService;
 use App\Services\GoogleSheetsService;
 use App\Support\FeatureCatalog;
@@ -302,6 +305,22 @@ class CompanyController extends Controller
         $totalLeads = (clone $leadQuery)->count();
         $newLeads = (clone $leadQuery)->where('status', 'new')->count();
 
+        $catalogItemsCount = $company->hasModule('catalog')
+            ? CatalogItem::where('company_id', $company->id)->count()
+            : 0;
+        $feedbackRated = $company->hasModule('feedback')
+            ? CustomerFeedback::where('company_id', $company->id)->whereNotNull('rating')->get()
+            : collect();
+        $feedbackAvgRating = $feedbackRated->isNotEmpty()
+            ? round((float) $feedbackRated->avg('rating'), 1)
+            : 0.0;
+        $feedbackTotalCount = $company->hasModule('feedback')
+            ? CustomerFeedback::where('company_id', $company->id)->count()
+            : 0;
+        $feedbackAlertsCount = $company->hasModule('feedback')
+            ? CustomerFeedback::where('company_id', $company->id)->where('status', 'alerted')->count()
+            : 0;
+
         return response()->json([
             'company' => [
                 'id' => $company->id,
@@ -329,6 +348,10 @@ class CompanyController extends Controller
                 'open_complaints' => $openComplaints,
                 'total_leads' => $totalLeads,
                 'new_leads' => $newLeads,
+                'catalog_items_count' => $catalogItemsCount,
+                'feedback_avg_rating' => $feedbackAvgRating,
+                'feedback_total_count' => $feedbackTotalCount,
+                'feedback_alerts_count' => $feedbackAlertsCount,
                 'total_conversations' => $totalConversations,
                 'today_conversations' => $todayConversations,
                 'active_ai_conversations' => $activeAiConversations,
@@ -829,6 +852,50 @@ class CompanyController extends Controller
 
         return response()->json([
             'message' => 'تم إلغاء الموعد وإشعار العميل',
+            'appointment' => $appt->fresh(),
+        ]);
+    }
+
+    public function completeAppointment(Request $request, int $id, AutomationService $automation): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'غير مصرح'], 403);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
+
+        $appt = Appointment::with('conversation')->where('company_id', $company->id)->findOrFail($id);
+        $appt->update([
+            'status' => 'completed',
+            'completed_at' => Carbon::now(),
+        ]);
+
+        $feedbackSent = false;
+        if (
+            $company->hasModule('feedback')
+            && (bool) ($company->settings['feedback_auto_send_on_complete'] ?? true)
+            && $appt->customer_phone
+        ) {
+            $fb = $automation->sendFeedbackRequest(
+                $company,
+                $appt->customer_phone,
+                $appt->customer_name,
+                $appt->channel ?: 'whatsapp',
+                'appointment',
+                $appt->id,
+                $appt->booking_code,
+                $appt->conversation
+            );
+            $feedbackSent = $fb !== null;
+        }
+
+        return response()->json([
+            'message' => $feedbackSent
+                ? 'تم إكمال الموعد وإرسال طلب التقييم للعميل بنجاح'
+                : 'تم تحديث حالة الموعد إلى مكتمل بنجاح',
+            'feedback_sent' => $feedbackSent,
             'appointment' => $appt->fresh(),
         ]);
     }

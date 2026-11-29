@@ -74,6 +74,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/companies/{id}', [AdminController::class, 'updateCompany']);
         Route::put('/companies/{id}/features', [AdminController::class, 'updateCompanyFeatures']);
         Route::post('/companies/{id}/approve', [AdminController::class, 'approveCompany']);
+        Route::post('/companies/{id}/send-email', [AdminController::class, 'sendCompanyEmail']);
         Route::post('/companies/{id}/credentials', [AdminController::class, 'updateCompanyCredentials']);
         Route::post('/companies/{id}/toggle-status', [AdminController::class, 'toggleStatus']);
         Route::post('/companies/{id}/extend-subscription', [AdminController::class, 'extendSubscription']);
@@ -122,6 +123,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/appointments/{id}/approve', [CompanyController::class, 'approveAppointment']);
         Route::post('/appointments/{id}/reject', [CompanyController::class, 'rejectAppointment']);
         Route::post('/appointments/{id}/cancel', [CompanyController::class, 'cancelAppointment']);
+        Route::post('/appointments/{id}/complete', [CompanyController::class, 'completeAppointment']);
         Route::post('/appointments/sync-sheets', [CompanyController::class, 'syncAppointmentSheets']);
 
         Route::get('/booking-settings', [CompanyController::class, 'bookingSettings']);
@@ -148,6 +150,8 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Complaints Module
         Route::get('/complaints', [CompanyModulesController::class, 'complaints']);
+        Route::get('/complaints/settings', [CompanyModulesController::class, 'complaintSettings']);
+        Route::put('/complaints/settings', [CompanyModulesController::class, 'updateComplaintSettings']);
         Route::post('/complaints', [CompanyModulesController::class, 'createComplaint']);
         Route::post('/complaints/{id}/status', [CompanyModulesController::class, 'updateComplaintStatus']);
         Route::delete('/complaints/{id}', [CompanyModulesController::class, 'deleteComplaint']);
@@ -157,6 +161,23 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/leads', [CompanyModulesController::class, 'createLead']);
         Route::put('/leads/{id}', [CompanyModulesController::class, 'updateLead']);
         Route::delete('/leads/{id}', [CompanyModulesController::class, 'deleteLead']);
+
+        // Catalog Module
+        Route::get('/catalog', [CompanyModulesController::class, 'catalog']);
+        Route::post('/catalog', [CompanyModulesController::class, 'createCatalogItem']);
+        Route::put('/catalog/{id}', [CompanyModulesController::class, 'updateCatalogItem']);
+        Route::delete('/catalog/{id}', [CompanyModulesController::class, 'deleteCatalogItem']);
+
+        // Reminders Module
+        Route::get('/reminders', [CompanyModulesController::class, 'reminders']);
+        Route::put('/reminders/settings', [CompanyModulesController::class, 'updateReminderSettings']);
+        Route::post('/reminders/run-now', [CompanyModulesController::class, 'runRemindersNow']);
+
+        // Feedback & Google Reviews Module
+        Route::get('/feedback', [CompanyModulesController::class, 'feedback']);
+        Route::put('/feedback/settings', [CompanyModulesController::class, 'updateFeedbackSettings']);
+        Route::post('/feedback/request', [CompanyModulesController::class, 'sendFeedbackRequest']);
+        Route::delete('/feedback/{id}', [CompanyModulesController::class, 'deleteFeedback']);
 
         Route::prefix('channels')->group(function () {
             Route::get('/whatsapp', [CompanyChannelsController::class, 'whatsappStatus']);

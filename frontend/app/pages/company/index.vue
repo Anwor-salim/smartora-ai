@@ -122,6 +122,32 @@
         </UiKpiCard>
 
         <UiKpiCard
+          v-if="hasModule('catalog')"
+          label="أصناف الكتالوج والأسعار"
+          :value="data.kpis.catalog_items_count ?? 0"
+          unit="صنف"
+          tone="emerald"
+          to="/company/catalog"
+          subtext="متاح للرد وحساب الطلبات تلقائياً"
+        >
+          <template #icon><Package class="h-6 w-6" /></template>
+        </UiKpiCard>
+
+        <UiKpiCard
+          v-if="hasModule('feedback')"
+          label="متوسط تقييم العملاء"
+          :value="`${data.kpis.feedback_avg_rating ?? 0} / 5`"
+          tone="amber"
+          to="/company/feedback"
+          :dots="[
+            { label: `${data.kpis.feedback_total_count ?? 0} تقييم`, color: '#10B981' },
+            { label: `${data.kpis.feedback_alerts_count ?? 0} تنبيه منخفض`, color: '#EF4444' }
+          ]"
+        >
+          <template #icon><Star class="h-6 w-6" /></template>
+        </UiKpiCard>
+
+        <UiKpiCard
           label="إجمالي محادثات العملاء"
           :value="data.kpis.total_conversations"
           unit="محادثة"
@@ -379,6 +405,8 @@ import {
   Headphones,
   CheckCircle2,
   Circle,
+  Package,
+  Star,
 } from 'lucide-vue-next'
 
 definePageMeta({

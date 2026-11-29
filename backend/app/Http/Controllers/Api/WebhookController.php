@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Company;
 use App\Models\Conversation;
 use App\Services\AiChatService;
+use App\Services\AudioTranscriptionService;
 use App\Services\InstagramService;
 use App\Services\MessengerService;
 use App\Services\MetaWhatsAppService;
@@ -136,6 +137,7 @@ class WebhookController extends Controller
                     }
 
                     $text = '';
+                    $isVoiceNote = false;
                     if (($msg['type'] ?? '') === 'text') {
                         $text = $msg['text']['body'] ?? '';
                     } elseif (($msg['type'] ?? '') === 'button') {
@@ -143,6 +145,21 @@ class WebhookController extends Controller
                     } elseif (($msg['type'] ?? '') === 'interactive') {
                         $text = $msg['interactive']['button_reply']['title']
                             ?? ($msg['interactive']['list_reply']['title'] ?? '');
+                    } elseif (($msg['type'] ?? '') === 'audio' && $targetCompany->hasModule('voice_notes')) {
+                        $mediaId = (string) ($msg['audio']['id'] ?? '');
+                        $mimeType = (string) ($msg['audio']['mime_type'] ?? 'audio/ogg');
+                        $tx = app(AudioTranscriptionService::class)->transcribeFromMeta($targetCompany, $mediaId, $mimeType);
+                        if (!empty($tx['success']) && !empty($tx['text'])) {
+                            $text = $tx['text'];
+                            $isVoiceNote = true;
+                        } else {
+                            $metaService->sendText(
+                                $targetCompany,
+                                $from,
+                                'عذراً، لم أتمكن من سماع الرسالة الصوتية بوضوح. يرجى كتابة رسالتك نصياً وسأخدمك فوراً.'
+                            );
+                            continue;
+                        }
                     }
 
                     if (empty(trim($text))) {
@@ -631,11 +648,12 @@ class WebhookController extends Controller
             ]);
         }
 
-        // 4. Extract customer phone, reply chatId, and message text
+        // 4. Extract customer phone, reply chatId, message text, or optional audio attachment
         [$customerPhone, $customerChatId] = $this->extractCustomerIdentity($request, $payload);
         $messageText = $this->extractMessageText($request, $payload);
+        $audioMedia = $messageText === '' ? $this->extractWahaAudioMedia($request, $payload) : null;
 
-        if (!$customerPhone || !$messageText) {
+        if (!$customerPhone || ($messageText === '' && $audioMedia === null)) {
             if ($autoSendViaWaha) {
                 return response()->json([
                     'status' => 'ignored',
@@ -675,6 +693,45 @@ class WebhookController extends Controller
         // Always reply via the exact company's WAHA session
         $replySession = $incomingSession ?: $company->getWahaSessionName();
 
+        // 5b. Transcribe voice note when message text is empty and voice_notes module is enabled
+        $isVoiceNote = false;
+        if ($messageText === '' && $audioMedia !== null) {
+            if (!$company->hasModule('voice_notes')) {
+                return response()->json([
+                    'status' => $autoSendViaWaha ? 'ignored' : 'error',
+                    'message' => 'Voice note received but voice_notes module is disabled for this company',
+                ], $autoSendViaWaha ? 200 : 400);
+            }
+
+            $tx = app(AudioTranscriptionService::class)->transcribeFromWaha(
+                $company,
+                $audioMedia['url'],
+                $audioMedia['mimetype'] ?? null
+            );
+
+            if (!empty($tx['success']) && !empty($tx['text'])) {
+                $messageText = $tx['text'];
+                $isVoiceNote = true;
+            } else {
+                $fallbackReply = 'عذراً، لم أتمكن من سماع الرسالة الصوتية بوضوح. يرجى كتابة رسالتك نصياً وسأخدمك فوراً.';
+                $sentFallback = null;
+                if ($autoSendViaWaha) {
+                    if ($company->whatsapp_provider === 'meta_cloud' && $company->isMetaConnected()) {
+                        $sentFallback = app(MetaWhatsAppService::class)->sendText($company, $customerPhone, $fallbackReply);
+                    } else {
+                        $sentFallback = $this->wahaService->sendText($customerChatId, $fallbackReply, $replySession);
+                    }
+                }
+
+                return response()->json([
+                    'status' => 'voice_unreadable',
+                    'reply' => $fallbackReply,
+                    'session' => $replySession,
+                    'sent' => $sentFallback,
+                ]);
+            }
+        }
+
         $rawCustomerName = $request->input('customer_name')
             ?? ($payload['pushName'] ?? ($payload['_data']['pushName'] ?? null));
         $customerName = is_string($rawCustomerName)
@@ -713,6 +770,7 @@ class WebhookController extends Controller
             'session' => $replySession,
             'customer_phone' => $customerPhone,
             'customer_chat_id' => $customerChatId,
+            'transcribed_voice' => $isVoiceNote ? $messageText : null,
             'company' => [
                 'id' => $company->id,
                 'name' => $company->name,
@@ -945,6 +1003,41 @@ class WebhookController extends Controller
         }
 
         return '';
+    }
+
+    /**
+     * Detect an inbound WAHA audio / voice-note (ptt) attachment and return its URL + MIME type.
+     */
+    protected function extractWahaAudioMedia(Request $request, array $payload): ?array
+    {
+        $mediaUrl = trim((string) (
+            $request->input('media_url')
+            ?? ($payload['media']['url'] ?? '')
+            ?: ($payload['mediaUrl'] ?? '')
+        ));
+        $mimeType = trim((string) (
+            $request->input('media_mimetype')
+            ?? ($payload['media']['mimetype'] ?? '')
+            ?: ($payload['_data']['message']['audioMessage']['mimetype'] ?? '')
+        ));
+        $msgType = strtolower(trim((string) (
+            $request->input('type')
+            ?? ($payload['type'] ?? '')
+            ?: ($payload['_data']['type'] ?? '')
+        )));
+        $hasAudioNode = !empty($payload['_data']['message']['audioMessage']) || in_array($msgType, ['ptt', 'audio'], true);
+        $isAudioMime = str_starts_with(strtolower($mimeType), 'audio/');
+
+        if ($mediaUrl !== '' && ($hasAudioNode || $isAudioMime || ($payload['hasMedia'] ?? false) || $request->boolean('hasMedia'))) {
+            if ($hasAudioNode || $isAudioMime) {
+                return [
+                    'url' => $mediaUrl,
+                    'mimetype' => $mimeType !== '' ? $mimeType : 'audio/ogg',
+                ];
+            }
+        }
+
+        return null;
     }
 
     /**

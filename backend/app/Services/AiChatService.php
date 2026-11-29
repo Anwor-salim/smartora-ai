@@ -2,9 +2,11 @@
 
 namespace App\Services;
 
+use App\Models\CatalogItem;
 use App\Models\Company;
 use App\Models\Complaint;
 use App\Models\Conversation;
+use App\Models\CustomerFeedback;
 use App\Models\Lead;
 use App\Models\Message;
 use App\Models\Order;
@@ -203,6 +205,14 @@ class AiChatService
                 'conversation_state' => 'human_handoff',
                 'engine' => 'handoff_router',
             ];
+        }
+
+        // 4a. Customer Feedback Rating Capture (when feedback module is enabled)
+        if ($company->hasModule('feedback')) {
+            $feedbackResult = $this->handleFeedbackFlowIfActive($company, $conversation, $incomingMessage);
+            if ($feedbackResult !== null) {
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $feedbackResult, $channel, 'feedback_engine', $isNewCustomer);
+            }
         }
 
         // 4b. Dynamic Google Sheets-Driven Booking Coordinator (when appointments module + booking_enabled)
@@ -961,6 +971,233 @@ class AiChatService
     }
 
     /**
+     * Capture customer satisfaction rating (1-5) when awaiting feedback for this conversation.
+     *
+     * @return array{reply: string, conversation_state: string, intent: string}|null
+     */
+    protected function handleFeedbackFlowIfActive(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage
+    ): ?array {
+        $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
+        $feedbackId = (int) ($contextData['pending_feedback_id'] ?? 0);
+        if ($feedbackId <= 0) {
+            return null;
+        }
+
+        $requestedAt = $contextData['pending_feedback_at'] ?? null;
+        if (is_string($requestedAt)) {
+            try {
+                if (Carbon::parse($requestedAt)->lt(Carbon::now()->subHours(24))) {
+                    unset($contextData['pending_feedback_id'], $contextData['pending_feedback_at']);
+                    $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+                    return null;
+                }
+            } catch (\Throwable) {
+                // ignore invalid date
+            }
+        }
+
+        $feedback = CustomerFeedback::where('company_id', $company->id)->find($feedbackId);
+        if (!$feedback || $feedback->submitted_at !== null) {
+            unset($contextData['pending_feedback_id'], $contextData['pending_feedback_at']);
+            $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+            return null;
+        }
+
+        $rawTrim = trim($incomingMessage);
+        $asciiTrim = strtr($rawTrim, ['٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']);
+        $normMsg = $this->normalizeArabic($asciiTrim);
+
+        $rating = null;
+        $comment = null;
+
+        if (preg_match('/^(?:تقييم(?:ي)?\s*[:\-]?\s*)?([1-5])(?:\s*\/\s*5|\s*من\s*5|\s*نجوم)?(?:\s*[-:،]?\s*(.+))?$/us', $asciiTrim, $m)) {
+            $rating = (int) $m[1];
+            $extra = trim((string) ($m[2] ?? ''));
+            $comment = $extra !== '' ? $extra : null;
+        } elseif (substr_count($rawTrim, '⭐') >= 1 && substr_count($rawTrim, '⭐') <= 5) {
+            $rating = substr_count($rawTrim, '⭐');
+            $extra = trim(str_replace('⭐', '', $rawTrim));
+            $comment = $extra !== '' ? $extra : null;
+        } elseif (preg_match('/\b([1-5])\s*(?:\/\s*5|من\s*5|نجوم|نجمة)\b/u', $asciiTrim, $m)) {
+            $rating = (int) $m[1];
+            $comment = $rawTrim;
+        } elseif (preg_match('/^(ممتاز|رائع|روعه|بطل|فخم|مبدع|excellent|amazing|great)\b/ui', $normMsg)) {
+            $rating = 5;
+            $comment = $rawTrim;
+        } elseif (preg_match('/^(جيد جدا|كويس جدا|حلو|very good)\b/ui', $normMsg)) {
+            $rating = 4;
+            $comment = $rawTrim;
+        } elseif (preg_match('/^(جيد|مقبول|لا باس|عادي|ok|good)\b/ui', $normMsg)) {
+            $rating = 3;
+            $comment = $rawTrim;
+        } elseif (preg_match('/^(سيئ|ضعيف|ما عجبني|ممتعض|bad|poor|terrible)\b/ui', $normMsg)) {
+            $rating = 1;
+            $comment = $rawTrim;
+        }
+
+        if ($rating === null) {
+            unset($contextData['pending_feedback_id'], $contextData['pending_feedback_at']);
+            $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+            return null;
+        }
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $minGoogle = max(1, min(5, (int) ($settings['feedback_min_rating_for_google'] ?? 4)));
+        $googleUrl = trim((string) ($settings['feedback_google_review_url'] ?? $company->google_maps_url ?? ''));
+
+        unset($contextData['pending_feedback_id'], $contextData['pending_feedback_at']);
+        $contextData['last_intent'] = 'feedback_submitted';
+        $conversation->update([
+            'conversation_state' => 'browsing',
+            'context_data' => $contextData,
+        ]);
+
+        if ($rating >= $minGoogle) {
+            $feedback->update([
+                'rating' => $rating,
+                'comment' => $comment,
+                'status' => 'submitted',
+                'google_review_sent' => $googleUrl !== '',
+                'submitted_at' => Carbon::now(),
+            ]);
+
+            $reply = "شكراً جزيلاً على تقييمك الرائع ({$rating}/5) لـ **{$company->name}**! 💚\nسعدنا جداً بخدمتك.";
+            if ($googleUrl !== '') {
+                $reply .= "\n\n⭐ يسعدنا جداً مشاركة تقييمك على خرائط قوقل لدعمنا:\n{$googleUrl}";
+            }
+
+            return [
+                'reply' => $reply,
+                'conversation_state' => 'browsing',
+                'intent' => 'feedback_positive',
+            ];
+        }
+
+        $feedback->update([
+            'rating' => $rating,
+            'comment' => $comment,
+            'status' => 'alerted',
+            'google_review_sent' => false,
+            'submitted_at' => Carbon::now(),
+        ]);
+
+        $custLabel = $feedback->customer_name ?: $feedback->customer_phone;
+        SystemNotification::create([
+            'company_id' => $company->id,
+            'title' => "⚠️ تنبيه تقييم منخفض ({$rating}/5)",
+            'message' => "قيّم العميل ({$custLabel} - {$feedback->customer_phone}) تجربته بـ {$rating}/5."
+                . ($feedback->reference_code ? " مرجع: {$feedback->reference_code}." : '')
+                . ($comment ? " الملاحظة: \"{$comment}\"" : ''),
+            'type' => 'warning',
+        ]);
+
+        return [
+            'reply' => "نقدّر صراحتك ونعتذر إذا لم تكن التجربة على المستوى المطلوب (تقييمك {$rating}/5).\nتم رفع ملاحظتك فوراً لإدارة **{$company->name}** للمتابعة والتواصل معك وتحسين الخدمة.",
+            'conversation_state' => 'browsing',
+            'intent' => 'feedback_alerted',
+        ];
+    }
+
+    /**
+     * Format enabled catalog products/services for prompts and local lookup.
+     */
+    protected function buildCatalogPromptSection(Company $company): string
+    {
+        if (!$company->hasModule('catalog')) {
+            return '';
+        }
+
+        $items = CatalogItem::where('company_id', $company->id)
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->limit(60)
+            ->get();
+
+        if ($items->isEmpty()) {
+            return '';
+        }
+
+        $lines = ["\n--- كتالوج المنتجات والخدمات والأسعار المعتمد ---"];
+        foreach ($items as $item) {
+            $cat = $item->category ? "[{$item->category}] " : '';
+            $avail = $item->is_available ? 'متوفر' : 'غير متوفر حالياً';
+            $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
+            $desc = $item->description ? " — {$item->description}" : '';
+            $lines[] = "- {$cat}{$item->name}: {$price} {$item->currency} ({$avail}){$desc}";
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Estimate order total from matched catalog items and quantities in customer's items description.
+     *
+     * @return array{total: float|null, currency: string, matched: string[]}
+     */
+    protected function estimateOrderTotalFromCatalog(Company $company, string $itemsText): array
+    {
+        if (!$company->hasModule('catalog')) {
+            return ['total' => null, 'currency' => 'ر.س', 'matched' => []];
+        }
+
+        $items = CatalogItem::where('company_id', $company->id)
+            ->where('is_available', true)
+            ->get();
+
+        if ($items->isEmpty()) {
+            return ['total' => null, 'currency' => 'ر.س', 'matched' => []];
+        }
+
+        $ascii = strtr($itemsText, ['٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']);
+        $normText = $this->normalizeArabic($ascii);
+
+        $sorted = $items->sortByDesc(fn (CatalogItem $it) => mb_strlen($this->normalizeArabic($it->name)));
+
+        $total = 0.0;
+        $currency = (string) ($items->first()?->currency ?: 'ر.س');
+        $matched = [];
+        $workingNorm = $normText;
+
+        foreach ($sorted as $item) {
+            $normName = trim($this->normalizeArabic($item->name));
+            if ($normName === '' || mb_strlen($normName) < 2) {
+                continue;
+            }
+
+            if (mb_strpos($workingNorm, $normName) !== false) {
+                $qty = 1;
+                $escaped = preg_quote($normName, '/');
+                if (preg_match('/(\d{1,3})\s*(?:x|×|حبه|حبات|علبه|علب|قطعه|قطع|عدد)?\s*' . $escaped . '/u', $workingNorm, $m)) {
+                    $qty = max(1, (int) $m[1]);
+                } elseif (preg_match('/' . $escaped . '\s*(?:عدد|كميه|x|×|:)?\s*(\d{1,3})/u', $workingNorm, $m)) {
+                    $qty = max(1, (int) $m[1]);
+                }
+
+                $total += ((float) $item->price) * $qty;
+                $currency = $item->currency ?: $currency;
+                $matched[] = "{$item->name} × {$qty}";
+                $workingNorm = str_replace($normName, ' ', $workingNorm);
+            }
+        }
+
+        if (empty($matched)) {
+            return ['total' => null, 'currency' => $currency, 'matched' => []];
+        }
+
+        return [
+            'total' => round($total, 2),
+            'currency' => $currency,
+            'matched' => $matched,
+        ];
+    }
+
+    /**
      * Coordinate automated order intake & order status tracking when the `orders` module is enabled.
      *
      * @return array{reply: string, conversation_state: string, intent: string}|null
@@ -976,26 +1213,36 @@ class AiChatService
         $normMsg = $this->normalizeArabic($incomingMessage);
         $rawTrim = trim($incomingMessage);
 
-        $isTrackQuery = (bool) preg_match('/(وين طلبي|حالة طلبي|تتبع الطلب|تتبع طلبي|طلبي وين|وش صار بطلبي|order status|track order)/ui', $normMsg);
+        $hasOrderCode = (bool) preg_match('/\b(ORD-[A-Z0-9-]+)\b/i', $rawTrim, $codeMatch);
+        $isTrackQuery = $hasOrderCode || (bool) preg_match('/(وين طلبي|حالة طلبي|تتبع الطلب|تتبع طلبي|طلبي وين|وش صار بطلبي|order status|track order)/ui', $normMsg);
         if ($isTrackQuery && !$hasDraft) {
-            $latestOrder = Order::where('company_id', $company->id)
-                ->where('customer_phone', $conversation->customer_phone)
-                ->latest('id')
-                ->first();
+            $latestOrder = null;
+            if ($hasOrderCode) {
+                $latestOrder = Order::where('company_id', $company->id)
+                    ->whereRaw('UPPER(order_code) = ?', [strtoupper($codeMatch[1])])
+                    ->first();
+            }
+            if (!$latestOrder && !$hasOrderCode) {
+                $latestOrder = Order::where('company_id', $company->id)
+                    ->where('customer_phone', $conversation->customer_phone)
+                    ->latest('id')
+                    ->first();
+            }
 
             if (!$latestOrder) {
                 return [
-                    'reply' => 'لا يوجد لديك طلب مسجّل لدينا حالياً. يمكنك إرسال «أبغى أطلب» مع تفاصيل طلبك وسنسعد بتجهيزه لك.',
+                    'reply' => 'لا يوجد طلب مسجّل بهذا الرقم حالياً. يمكنك إرسال «أبغى أطلب» مع تفاصيل طلبك وسنسعد بتجهيزه لك.',
                     'conversation_state' => 'browsing',
                     'intent' => 'order_not_found',
                 ];
             }
 
             return [
-                'reply' => "📦 **تفاصيل آخر طلب لك لدى {$company->name}:**\n"
+                'reply' => "📦 **تفاصيل طلبك لدى {$company->name}:**\n"
                     . "• رقم الطلب: **{$latestOrder->order_code}**\n"
                     . "• الحالة: **{$latestOrder->statusLabelArabic()}**\n"
                     . "• المنتجات: {$latestOrder->items_summary}"
+                    . ($latestOrder->estimated_total !== null ? "\n• الإجمالي التقديري: **{$latestOrder->estimated_total}**" : '')
                     . ($latestOrder->delivery_address ? "\n• العنوان: {$latestOrder->delivery_address}" : ''),
                 'conversation_state' => 'browsing',
                 'intent' => 'order_tracking',
@@ -1114,6 +1361,8 @@ class AiChatService
             ];
         }
 
+        $catalogEstimate = $this->estimateOrderTotalFromCatalog($company, (string) $draft['items']);
+
         $order = Order::create([
             'company_id' => $company->id,
             'conversation_id' => $conversation->id,
@@ -1123,6 +1372,7 @@ class AiChatService
             'customer_name' => $draft['name'],
             'items_summary' => $draft['items'],
             'delivery_address' => $draft['address'],
+            'estimated_total' => $catalogEstimate['total'],
             'status' => 'new',
         ]);
 
@@ -1141,11 +1391,15 @@ class AiChatService
             'context_data' => $contextData,
         ]);
 
+        $totalLine = $catalogEstimate['total'] !== null
+            ? "\n• الإجمالي التقديري حسب الكتالوج: **{$catalogEstimate['total']} {$catalogEstimate['currency']}**"
+            : '';
+
         return [
             'reply' => "✅ **تم استلام وتسجيل طلبك بنجاح في {$company->name}!**\n\n"
                 . "• رقم الطلب: **{$order->order_code}**\n"
                 . "• الاسم: **{$order->customer_name}**\n"
-                . "• الطلب: {$order->items_summary}\n"
+                . "• الطلب: {$order->items_summary}{$totalLine}\n"
                 . "• العنوان: {$order->delivery_address}\n\n"
                 . '📦 سيصلك إشعار فوري هنا عند تجهيز أو شحن طلبك.',
             'conversation_state' => 'browsing',
@@ -1168,6 +1422,41 @@ class AiChatService
         $hasDraft = $this->expireModuleDraftIfStale($conversation, $contextData, 'complaint_draft');
         $normMsg = $this->normalizeArabic($incomingMessage);
         $rawTrim = trim($incomingMessage);
+
+        $hasTicketCode = (bool) preg_match('/\b(TKT-[A-Z0-9-]+)\b/i', $rawTrim, $tktMatch);
+        $isTicketTrack = $hasTicketCode || (bool) preg_match('/(حالة الشكوي|وين شكوتي|تتبع التذكره|حالة التذكره|متابعه الشكوي|وش صار في شكوتي|ticket status)/ui', $normMsg);
+        if ($isTicketTrack && !$hasDraft) {
+            $ticketLookup = null;
+            if ($hasTicketCode) {
+                $ticketLookup = Complaint::where('company_id', $company->id)
+                    ->whereRaw('UPPER(ticket_code) = ?', [strtoupper($tktMatch[1])])
+                    ->first();
+            }
+            if (!$ticketLookup && !$hasTicketCode) {
+                $ticketLookup = Complaint::where('company_id', $company->id)
+                    ->where('customer_phone', $conversation->customer_phone)
+                    ->latest('id')
+                    ->first();
+            }
+
+            if (!$ticketLookup) {
+                return [
+                    'reply' => 'لم نجد تذكرة شكوى مسجلة بهذا الرقم حالياً. يمكنك إرسال «عندي شكوى» وسنفتح لك تذكرة فورية.',
+                    'conversation_state' => 'browsing',
+                    'intent' => 'complaint_not_found',
+                ];
+            }
+
+            return [
+                'reply' => "🎫 **متابعة تذكرة الشكوى لدى {$company->name}:**\n"
+                    . "• رقم التذكرة: **{$ticketLookup->ticket_code}**\n"
+                    . "• الحالة الحالية: **{$ticketLookup->statusLabelArabic()}**\n"
+                    . "• الموضوع: {$ticketLookup->subject}"
+                    . ($ticketLookup->resolution_note ? "\n• رد الإدارة: {$ticketLookup->resolution_note}" : ''),
+                'conversation_state' => 'browsing',
+                'intent' => 'complaint_tracking',
+            ];
+        }
 
         $isComplaintTrigger = (bool) preg_match('/(عندي شكوي|ابغي اشتكي|ابغا اشتكي|اشتكي|بشتكي|تقديم شكوي|شكوي|منتج تالف|الطلب ناقص|تاخر الطلب|استرجاع|استبدال|سوء خدمه|complaint|report issue)/ui', $normMsg);
 
@@ -1749,6 +2038,11 @@ class AiChatService
         if ($company->google_maps_url) $contextParts[] = "- رابط الموقع على الخريطة: " . $company->google_maps_url;
         if ($company->working_hours) $contextParts[] = "- أوقات وساعات الدوام: " . $company->working_hours;
 
+        $catalogSection = $this->buildCatalogPromptSection($company);
+        if ($catalogSection !== '') {
+            $contextParts[] = $catalogSection;
+        }
+
         // Retrieve uploaded Excel / PDF / Word documents for this company
         $documents = $company->documents()->where('status', 'ready')->get();
         if ($documents->count() > 0) {
@@ -1940,11 +2234,17 @@ class AiChatService
         if ($company->hasModule('orders')) {
             $activeExtras[] = 'استقبال طلبات الشراء وتتبعها';
         }
+        if ($company->hasModule('catalog')) {
+            $activeExtras[] = 'الرد بأسعار وتوفر المنتجات والخدمات من الكتالوج الرسمي';
+        }
         if ($company->hasModule('complaints')) {
             $activeExtras[] = 'تسجيل الشكاوى والتذاكر';
         }
         if ($company->hasModule('leads')) {
             $activeExtras[] = 'تسجيل طلبات عروض الأسعار والعملاء المحتملين';
+        }
+        if ($company->hasModule('feedback')) {
+            $activeExtras[] = 'جمع تقييم رضا العملاء';
         }
         if (!empty($activeExtras)) {
             $lines[] = '8. الخدمات الآلية الإضافية المفعّلة لهذه المنشأة: ' . implode('، ', $activeExtras) . '.';
@@ -2201,6 +2501,44 @@ class AiChatService
                 'reply' => 'أهلاً بك من جديد! تفضل بسؤالك أو الخدمة التي تبحث عنها وسأفيدك مباشرة.',
                 'meta' => ['intent' => 'greeting'],
             ];
+        }
+
+        // 1b. Structured Catalog Price & Availability Q&A (when catalog module is enabled)
+        if ($company->hasModule('catalog')) {
+            $catalogItems = CatalogItem::where('company_id', $company->id)
+                ->orderBy('sort_order')
+                ->orderBy('id')
+                ->get();
+
+            if ($catalogItems->isNotEmpty()) {
+                $matchedCatalog = $catalogItems->filter(function (CatalogItem $item) use ($normMsg) {
+                    $normName = trim($this->normalizeArabic($item->name));
+                    $normCat = trim($this->normalizeArabic((string) $item->category));
+
+                    return ($normName !== '' && mb_strpos($normMsg, $normName) !== false)
+                        || ($normCat !== '' && mb_strlen($normCat) >= 3 && mb_strpos($normMsg, $normCat) !== false);
+                })->values();
+
+                $isCatalogAsk = (bool) preg_match('/(اسعار|الاسعار|كم سعر|سعر|قائمه|قائمة|منيو|المنتجات|الخدمات|الكتالوج|وش عندكم|ايش عندكم|متوفر|menu|catalog|price)/ui', $normMsg);
+
+                if ($matchedCatalog->isNotEmpty() || $isCatalogAsk) {
+                    $toShow = $matchedCatalog->isNotEmpty() ? $matchedCatalog->take(10) : $catalogItems->take(10);
+                    $lines = [$matchedCatalog->isNotEmpty() ? "📋 **تفاصيل الأسعار والتوفر من كتالوج {$company->name}:**" : "🛍️ **أبرز المنتجات والخدمات المتوفرة في {$company->name}:**"];
+                    foreach ($toShow as $it) {
+                        $price = rtrim(rtrim(number_format((float) $it->price, 2, '.', ''), '0'), '.');
+                        $avail = $it->is_available ? 'متوفر ✅' : 'غير متوفر ❌';
+                        $lines[] = "• **{$it->name}** — {$price} {$it->currency} ({$avail})";
+                    }
+                    if ($company->hasModule('orders')) {
+                        $lines[] = "\nلطلب أي صنف أرسل «أبغى أطلب» مع اسم الصنف والكمية.";
+                    }
+
+                    return [
+                        'reply' => implode("\n", $lines),
+                        'meta' => ['intent' => 'catalog_lookup', 'matched_count' => $toShow->count()],
+                    ];
+                }
+            }
         }
 
         // Run document search early so specific inquiries matching PDF/Excel items take precedence over generic company fields

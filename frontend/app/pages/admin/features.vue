@@ -377,14 +377,18 @@
 <script setup lang="ts">
 import {
   Boxes,
+  BellRing,
   Building2,
   CalendarCheck,
   Instagram,
   Layers,
   MessageCircle,
+  Mic,
+  Package,
   Send,
   ShoppingBag,
   Sparkles,
+  Star,
   Ticket,
   UserCheck,
 } from 'lucide-vue-next'
@@ -434,6 +438,10 @@ const moduleIcon = (key: string) => ({
   orders: ShoppingBag,
   complaints: Ticket,
   leads: UserCheck,
+  catalog: Package,
+  reminders: BellRing,
+  feedback: Star,
+  voice_notes: Mic,
 }[key] || Boxes)
 
 const channelIcon = (key: string) => ({

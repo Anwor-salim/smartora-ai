@@ -281,6 +281,16 @@ class Company extends Model
         return $this->hasMany(Lead::class);
     }
 
+    public function catalogItems(): HasMany
+    {
+        return $this->hasMany(CatalogItem::class);
+    }
+
+    public function feedbacks(): HasMany
+    {
+        return $this->hasMany(CustomerFeedback::class);
+    }
+
     /**
      * Record a knowledge-cutoff timestamp/message ID and clear stale conversation topic summaries
      * so deleted or replaced documents never leak into future replies.

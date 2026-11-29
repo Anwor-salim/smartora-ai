@@ -19,6 +19,7 @@ class Complaint extends Model
         'customer_name',
         'subject',
         'details',
+        'custom_fields',
         'priority',
         'status',
         'resolution_note',
@@ -26,6 +27,7 @@ class Complaint extends Model
     ];
 
     protected $casts = [
+        'custom_fields' => 'array',
         'resolved_at' => 'datetime',
     ];
 

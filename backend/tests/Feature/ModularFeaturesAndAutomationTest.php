@@ -206,4 +206,124 @@ class ModularFeaturesAndAutomationTest extends TestCase
         $this->assertNotNull($lead);
         $this->assertEquals('مؤسسة الأمل', $lead->customer_name);
     }
+
+    public function test_custom_complaint_settings_collects_fields_and_prevents_booking_hijack(): void
+    {
+        $company = Company::create([
+            'name' => 'عيادة الدكتور أحمد',
+            'slug' => 'dr-ahmed-clinic',
+            'industry_type' => 'clinic',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['appointments', 'complaints'],
+            'status' => 'active',
+            'subscription_plan' => 'monthly_pro',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonth(),
+            'settings' => [
+                'booking_enabled' => true,
+            ],
+        ]);
+
+        $manager = User::create([
+            'company_id' => $company->id,
+            'name' => 'مدير العيادة',
+            'email' => 'clinic@smartora.com',
+            'password' => Hash::make('secret123'),
+            'role' => 'company_admin',
+            'status' => 'active',
+        ]);
+
+        // 1. Company configures custom complaint fields
+        $this->actingAs($manager)
+            ->putJson('/api/company/complaints/settings', [
+                'collection_mode' => 'step_by_step',
+                'welcome_message' => 'نعتذر لك عن أي تقصير.',
+                'fields' => [
+                    ['key' => 'subject', 'label' => 'عنوان المشكلة', 'required' => true],
+                    ['key' => 'details', 'label' => 'شرح المشكلة', 'required' => true],
+                    ['key' => 'incident_time', 'label' => 'وقت المشكلة', 'required' => true],
+                    ['key' => 'incident_location', 'label' => 'أين واجهتك المشكلة', 'required' => true],
+                    ['key' => 'customer_name', 'label' => 'الاسم الكريم', 'required' => true],
+                ],
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('settings.collection_mode', 'step_by_step')
+            ->assertJsonCount(5, 'settings.fields');
+
+        $company->refresh();
+        $ai = app(AiChatService::class);
+        $phone = '967771119988';
+
+        // 2. Step-by-step collection even when customer mentions "موعدي" (must NOT hijack to booking_engine)
+        $r1 = $ai->handleCustomerMessage($company, $phone, 'عندي شكوى');
+        $this->assertEquals('complaints_engine', $r1['engine']);
+        $this->assertEquals('complaint', $r1['conversation_state']);
+        $this->assertStringContainsString('عنوان المشكلة', $r1['reply']);
+
+        $r2 = $ai->handleCustomerMessage($company, $phone, 'انا اجاء موعدي ولكن لم تقومو بتذكيري بموعدي');
+        $this->assertEquals('complaints_engine', $r2['engine']);
+        $this->assertEquals('complaint', $r2['conversation_state']);
+        $this->assertStringContainsString('شرح المشكلة', $r2['reply']);
+
+        $r3 = $ai->handleCustomerMessage($company, $phone, 'تفاصيل الشكوى: لم يصلني تنبيه قبل موعد الكشف');
+        $this->assertEquals('complaints_engine', $r3['engine']);
+        $this->assertStringContainsString('وقت المشكلة', $r3['reply']);
+
+        $r4 = $ai->handleCustomerMessage($company, $phone, 'اليوم الساعة 11 صباحاً');
+        $this->assertEquals('complaints_engine', $r4['engine']);
+        $this->assertStringContainsString('أين واجهتك المشكلة', $r4['reply']);
+
+        $r5 = $ai->handleCustomerMessage($company, $phone, 'قسم الأسنان في العيادة');
+        $this->assertEquals('complaints_engine', $r5['engine']);
+        $this->assertStringContainsString('الاسم الكريم', $r5['reply']);
+
+        $r6 = $ai->handleCustomerMessage($company, $phone, 'سعيد سالم');
+        $this->assertEquals('complaints_engine', $r6['engine']);
+        $this->assertStringContainsString('تم تسجيل تذكرتك', $r6['reply']);
+
+        $ticket = Complaint::where('company_id', $company->id)->where('customer_phone', $phone)->firstOrFail();
+        $this->assertEquals('سعيد سالم', $ticket->customer_name);
+        $this->assertEquals('انا اجاء موعدي ولكن لم تقومو بتذكيري بموعدي', $ticket->subject);
+        $this->assertCount(5, $ticket->custom_fields);
+
+        // 3. All-in-one labeled collection in a single follow-up message
+        $this->actingAs($manager)
+            ->putJson('/api/company/complaints/settings', [
+                'collection_mode' => 'all_at_once',
+                'fields' => [
+                    ['key' => 'subject', 'label' => 'عنوان المشكلة', 'required' => true],
+                    ['key' => 'details', 'label' => 'شرح المشكلة', 'required' => true],
+                    ['key' => 'incident_time', 'label' => 'وقت المشكلة', 'required' => true],
+                    ['key' => 'incident_location', 'label' => 'أين واجهتك المشكلة', 'required' => true],
+                    ['key' => 'customer_name', 'label' => 'الاسم الكريم', 'required' => true],
+                ],
+            ])
+            ->assertStatus(200);
+
+        $company->refresh();
+        $phone2 = '967771119977';
+
+        $a1 = $ai->handleCustomerMessage($company, $phone2, 'عندي شكوى');
+        $this->assertEquals('complaints_engine', $a1['engine']);
+        $this->assertStringContainsString('عنوان المشكلة', $a1['reply']);
+        $this->assertStringContainsString('وقت المشكلة', $a1['reply']);
+        $this->assertStringContainsString('أين واجهتك المشكلة', $a1['reply']);
+
+        $a2 = $ai->handleCustomerMessage($company, $phone2, implode("\n", [
+            'عنوان المشكلة: تأخر الدخول للطبيب',
+            'شرح المشكلة: انتظرت ساعة كاملة بعد الموعد',
+            'وقت المشكلة: أمس الساعة 6 مساءً',
+            'أين واجهتك المشكلة: الاستقبال الدور الأول',
+            'الاسم الكريم: ناصر عمر',
+        ]));
+        $this->assertEquals('complaints_engine', $a2['engine']);
+        $this->assertStringContainsString('تم تسجيل تذكرتك', $a2['reply']);
+
+        $this->actingAs($manager)
+            ->getJson('/api/company/complaints')
+            ->assertStatus(200)
+            ->assertJsonCount(2, 'complaints')
+            ->assertJsonPath('complaints.0.customer_name', 'ناصر عمر')
+            ->assertJsonPath('complaints.0.custom_fields.2.value', 'أمس الساعة 6 مساءً');
+    }
 }

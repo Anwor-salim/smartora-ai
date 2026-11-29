@@ -11,6 +11,7 @@ use App\Models\Lead;
 use App\Models\Message;
 use App\Models\Order;
 use App\Models\SystemNotification;
+use App\Support\ComplaintSettings;
 use Carbon\Carbon;
 use DateTimeZone;
 use Illuminate\Support\Collection;
@@ -387,6 +388,14 @@ class AiChatService
                 ]);
                 $hasActiveDraft = false;
             }
+        }
+
+        if (!$hasActiveDraft && (
+            $this->expireModuleDraftIfStale($conversation, $contextData, 'complaint_draft')
+            || $this->expireModuleDraftIfStale($conversation, $contextData, 'order_draft')
+            || $this->expireModuleDraftIfStale($conversation, $contextData, 'lead_draft')
+        )) {
+            return null;
         }
 
         $normMsg = $this->normalizeArabic($incomingMessage);
@@ -1210,6 +1219,12 @@ class AiChatService
     ): ?array {
         $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
         $hasDraft = $this->expireModuleDraftIfStale($conversation, $contextData, 'order_draft');
+        if (!$hasDraft && (
+            $this->expireModuleDraftIfStale($conversation, $contextData, 'complaint_draft')
+            || $this->expireModuleDraftIfStale($conversation, $contextData, 'lead_draft')
+        )) {
+            return null;
+        }
         $normMsg = $this->normalizeArabic($incomingMessage);
         $rawTrim = trim($incomingMessage);
 
@@ -1458,7 +1473,7 @@ class AiChatService
             ];
         }
 
-        $isComplaintTrigger = (bool) preg_match('/(عندي شكوي|ابغي اشتكي|ابغا اشتكي|اشتكي|بشتكي|تقديم شكوي|شكوي|منتج تالف|الطلب ناقص|تاخر الطلب|استرجاع|استبدال|سوء خدمه|complaint|report issue)/ui', $normMsg);
+        $isComplaintTrigger = (bool) preg_match('/(عندي شكوي|ابغي اشتكي|ابغا اشتكي|اريد اشتكي|ارفع شكوي|رفع شكوي|تقديم شكوي|فتح شكوي|تذكره شكوي|اشتكي|بشتكي|شكوي|منتج تالف|الطلب ناقص|تاخر الطلب|استرجاع|استبدال|سوء خدمه|complaint|report issue)/ui', $normMsg);
 
         if (!$hasDraft && !$isComplaintTrigger) {
             return null;
@@ -1475,59 +1490,176 @@ class AiChatService
             ];
         }
 
-        $draft = $hasDraft ? $contextData['complaint_draft'] : [
-            'name' => $this->resolveKnownCustomerName($conversation),
-            'details' => null,
-            'last_asked' => null,
-            'missed_turns' => 0,
-            'updated_at' => Carbon::now()->toIso8601String(),
-        ];
+        $cfg = ComplaintSettings::forCompany($company);
+        $fields = $cfg['fields'];
+        $collectionMode = $cfg['collection_mode'];
+        $welcomeMsg = $cfg['welcome_message'];
 
-        if ($hasDraft && $this->isBookingInterruptMessage($rawTrim, $normMsg) && empty($draft['details'])) {
+        if ($hasDraft) {
+            $draft = $contextData['complaint_draft'];
+            if (!isset($draft['values']) || !is_array($draft['values'])) {
+                $draft['values'] = [];
+                if (!empty($draft['details'])) {
+                    $draft['values']['details'] = $draft['details'];
+                }
+                if (!empty($draft['name'])) {
+                    $draft['values']['customer_name'] = $draft['name'];
+                }
+            }
+        } else {
+            $draft = [
+                'values' => [],
+                'last_asked' => null,
+                'asked_overview' => false,
+                'updated_at' => Carbon::now()->toIso8601String(),
+            ];
+        }
+
+        // Pre-fill customer name if known and configured in fields
+        $hasNameField = collect($fields)->contains(fn ($f) => $f['key'] === 'customer_name');
+        if ($hasNameField && empty($draft['values']['customer_name'])) {
+            $knownName = $this->resolveKnownCustomerName($conversation);
+            if ($knownName) {
+                $draft['values']['customer_name'] = $knownName;
+            }
+        }
+
+        if ($hasDraft && empty($draft['values']) && $this->isBookingGreetingMessage($normMsg)) {
             unset($contextData['complaint_draft']);
             $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
 
             return null;
         }
 
+        $strippedTrigger = trim((string) preg_replace(
+            '/^(?:السلام\s+عليكم\s*|مرحبا\s*|اهلا\s*)?(?:عندي\s*|ابغى\s*|ابغي\s*|ابغا\s*|اريد\s*|ممكن\s*)?(?:ارفع\s*|رفع\s*|تقديم\s*|فتح\s*|تفاصيل\s*)?(?:تذكرة\s*)?(?:الشكوى|شكوى|شكوي|أشتكي|اشتكي|بشتكي|complaint|report\s+issue)\s*[:\-،]?\s*/ui',
+            '',
+            $rawTrim
+        ));
+        $isBareTrigger = $isComplaintTrigger && mb_strlen($strippedTrigger) < 6;
+
+        $missingBefore = array_values(array_filter(
+            $fields,
+            fn ($f) => trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+        ));
+
+        $textToParse = ($isComplaintTrigger && $strippedTrigger !== '') ? $strippedTrigger : $rawTrim;
+
         if (!$hasDraft) {
-            $stripped = trim((string) preg_replace('/^(?:السلام عليكم\s*)?(?:عندي\s*)?(?:شكوى|أبغى أشتكي|ابغى اشتكي|تقديم شكوى)\s*[:\-]?\s*/ui', '', $rawTrim));
-            if (mb_strlen($stripped) >= 18) {
-                $draft['details'] = $rawTrim;
+            $extracted = $this->extractComplaintFieldsFromMessage($rawTrim, $fields, $missingBefore, false);
+            foreach ($extracted as $k => $v) {
+                $draft['values'][$k] = $v;
             }
-        } elseif ($draft['last_asked'] === 'details' && !$isComplaintTrigger) {
-            $draft['details'] = $rawTrim;
-        } elseif ($draft['last_asked'] === 'name' && !$this->isBookingInterruptMessage($rawTrim, $normMsg)) {
-            $draft['name'] = $rawTrim;
+
+            if (empty($extracted) && !$isBareTrigger && mb_strlen($strippedTrigger) >= 12) {
+                $hasDetailsField = collect($fields)->contains(fn ($f) => $f['key'] === 'details');
+                $hasSubjectField = collect($fields)->contains(fn ($f) => $f['key'] === 'subject');
+
+                if ($hasDetailsField && empty($draft['values']['details'])) {
+                    $draft['values']['details'] = $rawTrim;
+                } elseif ($hasSubjectField && empty($draft['values']['subject'])) {
+                    $draft['values']['subject'] = $strippedTrigger;
+                }
+            }
+        } elseif (!$isBareTrigger) {
+            $extracted = $this->extractComplaintFieldsFromMessage(
+                $textToParse,
+                $fields,
+                $missingBefore,
+                (bool) ($draft['asked_overview'] ?? false)
+            );
+            foreach ($extracted as $k => $v) {
+                $draft['values'][$k] = $v;
+            }
+
+            if (
+                empty($extracted)
+                && !empty($draft['last_asked'])
+                && trim((string) ($draft['values'][$draft['last_asked']] ?? '')) === ''
+            ) {
+                $draft['values'][$draft['last_asked']] = $textToStore = ($isComplaintTrigger && $strippedTrigger !== '')
+                    ? $strippedTrigger
+                    : $rawTrim;
+            }
         }
 
-        if (empty($draft['details'])) {
-            $draft['last_asked'] = 'details';
+        $missingRequired = array_values(array_filter(
+            $fields,
+            fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+        ));
+
+        if (!empty($missingRequired)) {
+            $nextField = $missingRequired[0];
+            $draft['last_asked'] = $nextField['key'];
             $draft['updated_at'] = Carbon::now()->toIso8601String();
+
+            $welcome = $welcomeMsg !== '' ? $welcomeMsg : "نأسف جداً لأي إزعاج واجهته مع **{$company->name}**.";
+
+            if (!$hasDraft && $collectionMode === 'all_at_once' && count($missingRequired) > 1) {
+                $draft['asked_overview'] = true;
+                $listLines = array_map(
+                    fn ($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " _({$f['prompt']})_" : ''),
+                    $missingRequired
+                );
+                $reply = $welcome . "\nلفتح تذكرة الشكوى، يرجى تزويدي بالمعلومات التالية:\n"
+                    . implode("\n", $listLines)
+                    . "\n\n_(يمكنك كتابتها في رسالة واحدة أو الإجابة عليها خطوة بخطوة)_";
+            } else {
+                $draft['asked_overview'] = false;
+                $prefix = !$hasDraft ? ($welcome . "\n") : 'شكراً لك. ';
+                $promptHint = !empty($nextField['prompt']) ? "\n_({$nextField['prompt']})_" : '';
+                $reply = "{$prefix}يرجى تزويدي بـ **{$nextField['label']}** للمتابعة.{$promptHint}";
+            }
+
             $contextData['complaint_draft'] = $draft;
             $conversation->update(['conversation_state' => 'complaint', 'context_data' => $contextData]);
 
             return [
-                'reply' => "نأسف جداً لأي إزعاج واجهته مع **{$company->name}**.\nيرجى كتابة **تفاصيل المشكلة أو الشكوى** الآن لأفتح لك تذكرة متابعة فورية لدى الإدارة.",
+                'reply' => $reply,
                 'conversation_state' => 'complaint',
-                'intent' => 'complaint_ask_details',
+                'intent' => 'complaint_ask_' . $nextField['key'],
             ];
         }
 
-        if (empty($draft['name'])) {
-            $draft['last_asked'] = 'name';
-            $draft['updated_at'] = Carbon::now()->toIso8601String();
-            $contextData['complaint_draft'] = $draft;
-            $conversation->update(['conversation_state' => 'complaint', 'context_data' => $contextData]);
+        $customFieldsList = [];
+        $allValueText = '';
+        $summaryLines = [];
+        $detailLines = [];
 
-            return [
-                'reply' => 'شكراً لتوضيح التفاصيل. يرجى تزويدي بـ **اسمك الكريم** لتسجيل التذكرة ورفعها للإدارة فوراً.',
-                'conversation_state' => 'complaint',
-                'intent' => 'complaint_ask_name',
+        foreach ($fields as $f) {
+            $val = trim((string) ($draft['values'][$f['key']] ?? ''));
+            if ($val === '') {
+                continue;
+            }
+            $customFieldsList[] = [
+                'key' => $f['key'],
+                'label' => $f['label'],
+                'value' => $val,
             ];
+            $allValueText .= ' ' . $val;
+            $summaryLines[] = "• **{$f['label']}:** {$val}";
+            if ($f['key'] !== 'customer_name') {
+                $detailLines[] = "{$f['label']}: {$val}";
+            }
         }
 
-        $priority = preg_match('/(عاجل|مستعجل|طارئ|تالف|مكسور|سيئ جدا|فورا)/ui', $normMsg . ' ' . $draft['details'])
+        $customerName = trim((string) ($draft['values']['customer_name'] ?? ''))
+            ?: ($this->resolveKnownCustomerName($conversation) ?: 'عميل');
+
+        $detailsText = trim((string) ($draft['values']['details'] ?? ''));
+        if ($detailsText === '') {
+            $detailsText = !empty($detailLines) ? implode("\n", $detailLines) : $rawTrim;
+        } elseif (count($detailLines) > 1) {
+            $detailsText = implode("\n", $detailLines);
+        }
+
+        $subjectText = trim((string) ($draft['values']['subject'] ?? ''));
+        if ($subjectText === '') {
+            $firstNonName = collect($customFieldsList)->first(fn ($x) => $x['key'] !== 'customer_name');
+            $subjectText = mb_substr((string) ($firstNonName['value'] ?? $detailsText), 0, 80);
+        }
+
+        $priority = preg_match('/(عاجل|مستعجل|طارئ|تالف|مكسور|سيئ جدا|فورا)/ui', $normMsg . ' ' . $allValueText)
             ? 'urgent'
             : 'normal';
 
@@ -1537,9 +1669,10 @@ class AiChatService
             'ticket_code' => Complaint::generateCode($company->id),
             'channel' => $channel,
             'customer_phone' => $conversation->customer_phone,
-            'customer_name' => $draft['name'],
-            'subject' => mb_substr((string) $draft['details'], 0, 80),
-            'details' => $draft['details'],
+            'customer_name' => $customerName,
+            'subject' => mb_substr($subjectText, 0, 180),
+            'details' => $detailsText,
+            'custom_fields' => $customFieldsList,
             'priority' => $priority,
             'status' => 'open',
         ]);
@@ -1554,7 +1687,7 @@ class AiChatService
         unset($contextData['complaint_draft']);
         $contextData['last_intent'] = 'complaint_created';
         $conversation->update([
-            'customer_name' => $draft['name'] ?: $conversation->customer_name,
+            'customer_name' => $customerName !== 'عميل' ? $customerName : $conversation->customer_name,
             'conversation_state' => 'browsing',
             'context_data' => $contextData,
         ]);
@@ -1562,11 +1695,100 @@ class AiChatService
         return [
             'reply' => "🎫 **تم تسجيل تذكرتك ورفعها للإدارة المختصة في {$company->name}**\n\n"
                 . "• رقم التذكرة: **{$ticket->ticket_code}**\n"
-                . "• الحالة: **مفتوحة للمعالجة**\n\n"
+                . "• الحالة: **مفتوحة للمعالجة**\n"
+                . (!empty($summaryLines) ? "\n" . implode("\n", $summaryLines) . "\n\n" : "\n")
                 . 'نقدّر تواصلك وسيصلك الرد أو الحل هنا في أقرب وقت.',
             'conversation_state' => 'browsing',
             'intent' => 'complaint_created',
         ];
+    }
+
+    /**
+     * Extract configured complaint fields from labeled lines or ordered multi-line answers.
+     */
+    protected function extractComplaintFieldsFromMessage(
+        string $rawMsg,
+        array $fields,
+        array $missingFields,
+        bool $allowPositionalLines = false
+    ): array {
+        $extracted = [];
+        $lines = preg_split('/\r?\n/u', trim($rawMsg)) ?: [];
+        $lines = array_values(array_filter(array_map('trim', $lines), fn ($l) => $l !== ''));
+
+        $synonyms = [
+            'subject' => ['عنوان المشكله', 'عنوان الشكوي', 'العنوان', 'الموضوع', 'سبب الشكوي'],
+            'details' => ['شرح المشكله', 'تفاصيل المشكله', 'تفاصيل الشكوي', 'الشرح', 'التفاصيل'],
+            'incident_time' => ['وقت المشكله', 'وقت حدوث المشكله', 'تاريخ المشكله', 'الوقت', 'متى'],
+            'incident_location' => ['اين واجهتك المشكله', 'اين واجهتك', 'مكان المشكله', 'المكان', 'الموقع', 'الفرع', 'القسم'],
+            'reference_number' => ['رقم الطلب', 'رقم الموعد', 'رقم الحجز', 'المرجع'],
+            'customer_name' => ['الاسم الكريم', 'الاسم', 'اسمي'],
+        ];
+
+        $matchFieldKey = function (string $normLabel) use ($fields, $synonyms): ?string {
+            // 1. Exact match on configured field label
+            foreach ($fields as $f) {
+                if ($normLabel === $this->normalizeArabic((string) $f['label'])) {
+                    return $f['key'];
+                }
+            }
+            // 2. Exact match on synonyms
+            foreach ($fields as $f) {
+                if (in_array($normLabel, $synonyms[$f['key']] ?? [], true)) {
+                    return $f['key'];
+                }
+            }
+            // 3. Substring match on configured field label
+            foreach ($fields as $f) {
+                $normFieldLabel = $this->normalizeArabic((string) $f['label']);
+                if ($normFieldLabel !== '' && (str_contains($normFieldLabel, $normLabel) || str_contains($normLabel, $normFieldLabel))) {
+                    return $f['key'];
+                }
+            }
+            // 4. Substring match on specific synonyms
+            foreach ($fields as $f) {
+                foreach (($synonyms[$f['key']] ?? []) as $syn) {
+                    if ($syn !== '' && str_contains($normLabel, $syn)) {
+                        return $f['key'];
+                    }
+                }
+            }
+
+            return null;
+        };
+
+        $currentKey = null;
+        foreach ($lines as $line) {
+            $cleanedLine = trim((string) preg_replace('/^[•\-\*]\s*/u', '', $line));
+            if (preg_match('/^([^:：]{2,60})\s*[:：]\s*(.+)$/u', $cleanedLine, $m)) {
+                $normLabel = $this->normalizeArabic(trim($m[1]));
+                $val = trim($m[2]);
+                $matchedKey = $matchFieldKey($normLabel);
+
+                if ($matchedKey !== null && $val !== '') {
+                    $extracted[$matchedKey] = $val;
+                    $currentKey = $matchedKey;
+                    continue;
+                }
+            }
+
+            if ($currentKey !== null && isset($extracted[$currentKey])) {
+                $extracted[$currentKey] .= "\n" . $cleanedLine;
+            }
+        }
+
+        if (empty($extracted) && $allowPositionalLines && count($lines) >= 2 && count($missingFields) >= 2) {
+            if (count($lines) <= count($missingFields)) {
+                foreach ($lines as $idx => $line) {
+                    $val = trim((string) preg_replace('/^(?:\d+[\.\-\)]\s*|[•\-\*]\s*)/u', '', $line));
+                    if ($val !== '' && isset($missingFields[$idx])) {
+                        $extracted[$missingFields[$idx]['key']] = $val;
+                    }
+                }
+            }
+        }
+
+        return $extracted;
     }
 
     /**

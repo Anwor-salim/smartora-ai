@@ -320,14 +320,21 @@ class BookingDepositAndSettingsTest extends TestCase
         $appt = Appointment::where('company_id', $company->id)->where('customer_phone', $phone)->firstOrFail();
         $this->assertEquals('العصر', $appt->appointment_time);
 
-        // 2. Partial modification: change only time ("لا ابغا الوقت المغرب")
-        $mod1 = $ai->handleCustomerMessage($company, $phone, 'لا ابغا الوقت المغرب');
+        // 2. Partial modification: "بدل العصر لا أنا أبغاه المغرب" picks target time المغرب
+        $mod1 = $ai->handleCustomerMessage($company, $phone, 'طيب أنا عندي تعديل في الموعد الوقت بدل العصر لا أنا أبغاه المغرب هل ممكن');
         $this->assertStringContainsString('تم تعديل حجزك بنجاح', $mod1['reply']);
         $this->assertStringContainsString('المغرب', $mod1['reply']);
 
         $appt->refresh();
         $this->assertEquals('المغرب', $appt->appointment_time);
         $this->assertEquals('أنور', $appt->customer_name);
+
+        // 2b. Partial modification with "للمغرب" prefix and standalone "العمر ٢٤"
+        $mod1b = $ai->handleCustomerMessage($company, $phone, 'لا، غير الوقت. أريد أن أجيء أنا للظهر.');
+        $this->assertEquals('الظهر', $appt->fresh()->appointment_time);
+
+        $mod1c = $ai->handleCustomerMessage($company, $phone, 'العمر ٢٤');
+        $this->assertEquals('24', $appt->fresh()->form_data['العمر'] ?? null);
 
         // 3. Full modification: change multiple fields at once
         $mod2 = $ai->handleCustomerMessage($company, $phone, "تعديل الحجز\nالاسم: خالد\nالعمر: 30\nالوقت: العشاء");

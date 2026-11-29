@@ -419,6 +419,13 @@ class AiChatService
         /** @var AppointmentBookingService $bookingService */
         $bookingService = app(AppointmentBookingService::class);
         $tz = $bookingService->getCompanyTimezone($company);
+        $existing = $bookingService->findActiveAppointment($company, $conversation->customer_phone);
+
+        $isQuestionMsg = (bool) preg_match('/^(?:كم|وين|اين|هل|ما\s*هي|ماهي|ايش|وش)\b|[?؟]$/u', $normMsg);
+        $hasFieldEditSignal = $existing !== null && !$isExplicitComplaint && !$isCancelExisting && !$isQuestionMsg && (bool) preg_match(
+            '/(?:^|\s)(?:الاسم|اسمي|العمر|عمري|سني|التاريخ|اليوم|الوقت|للمغرب|للعصر|للعشاء|للظهر|للصباح|للمساء|المغرب|العصر|العشاء|الظهر)(?:\s*[:\-]?\s*|\s+|$)/ui',
+            $normMsg . ' ' . $rawTrim
+        );
 
         $lastBotMessage = null;
         $botOfferedModify = false;
@@ -478,7 +485,7 @@ class AiChatService
             }
         }
 
-        if (!$hasActiveDraft && !$hasActiveModify && !$hasPendingPrevious && !$isCancelExisting && !$isBookingTrigger && !$isBookingFollowUp && !$isModifyBookingIntent && !$isPreviousDataIntent) {
+        if (!$hasActiveDraft && !$hasActiveModify && !$hasPendingPrevious && !$isCancelExisting && !$isBookingTrigger && !$isBookingFollowUp && !$isModifyBookingIntent && !$isPreviousDataIntent && !$hasFieldEditSignal) {
             return null;
         }
 
@@ -500,7 +507,6 @@ class AiChatService
         }
 
         // Duplicate protection, self-service cancellation, & partial/full modification for active appointments
-        $existing = $bookingService->findActiveAppointment($company, $conversation->customer_phone);
         if ($existing) {
             if ($isCancelExisting) {
                 $bookingService->cancelAppointment($existing, 'customer');
@@ -519,7 +525,7 @@ class AiChatService
                 ];
             }
 
-            if ($hasActiveModify || $isModifyBookingIntent || ($botOfferedModify && $isBookingFollowUp) || $hasPendingPrevious || $isPreviousDataIntent) {
+            if ($hasActiveModify || $isModifyBookingIntent || $hasFieldEditSignal || ($botOfferedModify && $isBookingFollowUp) || $hasPendingPrevious || $isPreviousDataIntent) {
                 return $this->handleActiveAppointmentModification(
                     $company,
                     $conversation,
@@ -2589,17 +2595,34 @@ class AiChatService
         $parsedDate = $bookingService->parseArabicDate($cleanMsg, $timezone);
         $parsedTime = null;
 
-        // Extract time expressions (e.g., "العصر السعه 5:30", "الساعة 4 العصر", "10:30 صباحا", "5 مساء", "5:30", or "العصر")
-        if (preg_match('/(صباحاً|صباحا|الصباح|مساءً|مساء|المساء|عصراً|عصرا|العصر|ظهراً|ظهرا|الظهر|المغرب|العشاء|ليلاً|ليلا)\s*(?:الساع[ةه]|السع[ةه])?\s*(\d{1,2}(?::\d{2})?)/ui', $cleanMsg, $tm)) {
-            $parsedTime = trim($tm[2] . ' ' . $tm[1]);
-        } elseif (preg_match('/(?:(?:الساع[ةه]|السع[ةه])\s*)?(\d{1,2}(?::\d{2})?\s*(?:صباحاً|صباحا|الصباح|مساءً|مساء|المساء|عصراً|عصرا|العصر|ظهراً|ظهرا|الظهر|المغرب|العشاء|ليلاً|ليلا|ص|م|am|pm))/ui', $cleanMsg, $tm)) {
-            $parsedTime = trim($tm[1]);
-        } elseif (preg_match('/(?:الساع[ةه]|السع[ةه])\s*(\d{1,2}(?::\d{2})?)/u', $cleanMsg, $tm)) {
-            $parsedTime = trim($tm[1]);
-        } elseif (preg_match('/\b([01]?\d|2[0-3]):([0-5]\d)\b/u', $cleanMsg, $tm)) {
-            $parsedTime = trim($tm[0]);
-        } elseif (preg_match('/(?:^|[\s،,:;\-])(صباحاً|صباحا|الصباح|مساءً|مساء|المساء|عصراً|عصرا|العصر|ظهراً|ظهرا|الظهر|المغرب|العشاء|ليلاً|ليلا)(?=$|[\s،,:;\.\!\?؟])/u', $cleanMsg, $tm)) {
-            $parsedTime = trim($tm[1]);
+        // Strip "بدل <old time>" / "بدلاً من <old time>" before extracting the target time
+        $timeSearchMsg = preg_replace(
+            '/(?:بدل(?:اً|ا)?(?:\s+من|\s+عن)?|عوضاً\s*عن)\s+(?:ال)?(?:صباحاً|صباحا|الصباح|مساءً|مساء|المساء|عصراً|عصرا|العصر|ظهراً|ظهرا|الظهر|المغرب|العشاء|ليلاً|ليلا|\d{1,2}(?::\d{2})?(?:\s*(?:ص|م|صباحاً|صباحا|مساءً|مساء|am|pm))?)/ui',
+            ' ',
+            $cleanMsg
+        ) ?? $cleanMsg;
+
+        // Extract time expressions (e.g., "العصر السعه 5:30", "الساعة 4 العصر", "10:30 صباحا", "5 مساء", "5:30", "للمغرب", or "العصر")
+        if (preg_match_all('/(صباحاً|صباحا|الصباح|مساءً|مساء|المساء|عصراً|عصرا|العصر|ظهراً|ظهرا|الظهر|المغرب|العشاء|ليلاً|ليلا)\s*(?:الساع[ةه]|السع[ةه])?\s*(\d{1,2}(?::\d{2})?)/ui', $timeSearchMsg, $tma) && !empty($tma[0])) {
+            $lastIdx = count($tma[0]) - 1;
+            $parsedTime = trim($tma[2][$lastIdx] . ' ' . $tma[1][$lastIdx]);
+        } elseif (preg_match_all('/(?:(?:الساع[ةه]|السع[ةه])\s*)?(\d{1,2}(?::\d{2})?\s*(?:صباحاً|صباحا|الصباح|مساءً|مساء|المساء|عصراً|عصرا|العصر|ظهراً|ظهرا|الظهر|المغرب|العشاء|ليلاً|ليلا|ص|م|am|pm))/ui', $timeSearchMsg, $tma) && !empty($tma[1])) {
+            $parsedTime = trim((string) end($tma[1]));
+        } elseif (preg_match_all('/(?:الساع[ةه]|السع[ةه])\s*(\d{1,2}(?::\d{2})?)/u', $timeSearchMsg, $tma) && !empty($tma[1])) {
+            $parsedTime = trim((string) end($tma[1]));
+        } elseif (preg_match_all('/\b([01]?\d|2[0-3]):([0-5]\d)\b/u', $timeSearchMsg, $tma) && !empty($tma[0])) {
+            $parsedTime = trim((string) end($tma[0]));
+        } elseif (preg_match_all('/(?:^|[\s،,:;\-])(?:لل|ل|ب)?(صباحاً|صباحا|الصباح|مساءً|مساء|المساء|عصراً|عصرا|العصر|ظهراً|ظهرا|الظهر|المغرب|العشاء|ليلاً|ليلا|صباح|مساء|عصر|ظهر|مغرب|عشاء)(?=$|[\s،,:;\.\!\?؟])/u', $timeSearchMsg, $tma) && !empty($tma[1])) {
+            $rawPeriod = trim((string) end($tma[1]));
+            $parsedTime = match ($rawPeriod) {
+                'صباح' => 'الصباح',
+                'مساء' => 'المساء',
+                'عصر' => 'العصر',
+                'ظهر' => 'الظهر',
+                'مغرب' => 'المغرب',
+                'عشاء' => 'العشاء',
+                default => $rawPeriod,
+            };
         }
 
         if ($parsedTime !== null) {
@@ -2647,7 +2670,7 @@ class AiChatService
                 continue;
             }
 
-            if ($f['type'] === 'number') {
+            if ($f['type'] === 'number' || preg_match('/(عمر|سن|age)/ui', $this->normalizeArabic($label))) {
                 if (preg_match('/(?:عمري|العمر|سني|السن|age)\s*[:\-]?\s*(\d{1,3})/ui', $cleanMsg, $am)) {
                     $fields[$label] = $am[1];
                 } elseif (preg_match('/^(\d{1,3})\s*(?:سنه|سنة|عام|عاما|عاماً)?$/u', $normMsg, $am)) {

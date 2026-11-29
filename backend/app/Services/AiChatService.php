@@ -790,8 +790,11 @@ class AiChatService
                 $requestedDateStr = $newlyParsedDate->toDateString();
 
                 if ($remaining <= 0) {
+                    $isBeyondCurrentWeek = $bookingService->isDateBeyondCurrentWeek($company, $newlyParsedDate);
                     $isWorking = $bookingService->isWorkingDay($company, $newlyParsedDate);
-                    $next = $bookingService->findNextAvailableDate($company, $newlyParsedDate->copy()->addDay());
+                    $next = $isBeyondCurrentWeek
+                        ? $bookingService->findNextAvailableDate($company, Carbon::now($tz)->startOfDay())
+                        : $bookingService->findNextAvailableDate($company, $newlyParsedDate->copy()->addDay());
 
                     $draft['parsed_date'] = null;
                     foreach ($customerFields as $f) {
@@ -803,11 +806,33 @@ class AiChatService
                     $draft['missed_turns'] = 0;
                     $draft['updated_at'] = Carbon::now()->toIso8601String();
                     $contextData['booking_draft'] = $draft;
-                    $contextData['last_intent'] = 'booking_day_full';
+                    $contextData['last_intent'] = $isBeyondCurrentWeek ? 'booking_next_week_blocked' : 'booking_day_full';
                     $conversation->update([
                         'conversation_state' => 'booking',
                         'context_data' => $contextData,
                     ]);
+
+                    if ($isBeyondCurrentWeek) {
+                        $weekBounds = $bookingService->getCurrentWeekBounds($company);
+                        $weekEndDay = $bookingService->arabicDayName($weekBounds['end']);
+                        $weekEndStr = $weekBounds['end']->toDateString();
+
+                        if ($next) {
+                            return [
+                                'reply' => "نعتذر، الحجز متاح حالياً لأيام العمل ضمن **الأسبوع الحالي فقط** (حتى يوم **{$weekEndDay} {$weekEndStr}**) ولا يمكن الحجز للأسبوع القادم.\n"
+                                    . "💡 أقرب يوم متاح هذا الأسبوع هو **{$next['arabic_day']} ({$next['date_string']})** (متبقي {$next['remaining']} مقاعد).\n\n"
+                                    . 'هل تريد أن أسجّلك في هذا اليوم؟',
+                                'conversation_state' => 'booking',
+                                'intent' => 'booking_next_week_blocked',
+                            ];
+                        }
+
+                        return [
+                            'reply' => "نعتذر، الحجز متاح حالياً لأيام العمل ضمن **الأسبوع الحالي فقط** (حتى يوم **{$weekEndDay} {$weekEndStr}**)، وقد اكتملت أو انتهت المواعيد المتاحة هذا الأسبوع ولا يمكن الحجز للأسبوع القادم.",
+                            'conversation_state' => 'booking',
+                            'intent' => 'booking_next_week_blocked',
+                        ];
+                    }
 
                     $reasonText = $isWorking
                         ? "اكتمل العدد المحدد ليوم **{$requestedDay} ({$requestedDateStr})**"
@@ -1459,7 +1484,19 @@ class AiChatService
         );
 
         if (empty($updateRes['ok'])) {
-            if (($updateRes['reason'] ?? '') === 'day_full') {
+            $reason = $updateRes['reason'] ?? '';
+            if ($reason === 'next_week_blocked') {
+                $next = $updateRes['next_available'] ?? null;
+                $suggestNote = $next ? " أقرب يوم متاح هذا الأسبوع هو **{$next['arabic_day']} ({$next['date_string']})**." : '';
+
+                return [
+                    'reply' => "نعتذر، التعديل متاح فقط لأيام العمل ضمن **الأسبوع الحالي** ولا يمكن التعديل لموعد في الأسبوع القادم.{$suggestNote}",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_modify_next_week_blocked',
+                ];
+            }
+
+            if ($reason === 'day_full') {
                 $next = $updateRes['next_available'] ?? null;
                 $reqDateStr = $updateRes['requested_date']?->toDateString() ?? '';
                 $suggestNote = $next ? " أقرب يوم متاح هو **{$next['arabic_day']} ({$next['date_string']})**." : '';
@@ -3089,7 +3126,15 @@ class AiChatService
         ];
 
         if ($bookingEnabled && !empty($conversation->customer_phone)) {
-            $activeAppointment = app(AppointmentBookingService::class)->findActiveAppointment($company, $conversation->customer_phone);
+            $bookingSvcPrompt = app(AppointmentBookingService::class);
+            $dayLabelsMap = ['sat' => 'السبت', 'sun' => 'الأحد', 'mon' => 'الإثنين', 'tue' => 'الثلاثاء', 'wed' => 'الأربعاء', 'thu' => 'الخميس', 'fri' => 'الجمعة'];
+            $allowedDayNames = array_map(fn ($d) => $dayLabelsMap[$d] ?? $d, $bookingSvcPrompt->getWorkingDays($company));
+            $weekPolicyNote = $bookingSvcPrompt->isNextWeekAllowed($company)
+                ? 'مسموح للأسبوع الحالي والأسابيع القادمة'
+                : ('الأسبوع الحالي فقط حتى ' . $bookingSvcPrompt->getCurrentWeekBounds($company)['end']->toDateString() . ' (الحجز للأسبوع القادم ممنوع)');
+            $lines[] = '- أيام العمل المتاحة للحجز: ' . implode('، ', $allowedDayNames) . " | نطاق الحجز: {$weekPolicyNote}";
+
+            $activeAppointment = $bookingSvcPrompt->findActiveAppointment($company, $conversation->customer_phone);
             if ($activeAppointment) {
                 $apptDateCarbon = $activeAppointment->appointment_date
                     ? Carbon::parse($activeAppointment->appointment_date->toDateString(), $timezone)->startOfDay()

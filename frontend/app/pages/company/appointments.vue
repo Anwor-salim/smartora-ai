@@ -156,6 +156,35 @@
           </div>
         </div>
 
+        <!-- Weekday Filter Chips -->
+        <div class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-3">
+          <span class="ml-1 text-[11px] font-extrabold text-slate-500">تصفية بأيام الأسبوع:</span>
+          <button
+            type="button"
+            class="rounded-xl border px-3 py-1.5 text-xs font-extrabold transition"
+            :class="filters.weekdays.length === 0
+              ? 'border-[#10B981] bg-[#10B981] text-white'
+              : 'border-gray-200 bg-slate-50 text-slate-600 hover:bg-slate-100'"
+            @click="filters.weekdays = []; loadAppointments()"
+          >
+            الكل
+          </button>
+          <button
+            v-for="day in displayWeekDays"
+            :key="day.key"
+            type="button"
+            class="rounded-xl border px-3 py-1.5 text-xs font-extrabold transition"
+            :class="filters.weekdays.includes(day.key)
+              ? 'border-[#10B981] bg-emerald-600 text-white'
+              : (workingDaysList.includes(day.key)
+                ? 'border-emerald-200 bg-emerald-50/50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-gray-200 bg-white text-slate-400 hover:bg-slate-50')"
+            @click="toggleWeekdayFilter(day.key)"
+          >
+            {{ day.label }}
+          </button>
+        </div>
+
         <div class="flex flex-col-reverse gap-3 border-t border-gray-100 pt-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="relative w-full lg:max-w-md">
             <Search class="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -464,6 +493,15 @@
                   <span>{{ day.label }}</span>
                 </label>
               </div>
+              <label class="mt-3 flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-gray-200 bg-slate-50/60 p-3">
+                <div>
+                  <p class="text-xs font-extrabold text-[#181A1F]">السماح بالحجز للأسبوع القادم</p>
+                  <p class="mt-0.5 text-[11px] text-slate-500">
+                    عند التعطيل، يُسمح بالحجز فقط ضمن أيام العمل المتاحة في <strong>الأسبوع الحالي</strong> ويُمنع الحجز للأسبوع القادم.
+                  </p>
+                </div>
+                <input v-model="settingsForm.booking_allow_next_week" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+              </label>
             </div>
 
             <div class="space-y-2.5 border-t border-gray-100 pt-3">
@@ -1021,14 +1059,33 @@ const deciding = ref(false)
 const appointments = ref<any[]>([])
 const counts = ref<any>({ all: 0, pending: 0, approved: 0, completed: 0, rejected: 0, cancelled: 0, with_deposit: 0, awaiting_receipt: 0 })
 
+const workingDaysList = ref<string[]>(['sat', 'sun', 'mon', 'tue', 'wed', 'thu'])
+
 const filters = ref({
   status: 'all',
   channel: 'all',
   deposit_status: 'all',
   date_from: '',
   date_to: '',
+  weekdays: [] as string[],
   search: '',
 })
+
+const displayWeekDays = computed(() => {
+  const working = weekDays.filter((d) => workingDaysList.value.includes(d.key))
+  const rest = weekDays.filter((d) => !workingDaysList.value.includes(d.key))
+  return [...working, ...rest]
+})
+
+const toggleWeekdayFilter = (dayKey: string) => {
+  const idx = filters.value.weekdays.indexOf(dayKey)
+  if (idx >= 0) {
+    filters.value.weekdays.splice(idx, 1)
+  } else {
+    filters.value.weekdays.push(dayKey)
+  }
+  loadAppointments()
+}
 
 const statusTabs = [
   { key: 'all', label: 'الكل' },
@@ -1044,6 +1101,7 @@ const hasActiveFilters = computed(() =>
   filters.value.deposit_status !== 'all' ||
   filters.value.date_from !== '' ||
   filters.value.date_to !== '' ||
+  filters.value.weekdays.length > 0 ||
   filters.value.search.trim() !== ''
 )
 
@@ -1081,11 +1139,15 @@ const loadAppointments = async () => {
     if (filters.value.deposit_status) params.set('deposit_status', filters.value.deposit_status)
     if (filters.value.date_from) params.set('date_from', filters.value.date_from)
     if (filters.value.date_to) params.set('date_to', filters.value.date_to)
+    if (filters.value.weekdays.length) params.set('weekdays', filters.value.weekdays.join(','))
     if (filters.value.search.trim()) params.set('search', filters.value.search.trim())
 
     const res = await request<any>(`/company/appointments?${params.toString()}`)
     appointments.value = res.appointments || []
     counts.value = res.counts || {}
+    if (Array.isArray(res.booking_working_days)) {
+      workingDaysList.value = res.booking_working_days
+    }
     pendingBadge.value = res.counts?.pending ?? 0
   } catch (err: any) {
     toast.error('تعذر تحميل الحجوزات', extractErrorMessage(err))
@@ -1095,7 +1157,7 @@ const loadAppointments = async () => {
 }
 
 const resetFilters = () => {
-  filters.value = { status: 'all', channel: 'all', deposit_status: 'all', date_from: '', date_to: '', search: '' }
+  filters.value = { status: 'all', channel: 'all', deposit_status: 'all', date_from: '', date_to: '', weekdays: [], search: '' }
   loadAppointments()
 }
 
@@ -1199,6 +1261,7 @@ const settingsForm = ref({
   booking_notify_reception_whatsapp: false,
   booking_daily_limit: 10,
   booking_working_days: ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'] as string[],
+  booking_allow_next_week: true,
   booking_sheet_url: '',
   booking_sheet_tab: '',
   fields: [] as Array<{ key: string; label: string; type: string; required: boolean; prompt: string }>,
@@ -1223,6 +1286,7 @@ const loadBookingSettings = async () => {
     settingsForm.value.booking_notify_reception_whatsapp = Boolean(res.booking_notify_reception_whatsapp)
     settingsForm.value.booking_daily_limit = Number(res.booking_daily_limit || 10)
     settingsForm.value.booking_working_days = Array.isArray(res.booking_working_days) ? res.booking_working_days : ['sat', 'sun', 'mon', 'tue', 'wed', 'thu']
+    settingsForm.value.booking_allow_next_week = res.booking_allow_next_week !== undefined ? Boolean(res.booking_allow_next_week) : true
     settingsForm.value.booking_sheet_url = res.booking_sheet_url || ''
     settingsForm.value.booking_sheet_tab = res.booking_sheet_tab || ''
     settingsForm.value.fields = Array.isArray(res.fields) && res.fields.length
@@ -1323,6 +1387,7 @@ const saveBookingSettings = async () => {
         booking_notify_reception_whatsapp: settingsForm.value.booking_notify_reception_whatsapp,
         booking_daily_limit: settingsForm.value.booking_daily_limit,
         booking_working_days: settingsForm.value.booking_working_days,
+        booking_allow_next_week: settingsForm.value.booking_allow_next_week,
         booking_date_overrides: overridesObj,
         booking_sheet_url: settingsForm.value.booking_sheet_url,
         booking_sheet_tab: settingsForm.value.booking_sheet_tab,

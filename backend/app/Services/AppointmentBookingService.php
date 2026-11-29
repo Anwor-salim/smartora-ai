@@ -135,6 +135,49 @@ class AppointmentBookingService
         return ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'];
     }
 
+    public function isNextWeekAllowed(Company $company): bool
+    {
+        $settings = is_array($company->settings) ? $company->settings : [];
+
+        return array_key_exists('booking_allow_next_week', $settings)
+            ? (bool) $settings['booking_allow_next_week']
+            : true;
+    }
+
+    /**
+     * Get the current booking week bounds [start, end] in the company's timezone.
+     *
+     * @return array{start: Carbon, end: Carbon}
+     */
+    public function getCurrentWeekBounds(Company $company, ?Carbon $now = null): array
+    {
+        $tz = $this->getCompanyTimezone($company);
+        $ref = ($now ? $now->copy()->setTimezone($tz) : Carbon::now($tz))->startOfDay();
+
+        $workingDays = $this->getWorkingDays($company);
+        $startsSaturday = in_array('sat', $workingDays, true);
+
+        $weekStart = $startsSaturday
+            ? $ref->copy()->startOfWeek(Carbon::SATURDAY)->startOfDay()
+            : $ref->copy()->startOfWeek(Carbon::SUNDAY)->startOfDay();
+        $weekEnd = $weekStart->copy()->addDays(6)->startOfDay();
+
+        return ['start' => $weekStart, 'end' => $weekEnd];
+    }
+
+    public function isDateBeyondCurrentWeek(Company $company, Carbon $date): bool
+    {
+        if ($this->isNextWeekAllowed($company)) {
+            return false;
+        }
+
+        $tz = $this->getCompanyTimezone($company);
+        $target = $date->copy()->setTimezone($tz)->startOfDay();
+        $bounds = $this->getCurrentWeekBounds($company);
+
+        return $target->gt($bounds['end']);
+    }
+
     public function isWorkingDay(Company $company, Carbon $date): bool
     {
         $dateStr = $date->toDateString();
@@ -178,6 +221,10 @@ class AppointmentBookingService
 
     public function getRemainingSlots(Company $company, Carbon $date): int
     {
+        if ($this->isDateBeyondCurrentWeek($company, $date)) {
+            return 0;
+        }
+
         if (!$this->isWorkingDay($company, $date)) {
             return 0;
         }
@@ -204,8 +251,15 @@ class AppointmentBookingService
     {
         $skipped = [];
         $cursor = $fromDate->copy()->startOfDay();
+        $weekEnd = !$this->isNextWeekAllowed($company)
+            ? $this->getCurrentWeekBounds($company)['end']
+            : null;
 
         for ($i = 0; $i < $maxLookaheadDays; $i++) {
+            if ($weekEnd !== null && $cursor->gt($weekEnd)) {
+                break;
+            }
+
             $isWorking = $this->isWorkingDay($company, $cursor);
             $remaining = $this->getRemainingSlots($company, $cursor);
 
@@ -444,6 +498,16 @@ class AppointmentBookingService
                 ];
             }
 
+            if ($this->isDateBeyondCurrentWeek($company, $targetDate)) {
+                return [
+                    'ok' => false,
+                    'reason' => 'next_week_blocked',
+                    'requested_date' => $targetDate,
+                    'week_end' => $this->getCurrentWeekBounds($company)['end'],
+                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()),
+                ];
+            }
+
             if ($this->getRemainingSlots($company, $targetDate) <= 0) {
                 return [
                     'ok' => false,
@@ -582,7 +646,17 @@ class AppointmentBookingService
             $updates = [];
 
             if ($dateChanged && $targetDate && $newDateStr) {
-                if ($this->getRemainingSlots($company, $targetDate) <= 0) {
+                if ($this->isDateBeyondCurrentWeek($company, $targetDate)) {
+                return [
+                    'ok' => false,
+                    'reason' => 'next_week_blocked',
+                    'requested_date' => $targetDate,
+                    'week_end' => $this->getCurrentWeekBounds($company)['end'],
+                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()),
+                ];
+            }
+
+            if ($this->getRemainingSlots($company, $targetDate) <= 0) {
                     return [
                         'ok' => false,
                         'reason' => 'day_full',

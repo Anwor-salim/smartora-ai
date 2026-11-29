@@ -361,4 +361,106 @@ class BookingDepositAndSettingsTest extends TestCase
         $this->assertStringContainsString('BK-', $confirm['reply']);
         $this->assertEquals(2, Appointment::where('company_id', $company->id)->where('customer_phone', $phone)->count());
     }
+
+    public function test_working_days_weekday_filter_and_next_week_restriction(): void
+    {
+        $company = Company::create([
+            'name' => 'عيادة الأسبوع',
+            'slug' => 'week-clinic',
+            'industry_type' => 'clinic',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['appointments'],
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => [
+                'timezone' => 'Asia/Riyadh',
+                'booking_enabled' => true,
+                'booking_working_days' => ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'],
+                'booking_allow_next_week' => false,
+                'booking_daily_limit' => 10,
+                'booking_fields' => [
+                    ['key' => 'customer_name', 'label' => 'الاسم', 'type' => 'name', 'required' => true],
+                    ['key' => 'appointment_date', 'label' => 'التاريخ', 'type' => 'date', 'required' => true],
+                ],
+            ],
+        ]);
+
+        $manager = User::create([
+            'company_id' => $company->id,
+            'name' => 'المدير',
+            'email' => 'week-mgr@smartora.test',
+            'password' => Hash::make('secret123'),
+            'role' => 'company_admin',
+            'status' => 'active',
+        ]);
+
+        /** @var \App\Services\AppointmentBookingService $bookingSvc */
+        $bookingSvc = app(\App\Services\AppointmentBookingService::class);
+        $weekEnd = $bookingSvc->getCurrentWeekBounds($company)['end'];
+        $nextWeekDate = $weekEnd->copy()->addDays(2)->toDateString(); // Next week working day
+
+        // 1. When booking_allow_next_week is false, requesting next week is blocked
+        /** @var AiChatService $ai */
+        $ai = app(AiChatService::class);
+        $blocked = $ai->handleCustomerMessage($company, '967771222333', "أبغى أحجز\nالاسم: سامي\nالتاريخ: {$nextWeekDate}");
+        $this->assertStringContainsString('الأسبوع الحالي', $blocked['reply']);
+        $this->assertEquals(0, Appointment::where('company_id', $company->id)->count());
+
+        // 2. Enable booking_allow_next_week via API -> next week booking succeeds
+        $this->actingAs($manager)
+            ->putJson('/api/company/booking-settings', [
+                'booking_enabled' => true,
+                'booking_approval_mode' => 'reception_approval',
+                'booking_notify_reception_whatsapp' => false,
+                'booking_daily_limit' => 10,
+                'booking_working_days' => ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'],
+                'booking_allow_next_week' => true,
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('booking_allow_next_week', true);
+
+        $allowed = $ai->handleCustomerMessage($company->fresh(), '967771222444', "أبغى أحجز\nالاسم: طارق\nالتاريخ: {$nextWeekDate}");
+        $this->assertStringContainsString('BK-', $allowed['reply']);
+
+        // 3. Weekday filter in GET /api/company/appointments
+        $satDate = Carbon::now('Asia/Riyadh')->next(Carbon::SATURDAY)->toDateString();
+        $thuDate = Carbon::now('Asia/Riyadh')->next(Carbon::THURSDAY)->toDateString();
+        $conv = \App\Models\Conversation::where('company_id', $company->id)->firstOrFail();
+
+        Appointment::create([
+            'company_id' => $company->id,
+            'conversation_id' => $conv->id,
+            'booking_code' => 'BK-SAT-01',
+            'channel' => 'whatsapp',
+            'customer_phone' => '967770000001',
+            'customer_name' => 'عميل السبت',
+            'appointment_date' => $satDate,
+            'queue_number' => 1,
+            'status' => 'pending',
+        ]);
+        Appointment::create([
+            'company_id' => $company->id,
+            'conversation_id' => $conv->id,
+            'booking_code' => 'BK-THU-01',
+            'channel' => 'whatsapp',
+            'customer_phone' => '967770000002',
+            'customer_name' => 'عميل الخميس',
+            'appointment_date' => $thuDate,
+            'queue_number' => 1,
+            'status' => 'pending',
+        ]);
+
+        $this->actingAs($manager)
+            ->getJson('/api/company/appointments?weekdays=sat')
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'appointments')
+            ->assertJsonPath('appointments.0.booking_code', 'BK-SAT-01');
+
+        $this->actingAs($manager)
+            ->getJson('/api/company/appointments?weekdays=sat,thu')
+            ->assertStatus(200)
+            ->assertJsonCount(2, 'appointments');
+    }
 }

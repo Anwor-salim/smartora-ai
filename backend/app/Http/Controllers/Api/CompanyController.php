@@ -749,37 +749,86 @@ class CompanyController extends Controller
             });
         }
 
-        $appointments = $query->get()->map(fn (Appointment $a) => [
-            'id' => $a->id,
-            'booking_code' => $a->booking_code,
-            'queue_number' => $a->queue_number,
-            'channel' => $a->channel ?: 'whatsapp',
-            'customer_name' => $a->customer_name,
-            'customer_phone' => $a->customer_phone,
-            'appointment_date' => $a->appointment_date?->format('Y-m-d'),
-            'appointment_time' => $a->appointment_time,
-            'status' => $a->status,
-            'status_label' => $a->statusLabelArabic(),
-            'rejection_reason' => $a->rejection_reason,
-            'sheet_row_number' => $a->sheet_row_number,
-            'sheet_synced_at' => $a->sheet_synced_at?->format('Y-m-d H:i'),
-            'form_data' => $a->form_data ?? [],
-            'deposit_required' => (bool) $a->deposit_required,
-            'deposit_type' => $a->deposit_type,
-            'deposit_amount' => $a->deposit_amount,
-            'deposit_currency' => $a->deposit_currency,
-            'deposit_status' => $a->deposit_status ?: 'none',
-            'deposit_status_label' => $a->depositStatusLabelArabic(),
-            'deposit_reference' => $a->deposit_reference,
-            'deposit_receipt_url' => $a->receiptSignedUrl(),
-            'deposit_submitted_at' => $a->deposit_submitted_at?->format('Y-m-d H:i'),
-            'created_at' => $a->created_at?->format('Y-m-d H:i'),
-            'created_at_human' => $a->created_at?->diffForHumans(),
-        ]);
+        $dayMap = [
+            0 => 'sun',
+            1 => 'mon',
+            2 => 'tue',
+            3 => 'wed',
+            4 => 'thu',
+            5 => 'fri',
+            6 => 'sat',
+        ];
+        $dayArabicMap = [
+            'sat' => 'السبت',
+            'sun' => 'الأحد',
+            'mon' => 'الإثنين',
+            'tue' => 'الثلاثاء',
+            'wed' => 'الأربعاء',
+            'thu' => 'الخميس',
+            'fri' => 'الجمعة',
+        ];
+
+        $weekdaysRaw = trim((string) ($request->query('weekdays') ?? $request->query('weekday', '')));
+        $selectedWeekdays = array_values(array_filter(
+            array_map('strtolower', array_map('trim', explode(',', $weekdaysRaw))),
+            fn (string $d) => array_key_exists($d, $dayArabicMap)
+        ));
+
+        $rows = $query->get();
+        if (!empty($selectedWeekdays)) {
+            $rows = $rows->filter(function (Appointment $a) use ($dayMap, $selectedWeekdays) {
+                if (!$a->appointment_date) {
+                    return false;
+                }
+                $code = $dayMap[(int) $a->appointment_date->dayOfWeek] ?? null;
+
+                return $code !== null && in_array($code, $selectedWeekdays, true);
+            })->values();
+        }
+
+        $appointments = $rows->map(function (Appointment $a) use ($dayMap, $dayArabicMap) {
+            $dayCode = $a->appointment_date ? ($dayMap[(int) $a->appointment_date->dayOfWeek] ?? null) : null;
+
+            return [
+                'id' => $a->id,
+                'booking_code' => $a->booking_code,
+                'queue_number' => $a->queue_number,
+                'channel' => $a->channel ?: 'whatsapp',
+                'customer_name' => $a->customer_name,
+                'customer_phone' => $a->customer_phone,
+                'appointment_date' => $a->appointment_date?->format('Y-m-d'),
+                'weekday' => $dayCode,
+                'weekday_label' => $dayCode ? ($dayArabicMap[$dayCode] ?? null) : null,
+                'appointment_time' => $a->appointment_time,
+                'status' => $a->status,
+                'status_label' => $a->statusLabelArabic(),
+                'rejection_reason' => $a->rejection_reason,
+                'sheet_row_number' => $a->sheet_row_number,
+                'sheet_synced_at' => $a->sheet_synced_at?->format('Y-m-d H:i'),
+                'form_data' => $a->form_data ?? [],
+                'deposit_required' => (bool) $a->deposit_required,
+                'deposit_type' => $a->deposit_type,
+                'deposit_amount' => $a->deposit_amount,
+                'deposit_currency' => $a->deposit_currency,
+                'deposit_status' => $a->deposit_status ?: 'none',
+                'deposit_status_label' => $a->depositStatusLabelArabic(),
+                'deposit_reference' => $a->deposit_reference,
+                'deposit_receipt_url' => $a->receiptSignedUrl(),
+                'deposit_submitted_at' => $a->deposit_submitted_at?->format('Y-m-d H:i'),
+                'created_at' => $a->created_at?->format('Y-m-d H:i'),
+                'created_at_human' => $a->created_at?->diffForHumans(),
+            ];
+        });
+
+        $companySettings = is_array($company->settings) ? $company->settings : [];
 
         return response()->json([
             'appointments' => $appointments,
             'counts' => $counts,
+            'booking_working_days' => $companySettings['booking_working_days'] ?? ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'],
+            'booking_allow_next_week' => array_key_exists('booking_allow_next_week', $companySettings)
+                ? (bool) $companySettings['booking_allow_next_week']
+                : true,
         ]);
     }
 
@@ -1003,6 +1052,9 @@ class CompanyController extends Controller
             'booking_notify_reception_whatsapp' => (bool) ($settings['booking_notify_reception_whatsapp'] ?? false),
             'booking_daily_limit' => (int) ($settings['booking_daily_limit'] ?? 10),
             'booking_working_days' => $settings['booking_working_days'] ?? ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'],
+            'booking_allow_next_week' => array_key_exists('booking_allow_next_week', $settings)
+                ? (bool) $settings['booking_allow_next_week']
+                : true,
             'booking_date_overrides' => $settings['booking_date_overrides'] ?? new \stdClass(),
             'booking_sheet_url' => $settings['booking_sheet_url'] ?? '',
             'booking_sheet_id' => $settings['booking_sheet_id'] ?? null,
@@ -1037,6 +1089,7 @@ class CompanyController extends Controller
             'booking_daily_limit' => 'required|integer|min:1|max:500',
             'booking_working_days' => 'required|array|min:1',
             'booking_working_days.*' => 'in:sat,sun,mon,tue,wed,thu,fri',
+            'booking_allow_next_week' => 'nullable|boolean',
             'booking_date_overrides' => 'nullable|array',
             'booking_sheet_url' => 'nullable|string|max:1000',
             'booking_sheet_tab' => 'nullable|string|max:120',
@@ -1082,6 +1135,9 @@ class CompanyController extends Controller
         $settings['booking_notify_reception_whatsapp'] = (bool) $validated['booking_notify_reception_whatsapp'];
         $settings['booking_daily_limit'] = max(1, (int) $validated['booking_daily_limit']);
         $settings['booking_working_days'] = array_values($validated['booking_working_days']);
+        if (array_key_exists('booking_allow_next_week', $validated)) {
+            $settings['booking_allow_next_week'] = (bool) $validated['booking_allow_next_week'];
+        }
         $settings['booking_date_overrides'] = $overrides;
         $settings['booking_sheet_url'] = $sheetUrl;
         $settings['booking_sheet_id'] = $sheetId;
@@ -1112,6 +1168,9 @@ class CompanyController extends Controller
         return response()->json([
             'message' => 'تم حفظ إعدادات الحجز والعربون بنجاح!',
             'booking_sheet_id' => $sheetId,
+            'booking_allow_next_week' => array_key_exists('booking_allow_next_week', $settings)
+                ? (bool) $settings['booking_allow_next_week']
+                : true,
             'fields' => $freshCfg['fields'],
             'deposit' => $freshCfg['deposit'],
         ]);

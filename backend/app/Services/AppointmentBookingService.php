@@ -556,6 +556,125 @@ class AppointmentBookingService
     }
 
     /**
+     * Modify an existing active appointment (partial or full fields update).
+     *
+     * @return array{ok: bool, reason?: string, appointment?: Appointment, requested_date?: Carbon, next_available?: ?array}
+     */
+    public function updateAppointment(
+        Appointment $appointment,
+        ?Carbon $newDate = null,
+        ?string $newTime = null,
+        ?array $mergedFormData = null,
+        ?string $newCustomerName = null
+    ): array {
+        $company = $appointment->company;
+        if (!$company) {
+            return ['ok' => false, 'reason' => 'company_not_found'];
+        }
+
+        $tz = $this->getCompanyTimezone($company);
+        $currentDateStr = $appointment->appointment_date?->toDateString();
+        $targetDate = $newDate ? $newDate->copy()->setTimezone($tz)->startOfDay() : null;
+        $newDateStr = $targetDate?->toDateString();
+        $dateChanged = $newDateStr !== null && $newDateStr !== $currentDateStr;
+
+        $txResult = DB::transaction(function () use ($appointment, $company, $targetDate, $newDateStr, $dateChanged, $newTime, $mergedFormData, $newCustomerName) {
+            $updates = [];
+
+            if ($dateChanged && $targetDate && $newDateStr) {
+                if ($this->getRemainingSlots($company, $targetDate) <= 0) {
+                    return [
+                        'ok' => false,
+                        'reason' => 'day_full',
+                        'requested_date' => $targetDate,
+                        'next_available' => $this->findNextAvailableDate($company, $targetDate->copy()->addDay()),
+                    ];
+                }
+
+                $maxQueue = (int) Appointment::where('company_id', $company->id)
+                    ->whereDate('appointment_date', $newDateStr)
+                    ->where('id', '!=', $appointment->id)
+                    ->max('queue_number');
+
+                $updates['appointment_date'] = $newDateStr;
+                $updates['queue_number'] = $maxQueue + 1;
+            }
+
+            if ($newTime !== null && trim($newTime) !== '') {
+                $updates['appointment_time'] = trim($newTime);
+            }
+
+            if ($mergedFormData !== null) {
+                $updates['form_data'] = $mergedFormData;
+                $extractedName = $this->extractNameFromFormData($mergedFormData);
+                if ($extractedName && !$newCustomerName) {
+                    $newCustomerName = $extractedName;
+                }
+            }
+
+            if ($newCustomerName !== null && trim($newCustomerName) !== '') {
+                $updates['customer_name'] = trim($newCustomerName);
+            }
+
+            if (!empty($updates)) {
+                $appointment->update($updates);
+            }
+
+            return [
+                'ok' => true,
+                'appointment' => $appointment->fresh(),
+            ];
+        });
+
+        if (empty($txResult['ok'])) {
+            return $txResult;
+        }
+
+        /** @var Appointment $updated */
+        $updated = $txResult['appointment'];
+
+        SystemNotification::create([
+            'company_id' => $company->id,
+            'title' => "تعديل موعد ({$updated->booking_code})",
+            'message' => "قام العميل {$updated->customer_name} ({$updated->customer_phone}) بتعديل موعده إلى "
+                . ($updated->appointment_date?->toDateString() ?? '')
+                . ($updated->appointment_time ? " الساعة {$updated->appointment_time}" : ''),
+            'type' => 'appointment_updated',
+            'data' => [
+                'appointment_id' => $updated->id,
+                'booking_code' => $updated->booking_code,
+            ],
+        ]);
+
+        // Sync modified row cells back to Google Sheet when linked
+        if ($updated->sheet_row_number) {
+            try {
+                $settings = is_array($company->settings) ? $company->settings : [];
+                $sheetId = $this->sheetsService->extractSpreadsheetId(
+                    $settings['booking_sheet_id'] ?? ($settings['booking_sheet_url'] ?? '')
+                );
+                if ($sheetId && $this->sheetsService->isConfigured()) {
+                    $sheetTab = trim((string) ($settings['booking_sheet_tab'] ?? ''));
+                    $schema = $this->refreshSheetHeaders($company);
+                    $headers = $schema['all'] ?? [];
+                    $rowValues = $this->buildSheetRowValues($updated, $headers, $schema['system_map'] ?? []);
+                    foreach ($rowValues as $colIdx => $cellVal) {
+                        $this->sheetsService->updateCell($sheetId, (int) $updated->sheet_row_number, $colIdx, (string) $cellVal, $sheetTab);
+                    }
+                    $updated->update(['sheet_synced_at' => Carbon::now()]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Failed syncing modified appointment {$updated->id} to Google Sheet: " . $e->getMessage());
+            }
+        }
+
+        return [
+            'ok' => true,
+            'appointment' => $updated->fresh(),
+        ];
+    }
+
+    /**
      * Append a newly created appointment row to the company's configured Google Sheet.
      */
     public function syncAppointmentToSheet(Appointment $appointment): bool

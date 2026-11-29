@@ -282,4 +282,76 @@ class BookingDepositAndSettingsTest extends TestCase
         $this->assertEquals('pending', $appt->status);
         $this->assertEquals('submitted', $appt->deposit_status);
     }
+
+    public function test_partial_and_full_booking_modification_and_previous_data_confirmation(): void
+    {
+        $company = Company::create([
+            'name' => 'عيادة الدكتور احمد الكسادي',
+            'slug' => 'clinic-modify-test',
+            'industry_type' => 'clinic',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['appointments'],
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => [
+                'timezone' => 'Asia/Riyadh',
+                'booking_enabled' => true,
+                'booking_working_days' => ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri'],
+                'booking_daily_limit' => 20,
+                'booking_fields' => [
+                    ['key' => 'customer_name', 'label' => 'الاسم', 'type' => 'name', 'required' => true],
+                    ['key' => 'age', 'label' => 'العمر', 'type' => 'text', 'required' => true],
+                    ['key' => 'appointment_date', 'label' => 'التاريخ', 'type' => 'date', 'required' => true],
+                    ['key' => 'appointment_time', 'label' => 'الوقت', 'type' => 'time', 'required' => false],
+                ],
+            ],
+        ]);
+
+        /** @var AiChatService $ai */
+        $ai = app(AiChatService::class);
+        $phone = '967771314738';
+
+        // 1. Create initial appointment
+        $res1 = $ai->handleCustomerMessage($company, $phone, "أبغى أحجز\nالاسم: أنور\nالعمر: 23\nالتاريخ: غداً\nالوقت: العصر");
+        $this->assertStringContainsString('BK-', $res1['reply']);
+
+        $appt = Appointment::where('company_id', $company->id)->where('customer_phone', $phone)->firstOrFail();
+        $this->assertEquals('العصر', $appt->appointment_time);
+
+        // 2. Partial modification: change only time ("لا ابغا الوقت المغرب")
+        $mod1 = $ai->handleCustomerMessage($company, $phone, 'لا ابغا الوقت المغرب');
+        $this->assertStringContainsString('تم تعديل حجزك بنجاح', $mod1['reply']);
+        $this->assertStringContainsString('المغرب', $mod1['reply']);
+
+        $appt->refresh();
+        $this->assertEquals('المغرب', $appt->appointment_time);
+        $this->assertEquals('أنور', $appt->customer_name);
+
+        // 3. Full modification: change multiple fields at once
+        $mod2 = $ai->handleCustomerMessage($company, $phone, "تعديل الحجز\nالاسم: خالد\nالعمر: 30\nالوقت: العشاء");
+        $this->assertStringContainsString('تم تعديل حجزك بنجاح', $mod2['reply']);
+        $this->assertStringContainsString('خالد', $mod2['reply']);
+
+        $appt->refresh();
+        $this->assertEquals('خالد', $appt->customer_name);
+        $this->assertEquals('30', $appt->form_data['العمر'] ?? null);
+        $this->assertEquals('العشاء', $appt->appointment_time);
+
+        // 4. Cancel appointment, then start new booking and say "البيانات سبق وارفقتها لك"
+        $ai->handleCustomerMessage($company, $phone, 'إلغاء الحجز');
+        $this->assertEquals('cancelled', $appt->fresh()->status);
+
+        $ai->handleCustomerMessage($company, $phone, 'أبغى أحجز');
+        $recall = $ai->handleCustomerMessage($company, $phone, 'البيانات سبق وارفقتها لك');
+        $this->assertStringContainsString('هل تقصد هذه البيانات', $recall['reply']);
+        $this->assertStringContainsString('خالد', $recall['reply']);
+        $this->assertStringContainsString('30', $recall['reply']);
+
+        // Confirm recalled previous data -> creates new appointment immediately
+        $confirm = $ai->handleCustomerMessage($company, $phone, 'نعم');
+        $this->assertStringContainsString('BK-', $confirm['reply']);
+        $this->assertEquals(2, Appointment::where('company_id', $company->id)->where('customer_phone', $phone)->count());
+    }
 }

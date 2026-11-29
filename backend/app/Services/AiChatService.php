@@ -403,10 +403,16 @@ class AiChatService
 
         $normMsg = $this->normalizeArabic($incomingMessage);
         $rawTrim = trim($incomingMessage);
+        $hasActiveModify = !empty($contextData['booking_modify']);
+        $hasPendingPrevious = !empty($contextData['pending_previous_data']);
 
         $isCancelExisting = (bool) preg_match('/(الغاء الحجز|الغي الحجز|الغاء الموعد|الغي الموعد|cancel booking|cancel appointment)/ui', $normMsg . ' ' . $rawTrim);
         $isExplicitComplaint = $company->hasModule('complaints')
             && (bool) preg_match('/(عندي شكوي|ابغي اشتكي|ابغا اشتكي|تقديم شكوي|شكوي|بشتكي|اشتكي|complaint)/ui', $normMsg);
+        $isPreviousDataIntent = !$isExplicitComplaint
+            && (bool) preg_match('/(سبق\s*(?:و)?(?:ارفقت|ارسلت|اعطيت|سجلت|قدمت|ذكرت|كتبت)|نفس\s*البيانات|البيانات\s*السابق|بياناتي\s*السابق|بياناتي\s*القديم|نفس\s*بياناتي|استخدم\s*نفس|البيانات\s*(?:اللي|التي)\s*(?:قبل|سبق)|previous\s*data|same\s*(?:details|info|data))/ui', $normMsg);
+        $isModifyBookingIntent = !$isExplicitComplaint && !$isCancelExisting
+            && (bool) preg_match('/(تعديل|عدل|اغير|تغيير|غير|تبديل|بدل|استبدل|تاجيل|اجل|تقديم|لا ابغا|لا ابغي|ابغا الوقت|ابغي الوقت|modify|change|reschedule|edit|update)/ui', $normMsg . ' ' . $rawTrim);
         $isBookingTrigger = !$isExplicitComplaint
             && (bool) preg_match('/(احجز|حجز|موعد|ابغي احجز|ابغا احجز|ابي احجز|اريد احجز|كيف احجز|اسجل|سجلني|تسجيل|\bbook\b|\bappointment\b|\breserve\b)/ui', $normMsg . ' ' . $rawTrim);
 
@@ -414,8 +420,10 @@ class AiChatService
         $bookingService = app(AppointmentBookingService::class);
         $tz = $bookingService->getCompanyTimezone($company);
 
+        $lastBotMessage = null;
+        $botOfferedModify = false;
         $isBookingFollowUp = false;
-        if (!$hasActiveDraft && !$isCancelExisting && !$isBookingTrigger) {
+        if (!$hasActiveDraft && !$hasActiveModify && !$hasPendingPrevious && !$isCancelExisting) {
             $lastBotMessage = $conversation->messages()
                 ->where('sender', 'bot')
                 ->latest('id')
@@ -428,13 +436,17 @@ class AiChatService
                 && (!$lastBotMessage->created_at || $lastBotMessage->created_at->gte(Carbon::now()->subHours(6)))
             ) {
                 $normBotMsg = $this->normalizeArabic((string) $lastBotMessage->message);
+                $botOfferedModify = (bool) preg_match(
+                    '/(هل\s+(?:ترغب|تود|تحب|تريد).{0,60}(?:تعديل|تغيير)|تعديل\s*(?:موعدك|الحجز|الموعد)|ليصبح\s*(?:في|يوم)|بدلا\s*من)/ui',
+                    $normBotMsg
+                );
                 $botOfferedBooking = (bool) preg_match(
                     '/(هل\s+(?:ترغب|تود|تحب|تريد).{0,60}(?:حجز|موعد)|(?:ترغب|تود|تحب)\s+في\s+حجز|لحجز\s*(?:الموعد|موعد)|لترتيب\s*(?:الموعد|موعد)|لاتمام\s*(?:الحجز|حجزك)|تزويدي\s*بالاسم|book\s+an?\s+appointment|would\s+you\s+like\s+to\s+book)/ui',
                     $normBotMsg
                 );
             }
 
-            if ($botOfferedBooking) {
+            if ($botOfferedBooking || $botOfferedModify) {
                 $eastern = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
                 $western = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
                 $cleanTrim = str_replace($eastern, $western, $rawTrim);
@@ -466,7 +478,7 @@ class AiChatService
             }
         }
 
-        if (!$hasActiveDraft && !$isCancelExisting && !$isBookingTrigger && !$isBookingFollowUp) {
+        if (!$hasActiveDraft && !$hasActiveModify && !$hasPendingPrevious && !$isCancelExisting && !$isBookingTrigger && !$isBookingFollowUp && !$isModifyBookingIntent && !$isPreviousDataIntent) {
             return null;
         }
 
@@ -487,12 +499,12 @@ class AiChatService
             ];
         }
 
-        // Duplicate protection & self-service cancellation for active appointments
+        // Duplicate protection, self-service cancellation, & partial/full modification for active appointments
         $existing = $bookingService->findActiveAppointment($company, $conversation->customer_phone);
         if ($existing) {
             if ($isCancelExisting) {
                 $bookingService->cancelAppointment($existing, 'customer');
-                unset($contextData['booking_draft']);
+                unset($contextData['booking_draft'], $contextData['booking_modify'], $contextData['pending_previous_data']);
                 $contextData['last_intent'] = 'appointment_cancelled';
                 $conversation->update([
                     'conversation_state' => 'browsing',
@@ -507,6 +519,23 @@ class AiChatService
                 ];
             }
 
+            if ($hasActiveModify || $isModifyBookingIntent || ($botOfferedModify && $isBookingFollowUp) || $hasPendingPrevious || $isPreviousDataIntent) {
+                return $this->handleActiveAppointmentModification(
+                    $company,
+                    $conversation,
+                    $existing,
+                    $incomingMessage,
+                    $rawTrim,
+                    $normMsg,
+                    $contextData,
+                    $bookingService,
+                    $tz,
+                    $lastBotMessage,
+                    $botOfferedModify,
+                    $isPreviousDataIntent
+                );
+            }
+
             unset($contextData['booking_draft']);
             $contextData['last_intent'] = 'duplicate_booking';
             $conversation->update([
@@ -514,29 +543,12 @@ class AiChatService
                 'context_data' => $contextData,
             ]);
 
-            $dateStr = $existing->appointment_date?->toDateString() ?? '';
-            $dayName = $existing->appointment_date ? $bookingService->arabicDayName($existing->appointment_date) : '';
-            $details = [
-                "• رقم الحجز: **{$existing->booking_code}**",
-                "• الحالة: **{$existing->statusLabelArabic()}**",
-                "• التاريخ: **{$dayName} ({$dateStr})**",
-                "• رقم الدور: **#{$existing->queue_number}**",
-            ];
-            if ($existing->appointment_time) {
-                $details[] = "• الوقت: **{$existing->appointment_time}**";
-            }
-            if (is_array($existing->form_data)) {
-                foreach ($existing->form_data as $k => $v) {
-                    if (trim((string) $v) !== '' && !preg_match('/(تاريخ|يوم|وقت|ساعه|date|day|time)/u', $this->normalizeArabic((string) $k))) {
-                        $details[] = "• {$k}: {$v}";
-                    }
-                }
-            }
+            $details = $this->formatAppointmentDetailsLines($existing, $bookingService);
 
             return [
                 'reply' => "أهلاً بك! أنت مسجّل مسبقاً لدينا في **{$company->name}** ولا يمكن تكرار الحجز.\n\n"
                     . implode("\n", $details)
-                    . "\n\n💡 إذا رغبت في إلغاء هذا الحجز لعمل حجز جديد، أرسل: **إلغاء الحجز**",
+                    . "\n\n💡 يمكنك **تعديل الموعد** (مثل: «تعديل الوقت إلى المغرب» أو «تعديل التاريخ») أو **إلغاء الحجز** بكتابة: **إلغاء الحجز**",
                 'conversation_state' => 'browsing',
                 'intent' => 'duplicate_booking',
             ];
@@ -583,6 +595,25 @@ class AiChatService
                 'missed_turns' => 0,
                 'updated_at' => Carbon::now()->toIso8601String(),
             ];
+
+        // Handle "البيانات سبق وارفقتها لك" recall & confirmation during new booking
+        if ($isPreviousDataIntent || $hasPendingPrevious) {
+            $prevHandled = $this->handlePreviousDataRecallForNewBooking(
+                $company,
+                $conversation,
+                $incomingMessage,
+                $normMsg,
+                $contextData,
+                $draft,
+                $isPreviousDataIntent
+            );
+            if ($prevHandled['reply'] !== null) {
+                return $prevHandled['reply'];
+            }
+            $draft = $prevHandled['draft'];
+            $contextData = $prevHandled['context_data'];
+            $hasActiveDraft = true;
+        }
 
         $hasImageAttachment = $mediaAttachment !== null && ($mediaAttachment['type'] ?? '') === 'image' && !empty($mediaAttachment['path']);
         $depositPayload = null;
@@ -1015,9 +1046,15 @@ class AiChatService
         /** @var \App\Models\Appointment $appointment */
         $appointment = $createRes['appointment'];
 
-        unset($contextData['booking_draft']);
+        unset($contextData['booking_draft'], $contextData['pending_previous_data']);
         $contextData['last_intent'] = 'appointment_created';
         $contextData['last_booking_code'] = $appointment->booking_code;
+        $contextData['last_submitted_booking'] = [
+            'form_data' => $appointment->form_data ?? $draft['collected'],
+            'parsed_date' => $appointment->appointment_date?->toDateString(),
+            'parsed_time' => $appointment->appointment_time,
+            'customer_name' => $appointment->customer_name,
+        ];
         $conversation->update([
             'conversation_state' => 'browsing',
             'context_data' => $contextData,
@@ -1048,6 +1085,413 @@ class AiChatService
                 . $statusFooter,
             'conversation_state' => 'browsing',
             'intent' => 'appointment_created',
+        ];
+    }
+
+    /**
+     * Format an appointment's details as bullet lines for display.
+     *
+     * @return string[]
+     */
+    protected function formatAppointmentDetailsLines(\App\Models\Appointment $appointment, AppointmentBookingService $bookingService): array
+    {
+        $dateStr = $appointment->appointment_date?->toDateString() ?? '';
+        $dayName = $appointment->appointment_date ? $bookingService->arabicDayName($appointment->appointment_date) : '';
+        $details = [
+            "• رقم الحجز: **{$appointment->booking_code}**",
+            "• الحالة: **{$appointment->statusLabelArabic()}**",
+            "• التاريخ: **{$dayName} ({$dateStr})**",
+            "• رقم الدور: **#{$appointment->queue_number}**",
+        ];
+        if ($appointment->appointment_time) {
+            $details[] = "• الوقت: **{$appointment->appointment_time}**";
+        }
+        if (is_array($appointment->form_data)) {
+            foreach ($appointment->form_data as $k => $v) {
+                if (trim((string) $v) !== '' && !preg_match('/(تاريخ|يوم|وقت|ساعه|date|day|time)/u', $this->normalizeArabic((string) $k))) {
+                    $details[] = "• {$k}: {$v}";
+                }
+            }
+        }
+
+        return $details;
+    }
+
+    /**
+     * Look up the customer's most recent saved booking data from context or past appointments.
+     */
+    protected function resolvePreviousCustomerBookingData(Company $company, Conversation $conversation, array $contextData): ?array
+    {
+        if (!empty($contextData['last_submitted_booking']['form_data']) && is_array($contextData['last_submitted_booking']['form_data'])) {
+            return $contextData['last_submitted_booking'];
+        }
+
+        if (empty($conversation->customer_phone)) {
+            return null;
+        }
+
+        $prev = \App\Models\Appointment::where('company_id', $company->id)
+            ->where('customer_phone', $conversation->customer_phone)
+            ->latest('id')
+            ->first();
+
+        if (!$prev) {
+            return null;
+        }
+
+        $formData = is_array($prev->form_data) ? $prev->form_data : [];
+        if ($prev->customer_name && empty($formData['الاسم'])) {
+            $hasNameKey = false;
+            foreach ($formData as $k => $v) {
+                if (preg_match('/(اسم|name)/ui', $this->normalizeArabic((string) $k)) && trim((string) $v) !== '') {
+                    $hasNameKey = true;
+                    break;
+                }
+            }
+            if (!$hasNameKey) {
+                $formData['الاسم'] = $prev->customer_name;
+            }
+        }
+
+        if (empty($formData) && !$prev->appointment_date && !$prev->appointment_time) {
+            return null;
+        }
+
+        return [
+            'form_data' => $formData,
+            'parsed_date' => $prev->appointment_date?->toDateString(),
+            'parsed_time' => $prev->appointment_time,
+            'customer_name' => $prev->customer_name,
+        ];
+    }
+
+    /**
+     * Handle "البيانات سبق وأرفقتها لك" recall and confirmation during a new booking flow.
+     *
+     * @return array{reply: ?array, draft: array, context_data: array}
+     */
+    protected function handlePreviousDataRecallForNewBooking(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage,
+        string $normMsg,
+        array $contextData,
+        array $draft,
+        bool $isPreviousDataIntent
+    ): array {
+        $isYes = (bool) preg_match('/^(نعم|ايوه|ايوا|ايه|اي|اجل|اكيد|طبعا|صح|صحيح|تمام|موافق|طيب|اوكي|اوك|yes|ok|sure|confirm)$/ui', $normMsg);
+        $isNo = (bool) preg_match('/^(لا|غيرها|مو هي|لا غير|no|nope)$/ui', $normMsg);
+
+        if (!empty($contextData['pending_previous_data'])) {
+            $pending = $contextData['pending_previous_data'];
+            if ($isYes) {
+                unset($contextData['pending_previous_data']);
+                foreach (($pending['form_data'] ?? []) as $k => $v) {
+                    if (trim((string) $v) !== '' && empty($draft['collected'][$k])) {
+                        $draft['collected'][$k] = trim((string) $v);
+                    }
+                }
+                if (empty($draft['parsed_time']) && !empty($pending['parsed_time'])) {
+                    $draft['parsed_time'] = $pending['parsed_time'];
+                }
+                if (empty($draft['parsed_date']) && !empty($pending['parsed_date'])) {
+                    try {
+                        $tz = app(AppointmentBookingService::class)->getCompanyTimezone($company);
+                        $candDate = Carbon::parse((string) $pending['parsed_date'], $tz)->startOfDay();
+                        if ($candDate->gte(Carbon::now($tz)->startOfDay())) {
+                            $draft['parsed_date'] = $candDate->toDateString();
+                        }
+                    } catch (\Throwable) {
+                    }
+                }
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+
+                return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+            }
+
+            unset($contextData['pending_previous_data']);
+            if ($isNo) {
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+                return [
+                    'reply' => [
+                        'reply' => 'حسناً، تفضل بكتابة بياناتك الجديدة (الاسم وبقية الحقول المطلوبة) وسأسجّلها لك فوراً.',
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_previous_data_declined',
+                    ],
+                    'draft' => $draft,
+                    'context_data' => $contextData,
+                ];
+            }
+
+            return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+        }
+
+        if ($isPreviousDataIntent) {
+            $prev = $this->resolvePreviousCustomerBookingData($company, $conversation, $contextData);
+            if (!$prev) {
+                $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+                return [
+                    'reply' => [
+                        'reply' => 'لم أجد بيانات سابقة محفوظة لك لدينا. يرجى تزويدي ببياناتك الآن وسأسجّلها لك فوراً.',
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_previous_data_not_found',
+                    ],
+                    'draft' => $draft,
+                    'context_data' => $contextData,
+                ];
+            }
+
+            $contextData['pending_previous_data'] = $prev;
+            $contextData['booking_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+            $lines = [];
+            foreach (($prev['form_data'] ?? []) as $k => $v) {
+                if (trim((string) $v) !== '') {
+                    $lines[] = "• {$k}: **{$v}**";
+                }
+            }
+            if (!empty($prev['parsed_date'])) {
+                $lines[] = "• التاريخ السابق: **{$prev['parsed_date']}**";
+            }
+            if (!empty($prev['parsed_time'])) {
+                $lines[] = "• الوقت السابق: **{$prev['parsed_time']}**";
+            }
+
+            return [
+                'reply' => [
+                    'reply' => "هل تقصد هذه البيانات المسجّلة لدينا مسبقاً؟\n\n"
+                        . implode("\n", $lines)
+                        . "\n\nأرسل **«نعم»** لتأكيد المتابعة بها، أو اكتب البيانات الجديدة التي ترغب بتعديلها.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_confirm_previous_data',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
+        }
+
+        return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+    }
+
+    /**
+     * Handle partial or full modification of an existing active appointment.
+     */
+    protected function handleActiveAppointmentModification(
+        Company $company,
+        Conversation $conversation,
+        \App\Models\Appointment $existing,
+        string $incomingMessage,
+        string $rawTrim,
+        string $normMsg,
+        array $contextData,
+        AppointmentBookingService $bookingService,
+        string $tz,
+        ?\App\Models\Message $lastBotMessage,
+        bool $botOfferedModify,
+        bool $isPreviousDataIntent
+    ): array {
+        $schema = $bookingService->refreshSheetHeaders($company);
+        $customerFields = $schema['customer_fields'] ?? [];
+
+        $isYes = (bool) preg_match('/^(نعم|ايوه|ايوا|ايه|اي|اجل|اكيد|طبعا|صح|تمام|موافق|طيب|اوكي|اوك|yes|ok|sure)$/ui', $normMsg);
+        $isCancelModify = (bool) preg_match('/^(لا|تراجع|الغاء التعديل|خلاص|cancel|no)$/ui', $normMsg);
+
+        if ($isCancelModify && !empty($contextData['booking_modify'])) {
+            unset($contextData['booking_modify'], $contextData['pending_previous_data']);
+            $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+            return [
+                'reply' => "حسناً، تم الإبقاء على موعدك الحالي رقم **{$existing->booking_code}** دون تغيير.",
+                'conversation_state' => 'browsing',
+                'intent' => 'booking_modify_cancelled',
+            ];
+        }
+
+        // Handle "البيانات سبق وارفقتها لك" while modifying an existing appointment
+        if ($isPreviousDataIntent || !empty($contextData['pending_previous_data'])) {
+            if (!empty($contextData['pending_previous_data'])) {
+                $pending = $contextData['pending_previous_data'];
+                unset($contextData['pending_previous_data']);
+                if ($isYes) {
+                    $merged = array_merge(is_array($existing->form_data) ? $existing->form_data : [], $pending['form_data'] ?? []);
+                    $updateRes = $bookingService->updateAppointment(
+                        $existing,
+                        null,
+                        $pending['parsed_time'] ?? null,
+                        $merged,
+                        $pending['customer_name'] ?? null
+                    );
+                    unset($contextData['booking_modify']);
+                    $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+                    $updatedAppt = $updateRes['appointment'] ?? $existing->fresh();
+
+                    return [
+                        'reply' => "✅ **تم تحديث بيانات حجزك بنجاح!**\n\n" . implode("\n", $this->formatAppointmentDetailsLines($updatedAppt, $bookingService)),
+                        'conversation_state' => 'browsing',
+                        'intent' => 'appointment_modified',
+                    ];
+                }
+                $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+                return [
+                    'reply' => 'حسناً، أرسل لي البيانات الجديدة التي ترغب بتعديلها على موعدك.',
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_modify_prompt',
+                ];
+            }
+
+            $prev = $this->resolvePreviousCustomerBookingData($company, $conversation, $contextData);
+            if ($prev) {
+                $contextData['pending_previous_data'] = $prev;
+                $contextData['booking_modify'] = ['appointment_id' => $existing->id];
+                $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+                $lines = [];
+                foreach (($prev['form_data'] ?? []) as $k => $v) {
+                    if (trim((string) $v) !== '') {
+                        $lines[] = "• {$k}: **{$v}**";
+                    }
+                }
+
+                return [
+                    'reply' => "هل تقصد هذه البيانات المسجّلة لدينا مسبقاً؟\n\n"
+                        . implode("\n", $lines)
+                        . "\n\nأرسل **«نعم»** لتأكيدها على حجزك، أو اكتب ما تريد تعديله.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_confirm_previous_data',
+                ];
+            }
+        }
+
+        // Handle affirmative confirmation to a bot modification offer (e.g. "هل ترغب في تعديل... ليصبح المغرب بدلاً من العصر؟" -> "نعم")
+        $sourceTextForExtraction = $incomingMessage;
+        if ($isYes && $botOfferedModify) {
+            $prevCustMsg = $conversation->messages()
+                ->where('sender', 'customer')
+                ->orderByDesc('id')
+                ->skip(1)
+                ->first();
+            if ($prevCustMsg && trim((string) $prevCustMsg->message) !== '') {
+                $sourceTextForExtraction = (string) $prevCustMsg->message;
+            } elseif ($lastBotMessage) {
+                $botText = (string) $lastBotMessage->message;
+                if (preg_match('/ليصبح\s*(.+?)\s*(?:بدلاً|بدلا)/u', $botText, $bm)) {
+                    $sourceTextForExtraction = $bm[1];
+                } else {
+                    $sourceTextForExtraction = $botText;
+                }
+            }
+        }
+
+        // Extract only the changed fields (partial or full)
+        $cleanDraft = ['collected' => [], 'parsed_date' => null, 'parsed_time' => null, 'last_asked_field' => null];
+        $extracted = $this->extractBookingFieldsFromMessage(
+            $company,
+            $sourceTextForExtraction,
+            $customerFields,
+            $cleanDraft,
+            $bookingService,
+            $tz
+        );
+
+        $newDate = $extracted['parsed_date'];
+        $newTime = $extracted['parsed_time'];
+        $changedFields = $extracted['fields'] ?? [];
+
+        // If the customer replied with a single value while in booking_modify prompt, still support explicit single-field labels
+        $hasAnyChange = $newDate !== null || $newTime !== null || !empty($changedFields);
+        if (!$hasAnyChange) {
+            $contextData['booking_modify'] = [
+                'appointment_id' => $existing->id,
+                'updated_at' => Carbon::now()->toIso8601String(),
+            ];
+            $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+            $details = $this->formatAppointmentDetailsLines($existing, $bookingService);
+
+            return [
+                'reply' => "بالتأكيد! يمكنك تعديل حجزك الحالي جزئياً (مثل: «الوقت المغرب» أو «التاريخ بكرة» أو «الاسم ...») أو تعديل جميع البيانات معاً.\n\n"
+                    . implode("\n", $details)
+                    . "\n\nما هي التعديلات التي ترغب بإجرائها؟",
+                'conversation_state' => 'booking',
+                'intent' => 'booking_modify_prompt',
+            ];
+        }
+
+        $mergedFormData = is_array($existing->form_data) ? $existing->form_data : [];
+        foreach ($changedFields as $lbl => $val) {
+            if (trim((string) $val) !== '') {
+                $mergedFormData[$lbl] = trim((string) $val);
+            }
+        }
+
+        $newCustomerName = null;
+        foreach ($customerFields as $f) {
+            if ($f['type'] === 'time' && $newTime !== null) {
+                $mergedFormData[$f['label']] = $newTime;
+            }
+            if ($f['type'] === 'date' && $newDate !== null) {
+                $mergedFormData[$f['label']] = $newDate->toDateString();
+            }
+            if ($f['type'] === 'name' && !empty($changedFields[$f['label']])) {
+                $newCustomerName = trim((string) $changedFields[$f['label']]);
+            }
+        }
+
+        $updateRes = $bookingService->updateAppointment(
+            $existing,
+            $newDate,
+            $newTime,
+            $mergedFormData,
+            $newCustomerName
+        );
+
+        if (empty($updateRes['ok'])) {
+            if (($updateRes['reason'] ?? '') === 'day_full') {
+                $next = $updateRes['next_available'] ?? null;
+                $reqDateStr = $updateRes['requested_date']?->toDateString() ?? '';
+                $suggestNote = $next ? " أقرب يوم متاح هو **{$next['arabic_day']} ({$next['date_string']})**." : '';
+
+                return [
+                    'reply' => "نعتذر، اليوم المطلوب ({$reqDateStr}) غير متاح أو مكتمل العدد.{$suggestNote} يرجى اختيار يوم آخر للتعديل.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_modify_day_full',
+                ];
+            }
+
+            return [
+                'reply' => 'تعذر تعديل الموعد حالياً، يرجى المحاولة مرة أخرى.',
+                'conversation_state' => 'browsing',
+                'intent' => 'booking_modify_error',
+            ];
+        }
+
+        /** @var \App\Models\Appointment $updated */
+        $updated = $updateRes['appointment'];
+        unset($contextData['booking_modify'], $contextData['booking_draft'], $contextData['pending_previous_data']);
+        $contextData['last_intent'] = 'appointment_modified';
+        $contextData['last_submitted_booking'] = [
+            'form_data' => $updated->form_data ?? $mergedFormData,
+            'parsed_date' => $updated->appointment_date?->toDateString(),
+            'parsed_time' => $updated->appointment_time,
+            'customer_name' => $updated->customer_name,
+        ];
+        $conversation->update([
+            'conversation_state' => 'browsing',
+            'context_data' => $contextData,
+        ]);
+
+        return [
+            'reply' => "✅ **تم تعديل حجزك بنجاح!**\n\n"
+                . implode("\n", $this->formatAppointmentDetailsLines($updated, $bookingService)),
+            'conversation_state' => 'browsing',
+            'intent' => 'appointment_modified',
         ];
     }
 
@@ -2638,7 +3082,7 @@ class AiChatService
                 };
                 $lines[] = "- حجز العميل النشط المسجّل في النظام: كود ({$activeAppointment->booking_code}) | اليوم والتاريخ: {$apptDayName} ({$apptDateStr}) [{$relativeTag}]"
                     . ($activeAppointment->appointment_time ? " | الوقت: {$activeAppointment->appointment_time}" : '')
-                    . " | الدور: #{$activeAppointment->queue_number} | الحالة: {$activeAppointment->statusLabelArabic()}";
+                    . " | الدور: #{$activeAppointment->queue_number} | الحالة: {$activeAppointment->statusLabelArabic()} (يُسمح للعميل بتعديل الحجز جزئياً أو كلياً في أي وقت)";
             }
         }
 

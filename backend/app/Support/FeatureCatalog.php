@@ -60,6 +60,12 @@ class FeatureCatalog
                 'channels' => ['whatsapp', 'instagram'],
                 'modules' => ['appointments', 'complaints'],
             ],
+            'hotel' => [
+                'key' => 'hotel',
+                'label' => 'فنادق ومنتجعات وشقق فندقية',
+                'channels' => ['whatsapp', 'instagram', 'messenger'],
+                'modules' => ['appointments', 'complaints', 'leads'],
+            ],
             'store' => [
                 'key' => 'store',
                 'label' => 'متاجر إلكترونية ومبيعات',

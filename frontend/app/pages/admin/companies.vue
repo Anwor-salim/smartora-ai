@@ -219,15 +219,7 @@
             :class="modalTab === 'general' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
             @click="modalTab = 'general'"
           >
-            بيانات المنشأة والاشتراك
-          </button>
-          <button
-            type="button"
-            class="border-b-2 pb-2.5 transition"
-            :class="modalTab === 'features' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
-            @click="modalTab = 'features'"
-          >
-            المجال والصلاحيات
+            بيانات المنشأة والمميزات
           </button>
           <button
             type="button"
@@ -298,6 +290,75 @@
             </div>
           </div>
 
+          <!-- Industry & Features Card (always visible on Create & Edit) -->
+          <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-black text-[#181A1F]">المجال والمميزات المفعّلة للمنشأة</p>
+                <p class="text-[11px] text-slate-500">اختر مجال المنشأة لتطبيق المميزات الافتراضية تلقائياً، أو خصّصها يدوياً.</p>
+              </div>
+              <div class="flex items-center gap-1.5 text-[11px] font-extrabold">
+                <span class="rounded-full bg-sky-100 px-2.5 py-0.5 text-sky-700">
+                  {{ (companyForm.enabled_channels || []).length }} قنوات
+                </span>
+                <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-700">
+                  {{ (companyForm.enabled_modules || []).length }} وحدات
+                </span>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-2">
+              <button
+                v-for="ind in catalog.industries"
+                :key="ind.key"
+                type="button"
+                class="rounded-xl border px-3 py-1.5 text-xs font-extrabold transition"
+                :class="companyForm.industry_type === ind.key
+                  ? 'border-[#10B981] bg-[#10B981] text-white shadow-xs'
+                  : 'border-gray-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50'"
+                @click="selectIndustry(ind.key)"
+              >
+                {{ ind.label }}
+              </button>
+            </div>
+
+            <div class="space-y-2">
+              <p class="text-xs font-black text-slate-700">قنوات التواصل المتاحة</p>
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <label
+                  v-for="ch in catalog.channels"
+                  :key="ch.key"
+                  class="flex items-start gap-2.5 rounded-xl border bg-white p-3 cursor-pointer transition"
+                  :class="(companyForm.enabled_channels || []).includes(ch.key) ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
+                >
+                  <input v-model="companyForm.enabled_channels" :value="ch.key" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                  <div>
+                    <p class="text-xs font-extrabold text-[#181A1F]">{{ ch.label }}</p>
+                    <p class="text-[11px] text-slate-500">{{ ch.desc }}</p>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <p class="text-xs font-black text-slate-700">الوحدات الذكية والأتمتة</p>
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label
+                  v-for="mod in catalog.modules"
+                  :key="mod.key"
+                  class="flex items-start gap-2.5 rounded-xl border bg-white p-3 cursor-pointer transition"
+                  :class="(companyForm.enabled_modules || []).includes(mod.key) ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
+                >
+                  <input v-model="companyForm.enabled_modules" :value="mod.key" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                  <div>
+                    <p class="text-xs font-extrabold text-[#181A1F]">{{ mod.label }}</p>
+                    <p class="text-[11px] text-slate-500">{{ mod.desc }}</p>
+                  </div>
+                </label>
+              </div>
+            </div>
+          </div>
+
           <!-- Initial Manager Account (only on Create) -->
           <div v-if="!editingId" class="rounded-2xl border border-emerald-100 bg-emerald-50/40 p-4 space-y-3">
             <p class="text-xs font-black text-emerald-800">حساب تسجيل دخول مدير المنشأة</p>
@@ -314,64 +375,6 @@
                 <label class="mb-1 block text-xs font-extrabold text-slate-700">كلمة المرور *</label>
                 <input v-model="companyForm.user_password" type="password" dir="ltr" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
               </div>
-            </div>
-          </div>
-        </div>
-
-        <div v-else-if="modalTab === 'features'" class="space-y-4">
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <div class="flex-1">
-              <label class="mb-1 block text-xs font-extrabold text-slate-700">مجال نشاط المنشأة</label>
-              <select
-                v-model="companyForm.industry_type"
-                class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"
-                @change="applyIndustryPreset"
-              >
-                <option v-for="ind in catalog.industries" :key="ind.key" :value="ind.key">{{ ind.label }}</option>
-              </select>
-            </div>
-            <button
-              type="button"
-              class="rounded-xl bg-emerald-50 px-3.5 py-2.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100"
-              @click="applyIndustryPreset"
-            >
-              تطبيق قالب المجال
-            </button>
-          </div>
-
-          <div class="space-y-2">
-            <p class="text-xs font-black text-slate-700">صلاحيات قنوات التواصل</p>
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <label
-                v-for="ch in catalog.channels"
-                :key="ch.key"
-                class="flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition"
-                :class="(companyForm.enabled_channels || []).includes(ch.key) ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
-              >
-                <input v-model="companyForm.enabled_channels" :value="ch.key" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
-                <div>
-                  <p class="text-xs font-extrabold text-[#181A1F]">{{ ch.label }}</p>
-                  <p class="text-[11px] text-slate-500">{{ ch.desc }}</p>
-                </div>
-              </label>
-            </div>
-          </div>
-
-          <div class="space-y-2">
-            <p class="text-xs font-black text-slate-700">صلاحيات الوحدات والأتمتة الذكية</p>
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label
-                v-for="mod in catalog.modules"
-                :key="mod.key"
-                class="flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition"
-                :class="(companyForm.enabled_modules || []).includes(mod.key) ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
-              >
-                <input v-model="companyForm.enabled_modules" :value="mod.key" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
-                <div>
-                  <p class="text-xs font-extrabold text-[#181A1F]">{{ mod.label }}</p>
-                  <p class="text-[11px] text-slate-500">{{ mod.desc }}</p>
-                </div>
-              </label>
             </div>
           </div>
         </div>
@@ -526,7 +529,7 @@ const filters = ref({ search: '', status: 'all', whatsapp: '' })
 const pendingBadge = useState<number>('admin_pending_companies_badge', () => 0)
 
 const companyModalOpen = ref(false)
-const modalTab = ref<'general' | 'features' | 'ai'>('general')
+const modalTab = ref<'general' | 'ai'>('general')
 const editingId = ref<number | null>(null)
 const companyForm = ref<any>({})
 const catalog = ref<{ channels: any[]; modules: any[]; industries: any[] }>({ channels: [], modules: [], industries: [] })
@@ -595,7 +598,10 @@ const loadCompanies = async () => {
   }
 }
 
-const openCreateModal = () => {
+const openCreateModal = async () => {
+  if (!catalog.value.industries.length) {
+    await loadCatalog()
+  }
   editingId.value = null
   modalTab.value = 'general'
   const defaultPreset = catalog.value.industries.find(i => i.key === 'clinic')
@@ -777,6 +783,7 @@ const confirmDelete = async () => {
 const industryLabel = (key: string) =>
   catalog.value.industries.find(i => i.key === key)?.label || ({
     clinic: 'عيادات',
+    hotel: 'فنادق ومنتجعات',
     store: 'متاجر',
     restaurant: 'مطاعم',
     real_estate: 'عقارات',
@@ -797,6 +804,11 @@ const applyIndustryPreset = () => {
   if (!preset) return
   companyForm.value.enabled_channels = [...(preset.channels || [])]
   companyForm.value.enabled_modules = [...(preset.modules || [])]
+}
+
+const selectIndustry = (key: string) => {
+  companyForm.value.industry_type = key
+  applyIndustryPreset()
 }
 
 const loadCatalog = async () => {

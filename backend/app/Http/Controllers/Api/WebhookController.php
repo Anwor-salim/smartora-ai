@@ -750,6 +750,7 @@ class WebhookController extends Controller
                     'reply' => $fallbackReply,
                     'voice_error' => $tx['error'] ?? null,
                     'session' => $replySession,
+                    'customer_chat_id' => $customerChatId,
                     'sent' => $sentFallback,
                 ]);
             }

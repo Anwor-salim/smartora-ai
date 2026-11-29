@@ -255,10 +255,10 @@ class AudioTranscriptionService
                 $candidates[] = str_starts_with($configured, 'models/') ? $configured : ('models/' . $configured);
             }
             foreach ([
-                'models/gemini-2.5-flash',
-                'models/gemini-flash-latest',
-                'models/gemini-2.0-flash',
                 'models/gemini-flash-lite-latest',
+                'models/gemini-3.5-flash-lite',
+                'models/gemini-3.8-flash',
+                'models/gemini-flash-latest',
             ] as $fallbackModel) {
                 $candidates[] = $fallbackModel;
             }
@@ -268,7 +268,7 @@ class AudioTranscriptionService
 
             foreach ($models as $model) {
                 try {
-                    $response = Http::timeout(25)->post(
+                    $response = Http::timeout(12)->connectTimeout(4)->post(
                         "https://generativelanguage.googleapis.com/v1beta/{$model}:generateContent?key={$geminiKey}",
                         [
                             'contents' => [

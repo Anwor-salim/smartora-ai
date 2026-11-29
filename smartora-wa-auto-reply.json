@@ -44,7 +44,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({\n  session: $json.session,\n  company_whatsapp: $json.company_whatsapp,\n  customer_phone: $json.customer_phone,\n  customer_chatId: $json.customer_chatId,\n  raw_from: $json.raw_from,\n  customer_name: $json.customer_name,\n  message: $json.raw_message,\n  hasMedia: $json.hasMedia,\n  type: $json.type,\n  media_url: $json.media_url,\n  media_mimetype: $json.media_mimetype,\n  media_base64: $json.media_base64,\n  message_id: $json.message_id\n}) }}",
         "options": {
-          "timeout": 30000,
+          "timeout": 45000,
           "response": {
             "response": {
               "neverError": true

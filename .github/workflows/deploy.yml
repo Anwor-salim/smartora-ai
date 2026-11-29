@@ -34,6 +34,115 @@ jobs:
             cd /opt/smartora
             docker compose up -d --build app frontend
 
+            echo "=== 2b. Syncing WhatsApp n8n workflow (smartora-wa-tailoring-1) ==="
+            python3 - <<'PYEOF'
+            import datetime
+            import json
+            import os
+            import secrets
+            import shutil
+            import subprocess
+            import sys
+            import time
+
+            wf_id = "smartora-wa-tailoring-1"
+            src_path = "/opt/smartora/app/smartora-wa-auto-reply.json"
+            dst_path = "/opt/smartora/workflows/smartora-wa-auto-reply.json"
+
+            with open(src_path, "r", encoding="utf-8") as f:
+                src = json.load(f)
+
+            desired = {
+                "nodes": src.get("nodes", []),
+                "connections": src.get("connections", {}),
+                "settings": src.get("settings", {}),
+            }
+
+            query = f"SELECT json_build_object('nodes', nodes, 'connections', connections, 'settings', settings)::text FROM workflow_entity WHERE id = '{wf_id}';"
+            res = subprocess.run(
+                ["docker", "exec", "smartora-postgres", "psql", "-U", "smartora_user", "-d", "smartora_db", "-t", "-A", "-c", query],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            current_raw = res.stdout.strip()
+            if not current_raw:
+                print(f"Workflow {wf_id} not found in Postgres; skipping sync.")
+                sys.exit(0)
+
+            current = json.loads(current_raw)
+            if (
+                current.get("nodes") == desired["nodes"]
+                and current.get("connections") == desired["connections"]
+                and (current.get("settings") or {}) == desired["settings"]
+            ):
+                print("n8n workflow already up to date")
+                sys.exit(0)
+
+            os.makedirs("/opt/smartora/backups", exist_ok=True)
+            ts = datetime.datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+            backup_path = f"/opt/smartora/backups/workflow_{wf_id}.{ts}.json"
+            with open(backup_path, "w", encoding="utf-8") as bf:
+                json.dump(current, bf, ensure_ascii=False, indent=2)
+            print(f"Backed up previous workflow to {backup_path}")
+
+            os.makedirs("/opt/smartora/workflows", exist_ok=True)
+            shutil.copyfile(src_path, dst_path)
+
+            nodes_str = json.dumps(desired["nodes"], ensure_ascii=False)
+            conns_str = json.dumps(desired["connections"], ensure_ascii=False)
+            settings_str = json.dumps(desired["settings"], ensure_ascii=False)
+            combined = nodes_str + conns_str + settings_str
+
+            def make_tag(prefix: str) -> str:
+                while True:
+                    tag = f"${prefix}_{secrets.token_hex(4)}$"
+                    if tag not in combined:
+                        return tag
+
+            t_nodes = make_tag("SMARTORA_NODES")
+            t_conns = make_tag("SMARTORA_CONNS")
+            t_settings = make_tag("SMARTORA_SETTINGS")
+
+            sql = (
+                f"UPDATE workflow_entity "
+                f"SET nodes = {t_nodes}{nodes_str}{t_nodes}::json, "
+                f"connections = {t_conns}{conns_str}{t_conns}::json, "
+                f"settings = {t_settings}{settings_str}{t_settings}::json, "
+                f"\"updatedAt\" = NOW() "
+                f"WHERE id = '{wf_id}';\n"
+            )
+
+            subprocess.run(
+                ["docker", "exec", "-i", "smartora-postgres", "psql", "-U", "smartora_user", "-d", "smartora_db", "-v", "ON_ERROR_STOP=1"],
+                input=sql,
+                text=True,
+                check=True,
+            )
+            print(f"Updated {wf_id} in Postgres; restarting smartora-n8n...")
+
+            subprocess.run(["docker", "compose", "-f", "/opt/smartora/docker-compose.yml", "restart", "n8n"], check=True)
+            for _ in range(30):
+                hc = subprocess.run(
+                    ["docker", "inspect", "-f", "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}", "smartora-n8n"],
+                    capture_output=True,
+                    text=True,
+                )
+                status = hc.stdout.strip()
+                if status in ("healthy", "running"):
+                    r2 = subprocess.run(
+                        ["docker", "exec", "smartora-n8n", "wget", "-qO-", "http://127.0.0.1:5678/healthz"],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if r2.returncode == 0:
+                        print("smartora-n8n is healthy and responding")
+                        sys.exit(0)
+                time.sleep(2)
+            print("Timed out waiting for smartora-n8n healthz", file=sys.stderr)
+            sys.exit(1)
+            PYEOF
+
             echo "=== 3. Waiting for containers and verifying health ==="
             sleep 5
             docker compose ps app frontend

@@ -325,5 +325,45 @@ class ModularFeaturesAndAutomationTest extends TestCase
             ->assertJsonCount(2, 'complaints')
             ->assertJsonPath('complaints.0.customer_name', 'ناصر عمر')
             ->assertJsonPath('complaints.0.custom_fields.2.value', 'أمس الساعة 6 مساءً');
+
+        // 4. Reproduces exact screenshot case: customer with pre-filled conversation name sends
+        // "كيف ممكن اقدم شكوى" and "ابغا اقدم شكوى" — must ask for configured fields FIRST and NOT create a ticket prematurely
+        $this->actingAs($manager)
+            ->putJson('/api/company/complaints/settings', [
+                'collection_mode' => 'all_at_once',
+                'fields' => [
+                    ['key' => 'customer_name', 'label' => 'الاسم الكريم', 'required' => true],
+                    ['key' => 'subject', 'label' => 'عنوان المشكلة', 'required' => true, 'prompt' => 'مثال: تأخر الموعد أو مشكلة في الطلب'],
+                ],
+            ])
+            ->assertStatus(200);
+
+        $company->refresh();
+        $phone3 = '967771119966';
+        $ai->handleCustomerMessage($company, $phone3, 'مرحباً', 'whatsapp', 'انورسالم');
+
+        $f1 = $ai->handleCustomerMessage($company, $phone3, 'كيف ممكن اقدم شكوى');
+        $this->assertEquals('complaints_engine', $f1['engine']);
+        $this->assertEquals('complaint', $f1['conversation_state']);
+        $this->assertStringContainsString('الاسم الكريم', $f1['reply']);
+        $this->assertStringContainsString('عنوان المشكلة', $f1['reply']);
+        $this->assertEquals(0, Complaint::where('company_id', $company->id)->where('customer_phone', $phone3)->count());
+
+        $f2 = $ai->handleCustomerMessage($company, $phone3, 'ابغا اقدم شكوى');
+        $this->assertEquals('complaints_engine', $f2['engine']);
+        $this->assertEquals('complaint', $f2['conversation_state']);
+        $this->assertStringContainsString('الاسم الكريم', $f2['reply']);
+        $this->assertStringContainsString('عنوان المشكلة', $f2['reply']);
+        $this->assertEquals(0, Complaint::where('company_id', $company->id)->where('customer_phone', $phone3)->count());
+
+        // Customer now provides both fields -> ticket is created and saved!
+        $f3 = $ai->handleCustomerMessage($company, $phone3, "أنور سالم\nتأخر موعدي في العيادة");
+        $this->assertEquals('complaints_engine', $f3['engine']);
+        $this->assertStringContainsString('تم تسجيل تذكرتك', $f3['reply']);
+
+        $saved = Complaint::where('company_id', $company->id)->where('customer_phone', $phone3)->firstOrFail();
+        $this->assertEquals('أنور سالم', $saved->customer_name);
+        $this->assertEquals('تأخر موعدي في العيادة', $saved->subject);
+        $this->assertCount(2, $saved->custom_fields);
     }
 }

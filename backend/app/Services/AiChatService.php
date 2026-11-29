@@ -1473,7 +1473,7 @@ class AiChatService
             ];
         }
 
-        $isComplaintTrigger = (bool) preg_match('/(عندي شكوي|ابغي اشتكي|ابغا اشتكي|اريد اشتكي|ارفع شكوي|رفع شكوي|تقديم شكوي|فتح شكوي|تذكره شكوي|اشتكي|بشتكي|شكوي|منتج تالف|الطلب ناقص|تاخر الطلب|استرجاع|استبدال|سوء خدمه|complaint|report issue)/ui', $normMsg);
+        $isComplaintTrigger = (bool) preg_match('/(عندي شكوي|ابغي اشتكي|ابغا اشتكي|اريد اشتكي|اقدم شكوي|تقديم شكوي|ارفع شكوي|رفع شكوي|فتح شكوي|تذكره شكوي|اشتكي|بشتكي|شكوي|منتج تالف|الطلب ناقص|تاخر الطلب|استرجاع|استبدال|سوء خدمه|complaint|report issue)/ui', $normMsg);
 
         if (!$hasDraft && !$isComplaintTrigger) {
             return null;
@@ -1495,7 +1495,23 @@ class AiChatService
         $collectionMode = $cfg['collection_mode'];
         $welcomeMsg = $cfg['welcome_message'];
 
-        if ($hasDraft) {
+        $strippedTrigger = trim((string) preg_replace(
+            '/^(?:السلام\s+عليكم\s*|مرحبا\s*|اهلا\s*)?(?:كيف\s*|ممكن\s*)?(?:عندي\s*|ابغى\s*|ابغي\s*|ابغا\s*|اريد\s*|ممكن\s*)?(?:اقدم\s*|تقديم\s*|ارفع\s*|رفع\s*|فتح\s*|تفاصيل\s*)?(?:تذكرة\s*)?(?:الشكوى|شكوى|شكوي|أشتكي|اشتكي|بشتكي|complaint|report\s+issue)\s*[:\-،]?\s*/ui',
+            '',
+            $rawTrim
+        ));
+        $isBareTrigger = $isComplaintTrigger && $this->isBareComplaintIntent($normMsg);
+        $isFreshStart = !$hasDraft || $isBareTrigger;
+
+        if ($isFreshStart) {
+            unset($contextData['booking_draft']);
+            $draft = [
+                'values' => [],
+                'last_asked' => null,
+                'asked_overview' => false,
+                'updated_at' => Carbon::now()->toIso8601String(),
+            ];
+        } else {
             $draft = $contextData['complaint_draft'];
             if (!isset($draft['values']) || !is_array($draft['values'])) {
                 $draft['values'] = [];
@@ -1506,37 +1522,23 @@ class AiChatService
                     $draft['values']['customer_name'] = $draft['name'];
                 }
             }
-        } else {
-            $draft = [
-                'values' => [],
-                'last_asked' => null,
-                'asked_overview' => false,
-                'updated_at' => Carbon::now()->toIso8601String(),
-            ];
         }
 
-        // Pre-fill customer name if known and configured in fields
+        // Only auto-fill customer name when using default (non-customized) complaint fields
         $hasNameField = collect($fields)->contains(fn ($f) => $f['key'] === 'customer_name');
-        if ($hasNameField && empty($draft['values']['customer_name'])) {
+        if (!($cfg['is_customized'] ?? false) && $hasNameField && empty($draft['values']['customer_name'])) {
             $knownName = $this->resolveKnownCustomerName($conversation);
             if ($knownName) {
                 $draft['values']['customer_name'] = $knownName;
             }
         }
 
-        if ($hasDraft && empty($draft['values']) && $this->isBookingGreetingMessage($normMsg)) {
+        if ($hasDraft && !$isFreshStart && empty($draft['values']) && $this->isBookingGreetingMessage($normMsg)) {
             unset($contextData['complaint_draft']);
             $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
 
             return null;
         }
-
-        $strippedTrigger = trim((string) preg_replace(
-            '/^(?:السلام\s+عليكم\s*|مرحبا\s*|اهلا\s*)?(?:عندي\s*|ابغى\s*|ابغي\s*|ابغا\s*|اريد\s*|ممكن\s*)?(?:ارفع\s*|رفع\s*|تقديم\s*|فتح\s*|تفاصيل\s*)?(?:تذكرة\s*)?(?:الشكوى|شكوى|شكوي|أشتكي|اشتكي|بشتكي|complaint|report\s+issue)\s*[:\-،]?\s*/ui',
-            '',
-            $rawTrim
-        ));
-        $isBareTrigger = $isComplaintTrigger && mb_strlen($strippedTrigger) < 6;
 
         $missingBefore = array_values(array_filter(
             $fields,
@@ -1545,13 +1547,18 @@ class AiChatService
 
         $textToParse = ($isComplaintTrigger && $strippedTrigger !== '') ? $strippedTrigger : $rawTrim;
 
-        if (!$hasDraft) {
+        if ($isFreshStart) {
             $extracted = $this->extractComplaintFieldsFromMessage($rawTrim, $fields, $missingBefore, false);
             foreach ($extracted as $k => $v) {
                 $draft['values'][$k] = $v;
             }
 
-            if (empty($extracted) && !$isBareTrigger && mb_strlen($strippedTrigger) >= 12) {
+            if (
+                !($cfg['is_customized'] ?? false)
+                && empty($extracted)
+                && !$isBareTrigger
+                && mb_strlen($strippedTrigger) >= 12
+            ) {
                 $hasDetailsField = collect($fields)->contains(fn ($f) => $f['key'] === 'details');
                 $hasSubjectField = collect($fields)->contains(fn ($f) => $f['key'] === 'subject');
 
@@ -1577,7 +1584,7 @@ class AiChatService
                 && !empty($draft['last_asked'])
                 && trim((string) ($draft['values'][$draft['last_asked']] ?? '')) === ''
             ) {
-                $draft['values'][$draft['last_asked']] = $textToStore = ($isComplaintTrigger && $strippedTrigger !== '')
+                $draft['values'][$draft['last_asked']] = ($isComplaintTrigger && $strippedTrigger !== '')
                     ? $strippedTrigger
                     : $rawTrim;
             }
@@ -1595,19 +1602,18 @@ class AiChatService
 
             $welcome = $welcomeMsg !== '' ? $welcomeMsg : "نأسف جداً لأي إزعاج واجهته مع **{$company->name}**.";
 
-            if (!$hasDraft && $collectionMode === 'all_at_once' && count($missingRequired) > 1) {
+            if ($isFreshStart && $collectionMode === 'all_at_once') {
                 $draft['asked_overview'] = true;
                 $listLines = array_map(
-                    fn ($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " _({$f['prompt']})_" : ''),
+                    fn ($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
                     $missingRequired
                 );
                 $reply = $welcome . "\nلفتح تذكرة الشكوى، يرجى تزويدي بالمعلومات التالية:\n"
-                    . implode("\n", $listLines)
-                    . "\n\n_(يمكنك كتابتها في رسالة واحدة أو الإجابة عليها خطوة بخطوة)_";
+                    . implode("\n", $listLines);
             } else {
                 $draft['asked_overview'] = false;
-                $prefix = !$hasDraft ? ($welcome . "\n") : 'شكراً لك. ';
-                $promptHint = !empty($nextField['prompt']) ? "\n_({$nextField['prompt']})_" : '';
+                $prefix = $isFreshStart ? ($welcome . "\n") : 'شكراً لك. ';
+                $promptHint = !empty($nextField['prompt']) ? "\n({$nextField['prompt']})" : '';
                 $reply = "{$prefix}يرجى تزويدي بـ **{$nextField['label']}** للمتابعة.{$promptHint}";
             }
 
@@ -1701,6 +1707,28 @@ class AiChatService
             'conversation_state' => 'browsing',
             'intent' => 'complaint_created',
         ];
+    }
+
+    /**
+     * Detect intent-only complaint phrases ("كيف ممكن اقدم شكوى", "ابغا اقدم شكوى", "عندي شكوى")
+     * that carry no actual complaint details yet.
+     */
+    protected function isBareComplaintIntent(string $normMsg): bool
+    {
+        $filler = [
+            'السلام', 'عليكم', 'مرحبا', 'اهلا', 'لو', 'سمحت', 'من', 'فضلك',
+            'كيف', 'ممكن', 'ابي', 'ابغي', 'ابغا', 'اريد', 'ودي', 'بدي', 'محتاج', 'احتاج', 'عندي',
+            'اقدم', 'تقديم', 'ارفع', 'رفع', 'اسجل', 'تسجيل', 'افتح', 'فتح', 'اعمل', 'اسوي',
+            'اشتكي', 'بشتكي', 'شكوي', 'الشكوي', 'تذكره', 'تفاصيل', 'مشكله',
+            'علي', 'الي', 'في', 'عن', 'لكم', 'عندكم', 'يا', 'هلا',
+            'complaint', 'report', 'issue', 'submit', 'open', 'ticket', 'how', 'can', 'i', 'want', 'to', 'a', 'an',
+        ];
+
+        $tokens = preg_split('/\s+/u', trim($normMsg), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $remaining = array_values(array_diff($tokens, $filler));
+        $joined = implode(' ', $remaining);
+
+        return mb_strlen($joined) < 8 || count($remaining) < 2;
     }
 
     /**

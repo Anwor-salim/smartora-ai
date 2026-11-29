@@ -188,6 +188,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::put('/whatsapp/numbers', [CompanyChannelsController::class, 'saveWhatsappNumbers']);
             Route::post('/whatsapp/meta', [CompanyChannelsController::class, 'saveMetaCredentials']);
             Route::post('/whatsapp/test', [CompanyChannelsController::class, 'sendWhatsappTestMessage']);
+            Route::post('/whatsapp/test-voice', [CompanyChannelsController::class, 'testVoiceNote']);
 
             Route::get('/instagram', [CompanyChannelsController::class, 'instagramStatus']);
             Route::post('/instagram/credentials', [CompanyChannelsController::class, 'saveInstagramCredentials']);

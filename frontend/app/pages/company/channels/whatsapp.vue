@@ -150,12 +150,116 @@
           </button>
         </div>
       </div>
+
+      <!-- Voice Notes Understanding & Live Tester -->
+      <div class="rounded-2xl border border-gray-100 bg-white p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-[#10B981]">
+              <Mic class="h-5 w-5" />
+            </div>
+            <div>
+              <h3 class="text-base font-black text-[#181A1F]">فهم الرسائل الصوتية (اختبار مباشر)</h3>
+              <p class="text-xs text-slate-500">تحويل بصمات الصوت الواردة من عملاء الواتساب إلى نص تلقائياً وتمريرها للذكاء الاصطناعي.</p>
+            </div>
+          </div>
+
+          <UiStatusBadge
+            v-if="!hasModule('voice_notes')"
+            label="مقفلة 🔒"
+            tone="slate"
+            dot
+          />
+          <UiStatusBadge
+            v-else
+            :label="state.voice_engine_ready ? 'جاهز للتحليل الصوتي' : 'يلزم مفتاح Gemini أو OpenAI في الإعدادات'"
+            :tone="state.voice_engine_ready ? 'emerald' : 'amber'"
+            dot
+          />
+        </div>
+
+        <div v-if="!hasModule('voice_notes')" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 p-4 text-xs">
+          <span class="font-bold text-slate-600">ميزة فهم الرسائل الصوتية غير مفعّلة لهذه المنشأة حالياً.</span>
+          <NuxtLink to="/company/addons" class="rounded-xl bg-[#10B981] px-4 py-2 font-black text-white hover:bg-[#059669]">
+            طلب تفعيل الميزة
+          </NuxtLink>
+        </div>
+
+        <div v-else class="space-y-4">
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رفع ملف صوتي للاختبار (OGG / MP3 / M4A / WAV)</label>
+              <input
+                ref="voiceFileInput"
+                type="file"
+                accept="audio/*"
+                class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2 text-xs font-bold text-slate-700 file:ml-3 file:rounded-lg file:border-0 file:bg-emerald-50 file:px-3 file:py-1.5 file:text-xs file:font-extrabold file:text-emerald-700"
+                @change="onVoiceFileChange"
+              />
+            </div>
+
+            <div class="flex flex-col justify-end">
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">أو سجل رسالة صوتية من الميكروفون</label>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  v-if="!isRecording"
+                  type="button"
+                  class="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100"
+                  @click="startVoiceRecording"
+                >
+                  <Mic class="h-4 w-4" />
+                  <span>بدء التسجيل الصوتي</span>
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-black text-white animate-pulse"
+                  @click="stopVoiceRecording"
+                >
+                  <Square class="h-3.5 w-3.5 fill-current" />
+                  <span>إيقاف التسجيل</span>
+                </button>
+                <span v-if="selectedVoiceName" class="truncate text-xs font-bold text-slate-600">{{ selectedVoiceName }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              :disabled="!selectedVoiceFile || testingVoice"
+              class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white transition hover:bg-[#059669] disabled:opacity-50"
+              @click="submitVoiceTest"
+            >
+              <Upload class="h-4 w-4" />
+              <span>{{ testingVoice ? 'جاري التحليل والرد...' : 'تحليل الصوت واختبار رد البوت' }}</span>
+            </button>
+          </div>
+
+          <div v-if="voiceTestResult" class="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-black text-emerald-800">نتيجة التحليل الصوتي</span>
+              <span v-if="voiceTestResult.engine" class="rounded-lg bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-slate-600">
+                {{ voiceTestResult.engine }} {{ voiceTestResult.model ? `(${voiceTestResult.model})` : '' }}
+              </span>
+            </div>
+            <div>
+              <p class="font-bold text-slate-500">النص المستخرج من الصوت:</p>
+              <p class="mt-1 rounded-xl bg-white p-3 text-sm font-bold text-[#181A1F]">{{ voiceTestResult.transcribed_text }}</p>
+            </div>
+            <div v-if="voiceTestResult.ai_reply">
+              <p class="font-bold text-slate-500">رد البوت الذكي على الرسالة:</p>
+              <p class="mt-1 whitespace-pre-line rounded-xl bg-white p-3 text-sm text-slate-700">{{ voiceTestResult.ai_reply }}</p>
+            </div>
+          </div>
+        </div>
+      </div>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { QrCode, ShieldCheck } from 'lucide-vue-next'
+import { QrCode, ShieldCheck, Mic, Square, Upload } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
@@ -163,6 +267,7 @@ definePageMeta({
 })
 
 const { request, extractErrorMessage } = useApi()
+const { hasModule } = useAuth()
 const toast = useToast()
 
 const loading = ref(true)
@@ -170,6 +275,15 @@ const state = ref<any>({})
 const numbersForm = ref({ whatsapp_number: '', support_phone: '' })
 const metaForm = ref({ meta_phone_number_id: '', meta_waba_id: '', meta_access_token: '', meta_verify_token: '' })
 const testForm = ref({ phone: '', message: 'مرحباً، هذه رسالة تجريبية من نظام سمارتورا!' })
+
+const voiceFileInput = ref<HTMLInputElement | null>(null)
+const selectedVoiceFile = ref<File | null>(null)
+const selectedVoiceName = ref('')
+const testingVoice = ref(false)
+const voiceTestResult = ref<any>(null)
+const isRecording = ref(false)
+let mediaRecorder: MediaRecorder | null = null
+let recordedChunks: Blob[] = []
 
 const applyPayload = (res: any) => {
   state.value = res
@@ -260,6 +374,71 @@ const sendTest = async () => {
     toast.success(res.message)
   } catch (err: any) {
     toast.error('فشل الإرسال', extractErrorMessage(err))
+  }
+}
+
+const onVoiceFileChange = (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0] || null
+  selectedVoiceFile.value = file
+  selectedVoiceName.value = file ? file.name : ''
+  voiceTestResult.value = null
+}
+
+const startVoiceRecording = async () => {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    toast.error('غير مدعوم', 'متصفحك لا يدعم تسجيل الصوت مباشرة، يمكنك رفع ملف صوتي جاهز.')
+    return
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    recordedChunks = []
+    mediaRecorder = new MediaRecorder(stream)
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) recordedChunks.push(e.data)
+    }
+    mediaRecorder.onstop = () => {
+      stream.getTracks().forEach(t => t.stop())
+      const mime = mediaRecorder?.mimeType || 'audio/webm'
+      const ext = mime.includes('ogg') ? 'ogg' : 'webm'
+      const blob = new Blob(recordedChunks, { type: mime })
+      const file = new File([blob], `voice-test.${ext}`, { type: mime })
+      selectedVoiceFile.value = file
+      selectedVoiceName.value = `${file.name} (${Math.max(1, Math.round(blob.size / 1024))} KB)`
+      voiceTestResult.value = null
+    }
+    mediaRecorder.start()
+    isRecording.value = true
+  } catch {
+    toast.error('تعذر الوصول للميكروفون', 'تأكد من منح صلاحية الميكروفون في المتصفح.')
+  }
+}
+
+const stopVoiceRecording = () => {
+  if (mediaRecorder && isRecording.value) {
+    mediaRecorder.stop()
+  }
+  isRecording.value = false
+}
+
+const submitVoiceTest = async () => {
+  if (!selectedVoiceFile.value) return
+  testingVoice.value = true
+  voiceTestResult.value = null
+  try {
+    const fd = new FormData()
+    fd.append('audio', selectedVoiceFile.value)
+    fd.append('run_ai', '1')
+    const res = await request<any>('/company/channels/whatsapp/test-voice', {
+      method: 'POST',
+      body: fd,
+    })
+    voiceTestResult.value = res
+    toast.success(res.message)
+  } catch (err: any) {
+    toast.error('فشل تحليل الصوت', extractErrorMessage(err))
+  } finally {
+    testingVoice.value = false
   }
 }
 

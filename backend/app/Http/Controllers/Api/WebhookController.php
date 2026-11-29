@@ -703,16 +703,38 @@ class WebhookController extends Controller
                 ], $autoSendViaWaha ? 200 : 400);
             }
 
-            $tx = app(AudioTranscriptionService::class)->transcribeFromWaha(
-                $company,
-                $audioMedia['url'],
-                $audioMedia['mimetype'] ?? null
-            );
+            $transcriber = app(AudioTranscriptionService::class);
+            if (!empty($audioMedia['base64'])) {
+                $tx = $transcriber->transcribeFromBase64(
+                    $company,
+                    $audioMedia['base64'],
+                    $audioMedia['mimetype'] ?? null
+                );
+            } elseif (!empty($audioMedia['url'])) {
+                $tx = $transcriber->transcribeFromWaha(
+                    $company,
+                    $audioMedia['url'],
+                    $audioMedia['mimetype'] ?? null
+                );
+            } else {
+                $tx = $transcriber->fetchAndTranscribeWahaMessage(
+                    $company,
+                    $replySession,
+                    $customerChatId,
+                    (string) ($audioMedia['message_id'] ?? ''),
+                    $audioMedia['mimetype'] ?? null
+                );
+            }
 
             if (!empty($tx['success']) && !empty($tx['text'])) {
                 $messageText = $tx['text'];
                 $isVoiceNote = true;
             } else {
+                Log::warning("Inbound WhatsApp voice note could not be transcribed for company {$company->id}", [
+                    'session' => $replySession,
+                    'customer_phone' => $customerPhone,
+                    'error' => $tx['error'] ?? null,
+                ]);
                 $fallbackReply = 'عذراً، لم أتمكن من سماع الرسالة الصوتية بوضوح. يرجى كتابة رسالتك نصياً وسأخدمك فوراً.';
                 $sentFallback = null;
                 if ($autoSendViaWaha) {
@@ -726,6 +748,7 @@ class WebhookController extends Controller
                 return response()->json([
                     'status' => 'voice_unreadable',
                     'reply' => $fallbackReply,
+                    'voice_error' => $tx['error'] ?? null,
                     'session' => $replySession,
                     'sent' => $sentFallback,
                 ]);
@@ -1006,7 +1029,7 @@ class WebhookController extends Controller
     }
 
     /**
-     * Detect an inbound WAHA audio / voice-note (ptt) attachment and return its URL + MIME type.
+     * Detect an inbound WAHA audio / voice-note (ptt) attachment and return its URL, base64 data, or messageId + MIME type.
      */
     protected function extractWahaAudioMedia(Request $request, array $payload): ?array
     {
@@ -1014,6 +1037,15 @@ class WebhookController extends Controller
             $request->input('media_url')
             ?? ($payload['media']['url'] ?? '')
             ?: ($payload['mediaUrl'] ?? '')
+        ));
+        $mediaBase64 = trim((string) (
+            $request->input('media_base64')
+            ?? ($payload['media']['data'] ?? '')
+        ));
+        $messageId = trim((string) (
+            $request->input('message_id')
+            ?? ($payload['id'] ?? '')
+            ?: ($payload['_data']['key']['id'] ?? '')
         ));
         $mimeType = trim((string) (
             $request->input('media_mimetype')
@@ -1028,13 +1060,13 @@ class WebhookController extends Controller
         $hasAudioNode = !empty($payload['_data']['message']['audioMessage']) || in_array($msgType, ['ptt', 'audio'], true);
         $isAudioMime = str_starts_with(strtolower($mimeType), 'audio/');
 
-        if ($mediaUrl !== '' && ($hasAudioNode || $isAudioMime || ($payload['hasMedia'] ?? false) || $request->boolean('hasMedia'))) {
-            if ($hasAudioNode || $isAudioMime) {
-                return [
-                    'url' => $mediaUrl,
-                    'mimetype' => $mimeType !== '' ? $mimeType : 'audio/ogg',
-                ];
-            }
+        if (($hasAudioNode || $isAudioMime) && ($mediaUrl !== '' || $mediaBase64 !== '' || $messageId !== '')) {
+            return [
+                'url' => $mediaUrl,
+                'base64' => $mediaBase64,
+                'message_id' => $messageId,
+                'mimetype' => $mimeType !== '' ? $mimeType : 'audio/ogg',
+            ];
         }
 
         return null;

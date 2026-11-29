@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Services\AiChatService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
@@ -383,5 +384,175 @@ class AdvancedAutomationFeaturesTest extends TestCase
                 ->where('title', 'like', '%تنبيه تقييم منخفض (2/5)%')
                 ->exists()
         );
+    }
+
+    public function test_voice_note_supports_base64_on_demand_download_and_gemini_model_fallback(): void
+    {
+        $company = Company::create([
+            'name' => 'عيادة الذكاء الصوتي',
+            'slug' => 'voice-ai-clinic',
+            'industry_type' => 'clinic',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['voice_notes'],
+            'whatsapp_provider' => 'waha',
+            'whatsapp_session_status' => 'connected',
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => [
+                'gemini_api_key' => 'AIzaFakeVoiceKey1234567890123456',
+            ],
+        ]);
+
+        Http::fake(function (\Illuminate\Http\Client\Request $request) {
+            $url = $request->url();
+
+            if (str_contains($url, 'downloadMedia=true')) {
+                return Http::response([
+                    'media' => [
+                        'data' => base64_encode('ON_DEMAND_OGG_BYTES'),
+                        'mimetype' => 'audio/oga',
+                    ],
+                ], 200);
+            }
+
+            if (str_contains($url, '/api/files/')) {
+                return Http::response('REWRITTEN_OGG_BYTES', 200, ['Content-Type' => 'audio/ogg']);
+            }
+
+            if (str_contains($url, 'gemini-2.5-flash')) {
+                return Http::response(['error' => ['message' => 'Model not found']], 404);
+            }
+
+            if (str_contains($url, 'generativelanguage.googleapis.com')) {
+                return Http::response([
+                    'candidates' => [
+                        [
+                            'content' => [
+                                'parts' => [
+                                    ['text' => 'ما هي ساعات العمل لديكم؟'],
+                                ],
+                            ],
+                        ],
+                    ],
+                ], 200);
+            }
+
+            if (str_contains($url, '/api/sendText')) {
+                return Http::response(['id' => 'sent_ok'], 200);
+            }
+
+            return Http::response([], 404);
+        });
+
+        // 1. Rewritten 0.0.0.0 URL + Gemini 2.5-flash 404 fallback to gemini-flash-latest
+        $this->postJson('/api/webhook/waha', [
+            'event' => 'message',
+            'session' => "company_{$company->id}",
+            'payload' => [
+                'from' => '967771000301@c.us',
+                'fromMe' => false,
+                'hasMedia' => true,
+                'type' => 'ptt',
+                'media' => [
+                    'url' => 'http://0.0.0.0:3000/api/files/voice_zero.oga',
+                    'mimetype' => 'audio/ogg; codecs=opus',
+                ],
+            ],
+        ])->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('transcribed_voice', 'ما هي ساعات العمل لديكم؟');
+
+        // 2. Direct base64 media.data payload (e.g. forwarded by n8n)
+        $this->postJson('/api/webhook/whatsapp', [
+            'session' => "company_{$company->id}",
+            'customer_phone' => '967771000302',
+            'customer_chatId' => '967771000302@c.us',
+            'hasMedia' => true,
+            'type' => 'ptt',
+            'media_mimetype' => 'audio/oga',
+            'media_base64' => base64_encode('INLINE_AUDIO_BYTES'),
+        ])->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('transcribed_voice', 'ما هي ساعات العمل لديكم؟');
+
+        // 3. On-demand download via message_id when media.url is absent
+        $this->postJson('/api/webhook/waha', [
+            'event' => 'message',
+            'session' => "company_{$company->id}",
+            'payload' => [
+                'id' => 'MSG_ON_DEMAND_1',
+                'from' => '967771000303@c.us',
+                'fromMe' => false,
+                'hasMedia' => true,
+                'type' => 'ptt',
+            ],
+        ])->assertStatus(200)
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('transcribed_voice', 'ما هي ساعات العمل لديكم؟');
+    }
+
+    public function test_whatsapp_voice_test_endpoint_respects_permission_and_transcribes_upload(): void
+    {
+        $company = Company::create([
+            'name' => 'شركة الاختبار الصوتي',
+            'slug' => 'voice-endpoint-co',
+            'industry_type' => 'store',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['orders'],
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => [
+                'gemini_api_key' => 'AIzaFakeVoiceKey1234567890123456',
+            ],
+        ]);
+
+        $manager = User::create([
+            'company_id' => $company->id,
+            'name' => 'المدير',
+            'email' => 'voice-mgr@smartora.test',
+            'password' => Hash::make('secret123'),
+            'role' => 'company_admin',
+            'status' => 'active',
+        ]);
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [
+                    [
+                        'content' => [
+                            'parts' => [
+                                ['text' => 'مرحباً أريد طلب منتج'],
+                            ],
+                        ],
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $audioFile = UploadedFile::fake()->createWithContent('sample.ogg', 'FAKE_VOICE_OGG');
+
+        // Locked when voice_notes module is disabled
+        $this->actingAs($manager)
+            ->post('/api/company/channels/whatsapp/test-voice', ['audio' => $audioFile], ['Accept' => 'application/json'])
+            ->assertStatus(403)
+            ->assertJsonPath('feature_locked', true);
+
+        // Unlocked when voice_notes module is enabled
+        $company->enableFeature('module', 'voice_notes');
+
+        $audioFile2 = UploadedFile::fake()->createWithContent('sample2.ogg', 'FAKE_VOICE_OGG_2');
+
+        $this->actingAs($manager)
+            ->post('/api/company/channels/whatsapp/test-voice', [
+                'audio' => $audioFile2,
+                'run_ai' => 1,
+            ], ['Accept' => 'application/json'])
+            ->assertStatus(200)
+            ->assertJsonPath('transcribed_text', 'مرحباً أريد طلب منتج')
+            ->assertJsonPath('engine', 'gemini');
     }
 }

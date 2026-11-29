@@ -17,6 +17,56 @@ class AudioTranscriptionService
     }
 
     /**
+     * Check whether the company or platform has a speech-to-text API key configured.
+     */
+    public function hasConfiguredEngine(Company $company): bool
+    {
+        $gemini = $this->resolveApiKey('GEMINI_API_KEY', $company->settings['gemini_api_key'] ?? null);
+        $openai = $this->resolveApiKey('OPENAI_API_KEY', $company->settings['openai_api_key'] ?? null);
+
+        return $gemini !== null || $openai !== null;
+    }
+
+    /**
+     * Normalize audio MIME types (strip codec params and map WhatsApp aliases to standard MIME types).
+     */
+    public function normalizeMimeType(?string $mimeType): string
+    {
+        $clean = strtolower(trim(explode(';', (string) $mimeType)[0]));
+
+        return match ($clean) {
+            'audio/oga', 'audio/opus', 'application/ogg' => 'audio/ogg',
+            'audio/x-m4a', 'audio/m4a' => 'audio/mp4',
+            'audio/mp3' => 'audio/mpeg',
+            'audio/x-wav' => 'audio/wav',
+            default => str_starts_with($clean, 'audio/') ? $clean : 'audio/ogg',
+        };
+    }
+
+    /**
+     * Decode a raw base64 (or data-URI) audio payload and transcribe it.
+     */
+    public function transcribeFromBase64(Company $company, string $base64Data, ?string $mimeType = null): array
+    {
+        $raw = trim($base64Data);
+        if ($raw === '') {
+            return ['success' => false, 'text' => null, 'error' => 'Empty base64 audio payload'];
+        }
+
+        if (preg_match('#^data:([^;]+);base64,(.*)$#is', $raw, $m)) {
+            $mimeType = $mimeType ?: $m[1];
+            $raw = $m[2];
+        }
+
+        $decoded = base64_decode($raw, true);
+        if ($decoded === false || $decoded === '') {
+            return ['success' => false, 'text' => null, 'error' => 'Invalid base64 audio payload'];
+        }
+
+        return $this->transcribeAudioBytes($company, $decoded, $this->normalizeMimeType($mimeType));
+    }
+
+    /**
      * Download an inbound WAHA audio/voice-note attachment and transcribe it to text.
      */
     public function transcribeFromWaha(Company $company, string $mediaUrl, ?string $mimeType = null): array
@@ -32,7 +82,7 @@ class AudioTranscriptionService
         $resolvedUrl = $mediaUrl;
         if (str_starts_with($mediaUrl, '/')) {
             $resolvedUrl = $wahaBase . $mediaUrl;
-        } elseif (preg_match('#^https?://(?:localhost|127\.0\.0\.1)(:\d+)?(/.*)$#i', $mediaUrl, $m)) {
+        } elseif (preg_match('#^https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(/.*)$#i', $mediaUrl, $m)) {
             $resolvedUrl = $wahaBase . ($m[2] ?? '');
         }
 
@@ -42,6 +92,13 @@ class AudioTranscriptionService
                 ->get($resolvedUrl);
 
             if (!$response->successful() || $response->body() === '') {
+                $preview = mb_substr($response->body(), 0, 200);
+                Log::warning("WAHA audio download failed for company {$company->id}", [
+                    'url' => $resolvedUrl,
+                    'status' => $response->status(),
+                    'body' => $preview,
+                ]);
+
                 return [
                     'success' => false,
                     'text' => null,
@@ -49,13 +106,77 @@ class AudioTranscriptionService
                 ];
             }
 
-            $detectedMime = $mimeType
-                ?: $response->header('Content-Type')
-                ?: 'audio/ogg';
+            $detectedMime = $this->normalizeMimeType(
+                $mimeType ?: $response->header('Content-Type') ?: 'audio/ogg'
+            );
 
             return $this->transcribeAudioBytes($company, $response->body(), $detectedMime);
         } catch (\Throwable $e) {
             Log::warning("WAHA audio download/transcription error for company {$company->id}: " . $e->getMessage());
+
+            return ['success' => false, 'text' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Fetch and download media on demand from WAHA by session, chatId, and messageId.
+     */
+    public function fetchAndTranscribeWahaMessage(
+        Company $company,
+        string $session,
+        string $chatId,
+        string $messageId,
+        ?string $mimeType = null
+    ): array {
+        $session = trim($session);
+        $chatId = trim($chatId);
+        $messageId = trim($messageId);
+        if ($session === '' || $chatId === '' || $messageId === '') {
+            return ['success' => false, 'text' => null, 'error' => 'Missing WAHA message identifiers'];
+        }
+
+        $wahaBase = rtrim((string) env('WAHA_API_URL', 'http://smartora-waha:3000'), '/');
+        $wahaKey = (string) env('WAHA_API_KEY', 'smartora_secret_api_key_2026');
+        $url = sprintf(
+            '%s/api/%s/chats/%s/messages/%s?downloadMedia=true',
+            $wahaBase,
+            rawurlencode($session),
+            rawurlencode($chatId),
+            rawurlencode($messageId)
+        );
+
+        try {
+            $res = Http::timeout(20)
+                ->withHeaders([
+                    'X-Api-Key' => $wahaKey,
+                    'Accept' => 'application/json',
+                ])
+                ->get($url);
+
+            if (!$res->successful()) {
+                Log::warning("WAHA on-demand media fetch failed for company {$company->id}", [
+                    'url' => $url,
+                    'status' => $res->status(),
+                ]);
+
+                return ['success' => false, 'text' => null, 'error' => 'WAHA media fetch HTTP ' . $res->status()];
+            }
+
+            $data = $res->json() ?? [];
+            $fetchedMime = $mimeType
+                ?: ($data['media']['mimetype'] ?? $data['_data']['message']['audioMessage']['mimetype'] ?? 'audio/ogg');
+
+            if (!empty($data['media']['data']) && is_string($data['media']['data'])) {
+                return $this->transcribeFromBase64($company, $data['media']['data'], $fetchedMime);
+            }
+
+            if (!empty($data['media']['url']) && is_string($data['media']['url'])) {
+                return $this->transcribeFromWaha($company, $data['media']['url'], $fetchedMime);
+            }
+
+            return ['success' => false, 'text' => null, 'error' => 'WAHA message response had no audio media'];
+        } catch (\Throwable $e) {
+            Log::warning("WAHA on-demand media error for company {$company->id}: " . $e->getMessage());
 
             return ['success' => false, 'text' => null, 'error' => $e->getMessage()];
         }
@@ -84,7 +205,9 @@ class AudioTranscriptionService
             }
 
             $downloadUrl = (string) $metaLookup->json('url');
-            $detectedMime = $mimeType ?: (string) ($metaLookup->json('mime_type') ?: 'audio/ogg');
+            $detectedMime = $this->normalizeMimeType(
+                $mimeType ?: (string) ($metaLookup->json('mime_type') ?: 'audio/ogg')
+            );
 
             $audioRes = Http::timeout(20)
                 ->withToken($accessToken)
@@ -111,55 +234,88 @@ class AudioTranscriptionService
             return ['success' => false, 'text' => null, 'error' => 'Empty audio payload'];
         }
 
-        $cleanMime = strtolower(trim(explode(';', $mimeType)[0]));
-        if ($cleanMime === '' || !str_starts_with($cleanMime, 'audio/')) {
-            $cleanMime = 'audio/ogg';
+        $cleanMime = $this->normalizeMimeType($mimeType);
+        $geminiKey = $this->resolveApiKey('GEMINI_API_KEY', $company->settings['gemini_api_key'] ?? null);
+        $openaiKey = $this->resolveApiKey('OPENAI_API_KEY', $company->settings['openai_api_key'] ?? null);
+
+        if (!$geminiKey && !$openaiKey) {
+            return [
+                'success' => false,
+                'text' => null,
+                'error' => 'لم يتم ضبط مفتاح Gemini أو OpenAI للتحليل الصوتي',
+            ];
         }
 
-        $geminiKey = $this->resolveApiKey('GEMINI_API_KEY', $company->settings['gemini_api_key'] ?? null);
+        $lastError = null;
+
         if ($geminiKey) {
-            try {
-                $response = Http::timeout(25)->post(
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={$geminiKey}",
-                    [
-                        'contents' => [
-                            [
-                                'role' => 'user',
-                                'parts' => [
-                                    [
-                                        'text' => 'استمع إلى هذه الرسالة الصوتية واكتب نصها الحرفي بدقة باللغة الأصلية (العربية أو الإنجليزية) بدون أي مقدمات أو شرح إضافي.',
-                                    ],
-                                    [
-                                        'inline_data' => [
-                                            'mime_type' => $cleanMime,
-                                            'data' => base64_encode($audioBytes),
+            $configured = trim((string) ($company->settings['gemini_model'] ?? ''));
+            $candidates = [];
+            if ($configured !== '') {
+                $candidates[] = str_starts_with($configured, 'models/') ? $configured : ('models/' . $configured);
+            }
+            foreach ([
+                'models/gemini-2.5-flash',
+                'models/gemini-flash-latest',
+                'models/gemini-2.0-flash',
+                'models/gemini-flash-lite-latest',
+            ] as $fallbackModel) {
+                $candidates[] = $fallbackModel;
+            }
+            $models = array_values(array_unique($candidates));
+
+            $b64 = base64_encode($audioBytes);
+
+            foreach ($models as $model) {
+                try {
+                    $response = Http::timeout(25)->post(
+                        "https://generativelanguage.googleapis.com/v1beta/{$model}:generateContent?key={$geminiKey}",
+                        [
+                            'contents' => [
+                                [
+                                    'role' => 'user',
+                                    'parts' => [
+                                        [
+                                            'text' => 'استمع إلى هذه الرسالة الصوتية واكتب نصها الحرفي بدقة باللغة الأصلية (العربية أو الإنجليزية) بدون أي مقدمات أو شرح إضافي.',
+                                        ],
+                                        [
+                                            'inline_data' => [
+                                                'mime_type' => $cleanMime,
+                                                'data' => $b64,
+                                            ],
                                         ],
                                     ],
                                 ],
                             ],
-                        ],
-                        'generationConfig' => [
-                            'temperature' => 0.1,
-                        ],
-                    ]
-                );
+                            'generationConfig' => [
+                                'temperature' => 0.1,
+                            ],
+                        ]
+                    );
 
-                if ($response->successful()) {
-                    $text = trim((string) data_get($response->json(), 'candidates.0.content.parts.0.text', ''));
-                    if ($text !== '') {
-                        return [
-                            'success' => true,
-                            'text' => $text,
-                            'engine' => 'gemini',
-                        ];
+                    if ($response->successful()) {
+                        $text = trim((string) data_get($response->json(), 'candidates.0.content.parts.0.text', ''));
+                        if ($text !== '') {
+                            return [
+                                'success' => true,
+                                'text' => $text,
+                                'engine' => 'gemini',
+                                'model' => $model,
+                            ];
+                        }
+                        $lastError = "Gemini ({$model}) returned empty transcription";
+                    } else {
+                        $errMsg = (string) ($response->json('error.message') ?? $response->status());
+                        $lastError = "Gemini ({$model}) HTTP {$response->status()}: {$errMsg}";
+                        Log::warning("Gemini audio transcription model {$model} failed for company {$company->id}: {$lastError}");
                     }
+                } catch (\Throwable $e) {
+                    $lastError = $e->getMessage();
+                    Log::warning("Gemini audio transcription exception ({$model}) for company {$company->id}: {$lastError}");
                 }
-            } catch (\Throwable $e) {
-                Log::warning("Gemini audio transcription failed for company {$company->id}: " . $e->getMessage());
             }
         }
 
-        $openaiKey = $this->resolveApiKey('OPENAI_API_KEY', $company->settings['openai_api_key'] ?? null);
         if ($openaiKey) {
             $ext = match ($cleanMime) {
                 'audio/mpeg', 'audio/mp3' => 'mp3',
@@ -186,16 +342,22 @@ class AudioTranscriptionService
                             'engine' => 'openai_whisper',
                         ];
                     }
+                    $lastError = 'OpenAI Whisper returned empty transcription';
+                } else {
+                    $errMsg = (string) ($response->json('error.message') ?? $response->status());
+                    $lastError = "OpenAI Whisper HTTP {$response->status()}: {$errMsg}";
+                    Log::warning("OpenAI Whisper transcription failed for company {$company->id}: {$lastError}");
                 }
             } catch (\Throwable $e) {
-                Log::warning("OpenAI Whisper transcription failed for company {$company->id}: " . $e->getMessage());
+                $lastError = $e->getMessage();
+                Log::warning("OpenAI Whisper exception for company {$company->id}: {$lastError}");
             }
         }
 
         return [
             'success' => false,
             'text' => null,
-            'error' => 'No speech transcription engine succeeded',
+            'error' => $lastError ?: 'No speech transcription engine succeeded',
         ];
     }
 }

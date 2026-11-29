@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Company;
 use App\Services\AiChatService;
+use App\Services\AudioTranscriptionService;
 use App\Services\InstagramService;
 use App\Services\MessengerService;
 use App\Services\MetaWhatsAppService;
@@ -125,6 +126,8 @@ class CompanyChannelsController extends Controller
             'meta_access_token' => $company->meta_access_token,
             'meta_verify_token' => $company->getEffectiveVerifyToken(),
             'meta_webhook_url' => url("/api/webhook/meta/{$company->id}"),
+            'voice_notes_enabled' => $company->hasModule('voice_notes'),
+            'voice_engine_ready' => app(AudioTranscriptionService::class)->hasConfiguredEngine($company),
         ];
     }
 
@@ -378,6 +381,63 @@ class CompanyChannelsController extends Controller
             'message' => 'تمت معالجة الرسالة التجريبية بنجاح: ' . Str::limit((string) ($res['reply'] ?? ''), 120),
             'reply' => $res['reply'] ?? '',
             'delivered' => $delivered,
+        ]);
+    }
+
+    public function testVoiceNote(Request $request, AudioTranscriptionService $transcriber, AiChatService $aiService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
+        }
+        if (!$company->hasModule('voice_notes')) {
+            $meta = FeatureCatalog::modules()['voice_notes'] ?? ['label' => 'فهم الرسائل الصوتية'];
+
+            return response()->json([
+                'message' => "ميزة «{$meta['label']}» غير مفعّلة لمنشأتك حالياً. يمكنك طلب تفعيلها من قسم الإضافات.",
+                'feature_locked' => true,
+                'feature_type' => 'module',
+                'feature_key' => 'voice_notes',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'audio' => 'required|file|max:10240',
+            'run_ai' => 'nullable|boolean',
+        ]);
+
+        $file = $request->file('audio');
+        $bytes = $file ? file_get_contents($file->getRealPath()) : '';
+        if ($bytes === false || $bytes === '') {
+            return response()->json(['message' => 'ملف الصوت فارغ أو غير صالح'], 422);
+        }
+
+        $mime = (string) ($file->getMimeType() ?: $file->getClientMimeType() ?: 'audio/ogg');
+        $tx = $transcriber->transcribeAudioBytes($company, $bytes, $mime);
+
+        if (empty($tx['success']) || empty($tx['text'])) {
+            return response()->json([
+                'message' => 'تعذر تحليل المقطع الصوتي: ' . ($tx['error'] ?? 'تأكد من ضبط مفتاح Gemini أو OpenAI أو وضوح التسجيل'),
+                'error' => $tx['error'] ?? null,
+            ], 422);
+        }
+
+        $runAi = array_key_exists('run_ai', $validated) ? (bool) $validated['run_ai'] : true;
+        $aiReply = null;
+        if ($runAi) {
+            $aiRes = $aiService->handleCustomerMessage($company, '967000000001', $tx['text'], 'whatsapp', 'اختبار صوتي');
+            $aiReply = $aiRes['reply'] ?? null;
+        }
+
+        return response()->json([
+            'message' => 'تم تفريغ الرسالة الصوتية ومعالجتها بنجاح',
+            'transcribed_text' => $tx['text'],
+            'engine' => $tx['engine'] ?? null,
+            'model' => $tx['model'] ?? null,
+            'ai_reply' => $aiReply,
         ]);
     }
 

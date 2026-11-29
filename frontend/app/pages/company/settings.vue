@@ -68,15 +68,15 @@
       <div v-else-if="activeTab === 'contact'" class="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم الواتساب لاستقبال الردود</label>
-          <input v-model="form.whatsapp_number" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+          <UiPhoneInput v-model="form.whatsapp_number" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم مسؤول الدعم / التحويل البشري</label>
-          <input v-model="form.support_phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+          <UiPhoneInput v-model="form.support_phone" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">هاتف الاتصال</label>
-          <input v-model="form.phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+          <UiPhoneInput v-model="form.phone" />
         </div>
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">البريد الإلكتروني الرسمي</label>

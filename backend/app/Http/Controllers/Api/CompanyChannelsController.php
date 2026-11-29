@@ -10,6 +10,7 @@ use App\Services\MessengerService;
 use App\Services\MetaWhatsAppService;
 use App\Services\WahaWhatsAppService;
 use App\Support\FeatureCatalog;
+use App\Support\PhoneNormalizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -259,8 +260,8 @@ class CompanyChannelsController extends Controller
 
         try {
             $company->update([
-                'whatsapp_number' => trim((string) ($validated['whatsapp_number'] ?? '')) ?: null,
-                'support_phone' => trim((string) ($validated['support_phone'] ?? '')) ?: null,
+                'whatsapp_number' => PhoneNormalizer::normalize($validated['whatsapp_number'] ?? null),
+                'support_phone' => PhoneNormalizer::normalize($validated['support_phone'] ?? null),
             ]);
 
             return response()->json([
@@ -353,7 +354,7 @@ class CompanyChannelsController extends Controller
             'message' => 'required|string|max:2000',
         ]);
 
-        $target = trim((string) ($validated['phone'] ?: $company->whatsapp_number));
+        $target = PhoneNormalizer::normalize($validated['phone'] ?: $company->whatsapp_number) ?? '';
         if ($target === '') {
             return response()->json(['message' => 'يرجى تحديد رقم هاتف لإرسال الرسالة التجريبية إليه'], 422);
         }

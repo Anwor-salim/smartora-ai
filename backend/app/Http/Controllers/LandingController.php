@@ -5,11 +5,14 @@ namespace App\Http\Controllers;
 use App\Models\Company;
 use App\Models\SystemNotification;
 use App\Models\User;
+use App\Support\FeatureCatalog;
+use App\Support\PhoneNormalizer;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
@@ -33,10 +36,10 @@ class LandingController extends Controller
                 'highlighted' => false,
                 'cta' => 'ابدأ شهرك المجاني',
                 'features' => [
-                    'رد آلي ذكي عبر واتساب وانستقرام',
-                    'رفع قوائم الأسعار (Excel / PDF)',
-                    'لوحة تحكم ومحاكي مباشر للبوت',
-                    'دعم فني للتهيئة والربط الأولي',
+                    'رد آلي ذكي عبر واتساب وانستقرام وماسنجر',
+                    'حجوزات مواعيد + طلبات + شكاوى + عملاء محتملون',
+                    'رفع قوائم الأسعار (Excel / CSV / PDF)',
+                    'لوحة تحكم مستقلة ومحاكي مباشر للبوت',
                 ],
             ],
             '3_months' => [
@@ -54,10 +57,10 @@ class LandingController extends Controller
                 'highlighted' => false,
                 'cta' => 'اختر باقة 3 أشهر',
                 'features' => [
-                    'كافة مميزات البوت الذكي 24/7',
-                    'ربط واتساب (QR أو Meta الرسمي)',
-                    'رد تلقائي على الخاص وتعليقات انستقرام',
-                    'تحديثات مستمرة لملفات الأسعار',
+                    'كافة مميزات البوت الذكي 24/7 لجميع القنوات',
+                    'ربط واتساب (QR أو Meta الرسمي) وانستقرام وماسنجر',
+                    'وحدات الحجز والطلبات والشكاوى ومزامنة Google Sheets',
+                    'تحديثات مستمرة لملفات المعرفة والأسعار',
                 ],
             ],
             '6_months' => [
@@ -76,7 +79,7 @@ class LandingController extends Controller
                 'cta' => 'اختر باقة 6 أشهر',
                 'features' => [
                     'خصم $1 على كل شهر ($12 بدلاً من $13)',
-                    'كافة مميزات واتساب وانستقرام كاملة',
+                    'واتساب + إنستقرام + ماسنجر + جميع الوحدات الذكية',
                     'أولوية في الدعم الفني والمساعدة بالربط',
                     'السعر قابل للنقاش حسب حجم النشاط',
                 ],
@@ -97,8 +100,8 @@ class LandingController extends Controller
                 'cta' => 'اختر الباقة السنوية',
                 'features' => [
                     'خصم $2 على كل شهر ($11 بدلاً من $13)',
-                    'استقرار سنوي كامل لكافة القنوات',
-                    'تهيئة ومراجعة مجانية لملفات المعرفة',
+                    'استقرار سنوي كامل لكافة القنوات والوحدات',
+                    'تهيئة ومراجعة مجانية لملفات المعرفة والحجوزات',
                     'السعر قابل للنقاش والتخصيص للشركات',
                 ],
             ],
@@ -119,9 +122,7 @@ class LandingController extends Controller
             }
         }
 
-        $digits = preg_replace('/\D/', '', (string) ($raw ?: '967771314738'));
-
-        return $digits !== '' ? $digits : '967771314738';
+        return PhoneNormalizer::normalize($raw ?: '967771314738', '967') ?? '967771314738';
     }
 
     public function index(Request $request): View
@@ -135,6 +136,10 @@ class LandingController extends Controller
             'salesWhatsapp' => $this->resolveSalesWhatsapp(),
             'selectedPlan' => $selectedPlan,
             'scrollToRegister' => false,
+            'industries' => array_values(FeatureCatalog::industries()),
+            'channels' => array_values(FeatureCatalog::channels()),
+            'modules' => array_values(FeatureCatalog::modules()),
+            'countries' => PhoneNormalizer::countries(),
         ]);
     }
 
@@ -149,6 +154,10 @@ class LandingController extends Controller
             'salesWhatsapp' => $this->resolveSalesWhatsapp(),
             'selectedPlan' => $selectedPlan,
             'scrollToRegister' => true,
+            'industries' => array_values(FeatureCatalog::industries()),
+            'channels' => array_values(FeatureCatalog::channels()),
+            'modules' => array_values(FeatureCatalog::modules()),
+            'countries' => PhoneNormalizer::countries(),
         ]);
     }
 
@@ -158,8 +167,11 @@ class LandingController extends Controller
             'company_name' => ['required', 'string', 'min:2', 'max:150'],
             'owner_name' => ['required', 'string', 'min:2', 'max:120'],
             'email' => ['required', 'email', 'max:150', 'unique:users,email'],
-            'phone' => ['required', 'string', 'min:7', 'max:30'],
+            'phone_country_code' => ['nullable', 'string', 'max:8'],
+            'phone' => ['required', 'string', 'min:6', 'max:30'],
+            'whatsapp_country_code' => ['nullable', 'string', 'max:8'],
             'whatsapp_number' => ['nullable', 'string', 'max:30'],
+            'industry_type' => ['nullable', 'string', Rule::in(FeatureCatalog::validIndustryKeys())],
             'subscription_plan' => ['required', 'in:free_trial,3_months,6_months,yearly'],
             'password' => ['required', 'string', 'min:6', 'confirmed'],
             'notes' => ['nullable', 'string', 'max:500'],
@@ -170,14 +182,32 @@ class LandingController extends Controller
             'email.email' => 'صيغة البريد الإلكتروني غير صحيحة.',
             'email.unique' => 'هذا البريد الإلكتروني مسجل مسبقاً.',
             'phone.required' => 'يرجى إدخال رقم الهاتف للتواصل.',
+            'phone.min' => 'يرجى إدخال رقم هاتف صحيح.',
             'subscription_plan.required' => 'يرجى اختيار الباقة المطلوبة.',
             'password.required' => 'يرجى إدخال كلمة المرور.',
             'password.min' => 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.',
             'password.confirmed' => 'تأكيد كلمة المرور غير مطابق.',
         ]);
 
-        $cleanWhatsapp = preg_replace('/\D/', '', (string) ($validated['whatsapp_number'] ?? ''));
-        $cleanWhatsapp = $cleanWhatsapp !== '' ? $cleanWhatsapp : null;
+        $cleanPhone = PhoneNormalizer::normalize(
+            $validated['phone'],
+            $validated['phone_country_code'] ?? null
+        );
+        if (! $cleanPhone || strlen($cleanPhone) < 8 || strlen($cleanPhone) > 15) {
+            throw ValidationException::withMessages([
+                'phone' => 'يرجى إدخال رقم هاتف صحيح مع رمز الدولة.',
+            ]);
+        }
+
+        $cleanWhatsapp = PhoneNormalizer::normalize(
+            $validated['whatsapp_number'] ?? null,
+            $validated['whatsapp_country_code'] ?? null
+        );
+        if ($cleanWhatsapp !== null && (strlen($cleanWhatsapp) < 8 || strlen($cleanWhatsapp) > 15)) {
+            throw ValidationException::withMessages([
+                'whatsapp_number' => 'يرجى إدخال رقم واتساب صحيح مع رمز الدولة.',
+            ]);
+        }
 
         if ($cleanWhatsapp !== null && Company::where('whatsapp_number', $cleanWhatsapp)->exists()) {
             throw ValidationException::withMessages([
@@ -188,8 +218,10 @@ class LandingController extends Controller
         $plans = self::getPlans();
         $planMeta = $plans[$validated['subscription_plan']] ?? $plans['free_trial'];
         $cleanEmail = strtolower(trim($validated['email']));
+        $industry = $validated['industry_type'] ?? 'custom';
+        $preset = FeatureCatalog::presetFor($industry);
 
-        $result = DB::transaction(function () use ($validated, $cleanWhatsapp, $cleanEmail, $planMeta) {
+        $result = DB::transaction(function () use ($validated, $cleanPhone, $cleanWhatsapp, $cleanEmail, $planMeta, $industry, $preset) {
             $baseSlug = Str::slug($validated['company_name']) ?: ('company-' . Str::lower(Str::random(6)));
             $slug = $baseSlug;
             $counter = 2;
@@ -201,7 +233,10 @@ class LandingController extends Controller
             $company = Company::create([
                 'name' => trim($validated['company_name']),
                 'slug' => $slug,
-                'phone' => trim($validated['phone']),
+                'industry_type' => $industry,
+                'enabled_channels' => $preset['channels'],
+                'enabled_modules' => $preset['modules'],
+                'phone' => $cleanPhone,
                 'whatsapp_number' => $cleanWhatsapp,
                 'email' => $cleanEmail,
                 'status' => 'pending',
@@ -220,7 +255,7 @@ class LandingController extends Controller
                 'email' => $cleanEmail,
                 'password' => Hash::make($validated['password']),
                 'role' => 'company_admin',
-                'phone' => trim($validated['phone']),
+                'phone' => $cleanPhone,
                 'status' => 'inactive',
             ]);
 

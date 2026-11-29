@@ -15,6 +15,7 @@ use App\Services\AppointmentBookingService;
 use App\Services\DocumentParserService;
 use App\Services\GoogleSheetsService;
 use App\Support\FeatureCatalog;
+use App\Support\PhoneNormalizer;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -480,9 +481,9 @@ class CompanyController extends Controller
             'name' => $request->has('name') ? $request->name : $company->name,
             'about_us' => $request->has('about_us') ? $request->about_us : $company->about_us,
             'services_offered' => $request->has('services_offered') ? $request->services_offered : $company->services_offered,
-            'phone' => $request->has('phone') ? $request->phone : $company->phone,
-            'whatsapp_number' => $request->has('whatsapp_number') ? $request->whatsapp_number : $company->whatsapp_number,
-            'support_phone' => $request->has('support_phone') ? $request->support_phone : $company->support_phone,
+            'phone' => $request->has('phone') ? PhoneNormalizer::normalize($request->phone) : $company->phone,
+            'whatsapp_number' => $request->has('whatsapp_number') ? PhoneNormalizer::normalize($request->whatsapp_number) : $company->whatsapp_number,
+            'support_phone' => $request->has('support_phone') ? PhoneNormalizer::normalize($request->support_phone) : $company->support_phone,
             'email' => $request->has('email') ? $request->email : $company->email,
             'address' => $request->has('address') ? $request->address : $company->address,
             'google_maps_url' => $request->has('google_maps_url') ? $request->google_maps_url : $company->google_maps_url,

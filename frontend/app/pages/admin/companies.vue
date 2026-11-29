@@ -243,15 +243,15 @@
             </div>
             <div>
               <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الواتساب المستقبل</label>
-              <input v-model="companyForm.whatsapp_number" type="text" dir="ltr" placeholder="967771314738" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+              <UiPhoneInput v-model="companyForm.whatsapp_number" />
             </div>
             <div>
               <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الهاتف للتواصل</label>
-              <input v-model="companyForm.phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+              <UiPhoneInput v-model="companyForm.phone" />
             </div>
             <div>
               <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الدعم البشري</label>
-              <input v-model="companyForm.support_phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
+              <UiPhoneInput v-model="companyForm.support_phone" />
             </div>
             <div>
               <label class="mb-1 block text-xs font-extrabold text-slate-700">البريد الإلكتروني للمنشأة</label>

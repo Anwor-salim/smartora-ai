@@ -134,5 +134,48 @@ class LandingRegistrationTest extends TestCase
             'password_confirmation' => 'secret123',
         ]);
         $resWhatsapp->assertSessionHasErrors('whatsapp_number');
+
+        $resWhatsappZero = $this->post('/register', [
+            'company_name' => 'شركة ثالثة',
+            'owner_name' => 'مدير ثالث',
+            'email' => 'new3@company.com',
+            'phone_country_code' => '967',
+            'phone' => '770009997',
+            'whatsapp_country_code' => '967',
+            'whatsapp_number' => '0770001112',
+            'subscription_plan' => 'yearly',
+            'password' => 'secret123',
+            'password_confirmation' => 'secret123',
+        ]);
+        $resWhatsappZero->assertSessionHasErrors('whatsapp_number');
+    }
+
+    public function test_country_code_normalization_arabic_digits_and_hotel_preset(): void
+    {
+        $res1 = $this->post('/register', [
+            'company_name' => 'فندق السعيد',
+            'owner_name' => 'سالم علي',
+            'email' => 'hotel@alsaeed.com',
+            'industry_type' => 'hotel',
+            'phone_country_code' => '967',
+            'phone' => '0771234567',
+            'whatsapp_country_code' => '966',
+            'whatsapp_number' => '٠٥٥١٢٣٤٥٦٧',
+            'subscription_plan' => 'free_trial',
+            'password' => 'secret123',
+            'password_confirmation' => 'secret123',
+        ]);
+
+        $res1->assertRedirect(url('/#register'));
+        $res1->assertSessionHas('registration_success');
+
+        $company = Company::where('email', 'hotel@alsaeed.com')->firstOrFail();
+        $user = User::where('email', 'hotel@alsaeed.com')->firstOrFail();
+
+        $this->assertSame('967771234567', $company->phone);
+        $this->assertSame('967771234567', $user->phone);
+        $this->assertSame('966551234567', $company->whatsapp_number);
+        $this->assertSame('hotel', $company->industry_type);
+        $this->assertSame(['appointments', 'complaints', 'leads'], $company->getEffectiveModules());
     }
 }

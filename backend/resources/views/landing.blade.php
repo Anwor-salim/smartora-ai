@@ -3,716 +3,301 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>SmartOra AI — منصة الرد الآلي الذكي للواتساب وانستقرام</title>
+    <title>SmartOra AI — منصة الأتمتة الذكية لخدمة العملاء والمبيعات</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg: #f8fafc;
-            --surface: #ffffff;
-            --surface-soft: #f1f5f9;
-            --text: #0f172a;
+            --bg: #F6F7F9;
+            --surface: #FFFFFF;
+            --surface-soft: #F1F5F9;
+            --charcoal: #181A1F;
+            --charcoal-2: #1F2227;
+            --text: #181A1F;
             --muted: #475569;
-            --subtle: #64748b;
-            --border: #e2e8f0;
-            --emerald: #059669;
-            --emerald-dark: #047857;
-            --emerald-soft: #ecfdf5;
-            --sky: #0284c7;
-            --sky-soft: #f0f9ff;
-            --amber-soft: #fffbeb;
-            --amber-text: #b45309;
+            --subtle: #64748B;
+            --border: #E2E8F0;
+            --emerald: #10B981;
+            --emerald-dark: #059669;
+            --emerald-soft: #ECFDF5;
+            --sky: #0284C7;
+            --sky-soft: #F0F9FF;
+            --amber-soft: #FFFBEB;
+            --amber-text: #B45309;
+            --indigo-soft: #EEF2FF;
+            --indigo-text: #4F46E5;
             --radius: 1rem;
         }
 
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-        }
-
-        html {
-            scroll-behavior: smooth;
-            overflow-x: clip;
-        }
-
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html { scroll-behavior: smooth; overflow-x: clip; }
         body {
-            font-family: 'Tajawal', system-ui, -apple-system, sans-serif;
+            font-family: 'Cairo', system-ui, -apple-system, sans-serif;
             background: var(--bg);
             color: var(--text);
             line-height: 1.65;
             overflow-x: clip;
         }
-
-        a {
-            color: inherit;
-            text-decoration: none;
-        }
-
-        .container {
-            width: 100%;
-            max-width: 1200px;
-            margin: 0 auto;
-            padding-inline: 1.25rem;
-        }
+        a { color: inherit; text-decoration: none; }
+        .container { width: 100%; max-width: 1220px; margin: 0 auto; padding-inline: 1.25rem; }
 
         /* Navbar */
         .navbar {
             position: sticky;
             top: 0;
             z-index: 50;
-            background: rgba(255, 255, 255, 0.88);
+            background: rgba(255, 255, 255, 0.92);
             backdrop-filter: blur(12px);
             border-bottom: 1px solid var(--border);
         }
-
-        .nav-inner {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 1rem;
-            height: 70px;
-        }
-
-        .brand {
-            display: flex;
-            align-items: center;
-            gap: 0.7rem;
-            font-weight: 800;
-        }
-
+        .nav-inner { display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 72px; }
+        .brand { display: flex; align-items: center; gap: 0.7rem; font-weight: 800; }
         .brand-icon {
-            width: 38px;
-            height: 38px;
-            border-radius: 12px;
-            background: linear-gradient(135deg, #10b981, #0d9488);
-            color: #fff;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            box-shadow: 0 6px 14px -4px rgba(16, 185, 129, 0.45);
-            flex-shrink: 0;
+            width: 38px; height: 38px; border-radius: 12px;
+            background: linear-gradient(135deg, #10B981, #059669);
+            color: #fff; display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 6px 14px -4px rgba(16, 185, 129, 0.45); flex-shrink: 0;
         }
-
-        .brand-title {
-            font-size: 1.15rem;
-            line-height: 1.2;
-        }
-
-        .brand-title span {
-            color: var(--emerald);
-        }
-
-        .brand-sub {
-            font-size: 0.72rem;
-            color: var(--subtle);
-            font-weight: 500;
-        }
-
-        .nav-links {
-            display: none;
-            align-items: center;
-            gap: 1.5rem;
-            font-size: 0.92rem;
-            font-weight: 600;
-            color: var(--muted);
-        }
-
-        .nav-links a:hover {
-            color: var(--emerald);
-        }
-
-        .nav-actions {
-            display: flex;
-            align-items: center;
-            gap: 0.6rem;
-        }
+        .brand-title { font-size: 1.15rem; font-weight: 900; line-height: 1.2; }
+        .brand-title span { color: var(--emerald-dark); }
+        .brand-sub { font-size: 0.72rem; color: var(--subtle); font-weight: 600; }
+        .nav-links { display: none; align-items: center; gap: 1.4rem; font-size: 0.9rem; font-weight: 700; color: var(--muted); }
+        .nav-links a:hover { color: var(--emerald-dark); }
+        .nav-actions { display: flex; align-items: center; gap: 0.6rem; }
 
         /* Buttons */
         .btn {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 0.45rem;
-            padding: 0.62rem 1.15rem;
-            border-radius: 0.75rem;
-            font-weight: 700;
-            font-size: 0.9rem;
-            border: 1px solid transparent;
-            cursor: pointer;
-            transition: all 0.18s ease;
-            font-family: inherit;
+            display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem;
+            padding: 0.62rem 1.15rem; border-radius: 0.75rem; font-weight: 800; font-size: 0.88rem;
+            border: 1px solid transparent; cursor: pointer; transition: all 0.18s ease; font-family: inherit;
         }
-
         .btn-primary {
-            background: var(--emerald);
-            color: #fff;
-            box-shadow: 0 8px 18px -6px rgba(5, 150, 105, 0.45);
+            background: var(--emerald); color: #fff;
+            box-shadow: 0 8px 18px -6px rgba(16, 185, 129, 0.45);
         }
-
-        .btn-primary:hover {
-            background: var(--emerald-dark);
-            transform: translateY(-1px);
-        }
-
-        .btn-secondary {
-            background: #fff;
-            color: var(--text);
-            border-color: var(--border);
-        }
-
-        .btn-secondary:hover {
-            background: var(--surface-soft);
-            border-color: #cbd5e1;
-        }
-
-        .btn-sky {
-            background: var(--sky);
-            color: #fff;
-        }
-
-        .btn-sky:hover {
-            background: #0369a1;
-        }
-
-        .btn-lg {
-            padding: 0.85rem 1.5rem;
-            font-size: 1rem;
-            border-radius: 0.85rem;
-        }
+        .btn-primary:hover { background: var(--emerald-dark); transform: translateY(-1px); }
+        .btn-secondary { background: #fff; color: var(--text); border-color: var(--border); }
+        .btn-secondary:hover { background: var(--surface-soft); border-color: #CBD5E1; }
+        .btn-dark { background: var(--charcoal); color: #fff; }
+        .btn-dark:hover { background: #2A2E35; }
+        .btn-lg { padding: 0.85rem 1.5rem; font-size: 0.98rem; border-radius: 0.85rem; }
 
         /* Hero */
         .hero {
-            padding: 3.5rem 0 3rem;
+            padding: 3.5rem 0 3.25rem;
             background:
-                radial-gradient(circle at 85% 15%, rgba(16, 185, 129, 0.12), transparent 36%),
-                radial-gradient(circle at 12% 25%, rgba(2, 132, 199, 0.10), transparent 38%);
+                radial-gradient(circle at 86% 12%, rgba(16, 185, 129, 0.12), transparent 36%),
+                radial-gradient(circle at 12% 28%, rgba(2, 132, 199, 0.08), transparent 36%);
         }
-
-        .hero-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 2.5rem;
-            align-items: center;
-        }
-
+        .hero-grid { display: grid; grid-template-columns: 1fr; gap: 2.5rem; align-items: center; }
         .hero-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.5rem;
-            padding: 0.35rem 0.9rem;
-            border-radius: 999px;
-            background: var(--emerald-soft);
-            color: var(--emerald-dark);
-            border: 1px solid #a7f3d0;
-            font-size: 0.82rem;
-            font-weight: 700;
-            margin-bottom: 1rem;
+            display: inline-flex; align-items: center; gap: 0.5rem;
+            padding: 0.35rem 0.9rem; border-radius: 999px;
+            background: var(--emerald-soft); color: var(--emerald-dark);
+            border: 1px solid #A7F3D0; font-size: 0.8rem; font-weight: 800; margin-bottom: 1rem;
         }
-
         .hero-title {
-            font-size: clamp(1.9rem, 3.6vw, 2.85rem);
-            font-weight: 900;
-            line-height: 1.25;
-            color: var(--text);
-            margin-bottom: 1rem;
+            font-size: clamp(1.95rem, 3.6vw, 2.9rem);
+            font-weight: 900; line-height: 1.25; color: var(--charcoal); margin-bottom: 1rem;
         }
+        .hero-title span { color: var(--emerald-dark); }
+        .hero-desc { font-size: 1.02rem; color: var(--muted); margin-bottom: 1.65rem; max-width: 600px; font-weight: 500; }
+        .hero-ctas { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.5rem; }
+        .hero-trust { display: flex; flex-wrap: wrap; gap: 1.15rem; font-size: 0.84rem; color: var(--subtle); font-weight: 700; }
+        .hero-trust span { display: inline-flex; align-items: center; gap: 0.35rem; }
 
-        .hero-title span {
-            color: var(--emerald);
+        /* Interactive Demo Card */
+        .demo-card {
+            background: #fff; border: 1px solid var(--border); border-radius: 1.25rem;
+            box-shadow: 0 24px 48px -20px rgba(24, 26, 31, 0.2); overflow: hidden;
         }
-
-        .hero-desc {
-            font-size: 1.05rem;
-            color: var(--muted);
-            margin-bottom: 1.65rem;
-            max-width: 580px;
+        .demo-head {
+            background: var(--charcoal-2); color: #fff; padding: 0.9rem 1.15rem;
+            display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
         }
-
-        .hero-ctas {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.75rem;
-            margin-bottom: 1.5rem;
+        .demo-head-user { display: flex; align-items: center; gap: 0.65rem; }
+        .demo-avatar {
+            width: 36px; height: 36px; border-radius: 11px; background: var(--emerald);
+            display: flex; align-items: center; justify-content: center; font-weight: 900; color: #fff;
         }
-
-        .hero-trust {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 1.25rem;
-            font-size: 0.86rem;
-            color: var(--subtle);
-            font-weight: 600;
+        .demo-tabs {
+            display: flex; gap: 0.4rem; padding: 0.65rem 1rem; background: #F8FAFC;
+            border-bottom: 1px solid var(--border); overflow-x: auto;
         }
-
-        .hero-trust span {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.35rem;
+        .demo-tab {
+            padding: 0.38rem 0.85rem; border-radius: 999px; font-size: 0.78rem; font-weight: 800;
+            border: 1px solid var(--border); background: #fff; color: var(--muted);
+            cursor: pointer; transition: all 0.15s ease; font-family: inherit; white-space: nowrap;
         }
-
-        /* Mockup Chat Card */
-        .chat-card {
-            background: #fff;
-            border: 1px solid var(--border);
-            border-radius: 1.25rem;
-            box-shadow: 0 22px 45px -20px rgba(15, 23, 42, 0.18);
-            overflow: hidden;
-        }
-
-        .chat-head {
-            background: #065f46;
-            color: #fff;
-            padding: 0.9rem 1.15rem;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        .chat-head-user {
-            display: flex;
-            align-items: center;
-            gap: 0.65rem;
-        }
-
-        .chat-avatar {
-            width: 36px;
-            height: 36px;
-            border-radius: 50%;
-            background: #10b981;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 800;
-        }
-
+        .demo-tab.active { background: var(--emerald); color: #fff; border-color: var(--emerald); }
         .chat-body {
-            background: #efeae2;
-            padding: 1.15rem;
-            display: flex;
-            flex-direction: column;
-            gap: 0.75rem;
+            background: #EFEAE2; padding: 1.15rem; display: flex; flex-direction: column; gap: 0.75rem; min-height: 220px;
         }
-
         .bubble {
-            max-width: 86%;
-            padding: 0.65rem 0.9rem;
-            border-radius: 0.9rem;
-            font-size: 0.88rem;
-            line-height: 1.55;
-            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+            max-width: 88%; padding: 0.68rem 0.95rem; border-radius: 0.9rem;
+            font-size: 0.86rem; line-height: 1.6; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+        }
+        .bubble-user { align-self: flex-start; background: #D9FDD3; color: #0F172A; border-top-right-radius: 0.2rem; font-weight: 600; }
+        .bubble-bot { align-self: flex-end; background: #FFFFFF; color: #0F172A; border-top-left-radius: 0.2rem; }
+        .bubble-meta { font-size: 0.72rem; color: var(--emerald-dark); font-weight: 800; margin-bottom: 0.22rem; display: flex; align-items: center; gap: 0.3rem; }
+        .demo-status {
+            background: #fff; border-top: 1px solid var(--border); padding: 0.72rem 1rem;
+            display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+            font-size: 0.76rem; font-weight: 700; color: var(--emerald-dark);
         }
 
-        .bubble-user {
-            align-self: flex-start;
-            background: #d9fdd3;
-            color: #0f172a;
-            border-top-right-radius: 0.2rem;
-        }
-
-        .bubble-bot {
-            align-self: flex-end;
-            background: #ffffff;
-            color: #0f172a;
-            border-top-left-radius: 0.2rem;
-        }
-
-        .bubble-meta {
-            font-size: 0.7rem;
-            color: var(--emerald);
-            font-weight: 700;
-            margin-bottom: 0.2rem;
-        }
-
-        /* Section Common */
-        .section {
-            padding: 3.5rem 0;
-        }
-
-        .section-white {
-            background: #fff;
-            border-top: 1px solid var(--border);
-            border-bottom: 1px solid var(--border);
-        }
-
-        .section-head {
-            text-align: center;
-            max-width: 680px;
-            margin: 0 auto 2.25rem;
-        }
-
+        /* Sections */
+        .section { padding: 3.75rem 0; }
+        .section-white { background: #fff; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+        .section-head { text-align: center; max-width: 700px; margin: 0 auto 2.25rem; }
         .section-kicker {
-            display: inline-block;
-            font-size: 0.8rem;
-            font-weight: 800;
-            color: var(--emerald);
-            background: var(--emerald-soft);
-            padding: 0.25rem 0.75rem;
-            border-radius: 999px;
-            margin-bottom: 0.6rem;
+            display: inline-block; font-size: 0.78rem; font-weight: 800; color: var(--emerald-dark);
+            background: var(--emerald-soft); padding: 0.25rem 0.85rem; border-radius: 999px; margin-bottom: 0.6rem;
         }
-
-        .section-title {
-            font-size: clamp(1.5rem, 2.5vw, 2.05rem);
-            font-weight: 800;
-            margin-bottom: 0.5rem;
-        }
-
-        .section-subtitle {
-            color: var(--muted);
-            font-size: 0.98rem;
-        }
+        .section-title { font-size: clamp(1.5rem, 2.5vw, 2.1rem); font-weight: 900; margin-bottom: 0.5rem; color: var(--charcoal); }
+        .section-subtitle { color: var(--muted); font-size: 0.96rem; font-weight: 500; }
 
         /* Features */
-        .features-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 1.15rem;
-        }
-
+        .features-grid { display: grid; grid-template-columns: 1fr; gap: 1.15rem; }
         .feature-card {
-            background: var(--bg);
-            border: 1px solid var(--border);
-            border-radius: var(--radius);
-            padding: 1.35rem;
-            transition: transform 0.18s ease, box-shadow 0.18s ease;
+            background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+            padding: 1.35rem; transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
         }
-
-        .feature-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 12px 24px -12px rgba(15, 23, 42, 0.12);
-        }
-
+        .feature-card:hover { transform: translateY(-2px); border-color: #A7F3D0; box-shadow: 0 12px 24px -12px rgba(15, 23, 42, 0.12); }
         .feature-icon {
-            width: 42px;
-            height: 42px;
-            border-radius: 12px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin-bottom: 0.85rem;
-            font-size: 1.25rem;
+            width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center;
+            justify-content: center; margin-bottom: 0.85rem;
         }
+        .feature-card h3 { font-size: 1rem; font-weight: 800; margin-bottom: 0.35rem; color: var(--charcoal); }
+        .feature-card p { font-size: 0.86rem; color: var(--muted); }
 
-        .feature-card h3 {
-            font-size: 1.02rem;
-            font-weight: 800;
-            margin-bottom: 0.35rem;
+        /* Industries */
+        .industries-grid { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+        .industry-card {
+            background: #fff; border: 1px solid var(--border); border-radius: var(--radius);
+            padding: 1.25rem; display: flex; flex-direction: column; justify-content: space-between; gap: 0.9rem;
+            transition: transform 0.18s ease, border-color 0.18s ease;
         }
+        .industry-card:hover { transform: translateY(-2px); border-color: var(--emerald); }
+        .pill-row { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+        .pill { font-size: 0.72rem; font-weight: 700; padding: 0.18rem 0.55rem; border-radius: 0.45rem; }
+        .pill-sky { background: var(--sky-soft); color: var(--sky); }
+        .pill-emerald { background: var(--emerald-soft); color: var(--emerald-dark); }
+        .pill-slate { background: var(--surface-soft); color: var(--muted); }
 
-        .feature-card p {
-            font-size: 0.88rem;
-            color: var(--muted);
-        }
-
-        /* How it works */
-        .steps-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 1.15rem;
-        }
-
+        /* Steps */
+        .steps-grid { display: grid; grid-template-columns: 1fr; gap: 1.15rem; }
         .step-card {
-            background: #fff;
-            border: 1px solid var(--border);
-            border-radius: var(--radius);
-            padding: 1.35rem;
-            display: flex;
-            align-items: flex-start;
-            gap: 1rem;
+            background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+            padding: 1.35rem; display: flex; align-items: flex-start; gap: 1rem;
         }
-
         .step-num {
-            width: 36px;
-            height: 36px;
-            border-radius: 50%;
-            background: var(--emerald);
-            color: #fff;
-            font-weight: 800;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
+            width: 36px; height: 36px; border-radius: 50%; background: var(--emerald); color: #fff;
+            font-weight: 900; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
         }
 
         /* Pricing */
-        .pricing-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 1.15rem;
-            align-items: stretch;
-        }
-
+        .pricing-grid { display: grid; grid-template-columns: 1fr; gap: 1.15rem; align-items: stretch; }
         .plan-card {
-            background: #fff;
-            border: 1.5px solid var(--border);
-            border-radius: 1.15rem;
-            padding: 1.45rem;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            position: relative;
-            transition: transform 0.18s ease, box-shadow 0.18s ease;
+            background: #fff; border: 1.5px solid var(--border); border-radius: 1.15rem; padding: 1.45rem;
+            display: flex; flex-direction: column; justify-content: space-between; transition: transform 0.18s ease, box-shadow 0.18s ease;
         }
-
-        .plan-card:hover {
-            transform: translateY(-3px);
-            box-shadow: 0 18px 34px -18px rgba(15, 23, 42, 0.16);
-        }
-
-        .plan-card.highlighted {
-            border-color: var(--emerald);
-            box-shadow: 0 20px 38px -18px rgba(5, 150, 105, 0.28);
-        }
-
+        .plan-card:hover { transform: translateY(-3px); box-shadow: 0 18px 34px -18px rgba(15, 23, 42, 0.16); }
+        .plan-card.highlighted { border-color: var(--emerald); box-shadow: 0 20px 38px -18px rgba(16, 185, 129, 0.28); }
         .plan-badge {
-            display: inline-block;
-            font-size: 0.74rem;
-            font-weight: 800;
-            padding: 0.24rem 0.68rem;
-            border-radius: 999px;
-            margin-bottom: 0.75rem;
-            background: var(--surface-soft);
-            color: var(--muted);
+            display: inline-block; font-size: 0.74rem; font-weight: 800; padding: 0.24rem 0.68rem;
+            border-radius: 999px; margin-bottom: 0.75rem; background: var(--surface-soft); color: var(--muted);
         }
-
-        .plan-card.highlighted .plan-badge {
-            background: var(--emerald);
-            color: #fff;
-        }
-
-        .plan-card[data-plan="free_trial"] .plan-badge {
-            background: var(--sky-soft);
-            color: var(--sky);
-        }
-
-        .plan-card[data-plan="yearly"] .plan-badge {
-            background: var(--amber-soft);
-            color: var(--amber-text);
-        }
-
-        .plan-name {
-            font-size: 1.15rem;
-            font-weight: 800;
-        }
-
-        .plan-duration {
-            font-size: 0.82rem;
-            color: var(--subtle);
-            margin-bottom: 0.85rem;
-        }
-
-        .plan-price-row {
-            display: flex;
-            align-items: baseline;
-            gap: 0.45rem;
-            margin-bottom: 0.2rem;
-        }
-
-        .plan-price {
-            font-size: 2rem;
-            font-weight: 900;
-            color: var(--text);
-            line-height: 1.1;
-        }
-
-        .plan-old-price {
-            font-size: 0.92rem;
-            color: #94a3b8;
-            text-decoration: line-through;
-            font-weight: 700;
-        }
-
-        .plan-per {
-            font-size: 0.84rem;
-            font-weight: 700;
-            color: var(--emerald-dark);
-            margin-bottom: 0.35rem;
-        }
-
-        .plan-saving {
-            font-size: 0.78rem;
-            color: var(--subtle);
-            margin-bottom: 1rem;
-            padding-bottom: 0.9rem;
-            border-bottom: 1px solid var(--border);
-        }
-
-        .plan-features {
-            list-style: none;
-            display: flex;
-            flex-direction: column;
-            gap: 0.55rem;
-            margin-bottom: 1.35rem;
-            font-size: 0.86rem;
-            color: var(--muted);
-        }
-
-        .plan-features li {
-            display: flex;
-            align-items: flex-start;
-            gap: 0.45rem;
-        }
-
-        .plan-features li::before {
-            content: '✓';
-            color: var(--emerald);
-            font-weight: 900;
-            flex-shrink: 0;
-        }
-
+        .plan-card.highlighted .plan-badge { background: var(--emerald); color: #fff; }
+        .plan-card[data-plan="free_trial"] .plan-badge { background: var(--sky-soft); color: var(--sky); }
+        .plan-card[data-plan="yearly"] .plan-badge { background: var(--amber-soft); color: var(--amber-text); }
+        .plan-name { font-size: 1.15rem; font-weight: 900; }
+        .plan-duration { font-size: 0.82rem; color: var(--subtle); margin-bottom: 0.85rem; }
+        .plan-price-row { display: flex; align-items: baseline; gap: 0.45rem; margin-bottom: 0.2rem; }
+        .plan-price { font-size: 2rem; font-weight: 900; color: var(--text); line-height: 1.1; }
+        .plan-old-price { font-size: 0.92rem; color: #94A3B8; text-decoration: line-through; font-weight: 700; }
+        .plan-per { font-size: 0.84rem; font-weight: 700; color: var(--emerald-dark); margin-bottom: 0.35rem; }
+        .plan-saving { font-size: 0.78rem; color: var(--subtle); margin-bottom: 1rem; padding-bottom: 0.9rem; border-bottom: 1px solid var(--border); }
+        .plan-features { list-style: none; display: flex; flex-direction: column; gap: 0.55rem; margin-bottom: 1.35rem; font-size: 0.85rem; color: var(--muted); }
+        .plan-features li { display: flex; align-items: flex-start; gap: 0.45rem; }
+        .plan-features li::before { content: '✓'; color: var(--emerald-dark); font-weight: 900; flex-shrink: 0; }
         .negotiate-bar {
-            margin-top: 1.5rem;
-            padding: 1.15rem 1.4rem;
-            border-radius: var(--radius);
-            background: linear-gradient(135deg, #ecfdf5, #f0f9ff);
-            border: 1px solid #bae6fd;
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 1rem;
+            margin-top: 1.5rem; padding: 1.15rem 1.4rem; border-radius: var(--radius);
+            background: linear-gradient(135deg, #ECFDF5, #F0F9FF); border: 1px solid #A7F3D0;
+            display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
         }
 
         /* Registration */
-        .register-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 1.75rem;
-            align-items: start;
+        .register-grid { display: grid; grid-template-columns: 1fr; gap: 1.75rem; align-items: start; }
+        .register-info-card, .register-form-card {
+            background: #fff; border: 1px solid var(--border); border-radius: 1.15rem; padding: 1.6rem;
         }
-
-        .register-info-card {
-            background: #fff;
-            border: 1px solid var(--border);
-            border-radius: 1.15rem;
-            padding: 1.5rem;
-        }
-
-        .register-form-card {
-            background: #fff;
-            border: 1px solid var(--border);
-            border-radius: 1.15rem;
-            padding: 1.65rem;
-            box-shadow: 0 18px 36px -22px rgba(15, 23, 42, 0.16);
-        }
-
-        .form-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 0.95rem;
-        }
-
-        .form-group label {
-            display: block;
-            font-size: 0.84rem;
-            font-weight: 700;
-            margin-bottom: 0.35rem;
-            color: var(--text);
-        }
-
+        .register-form-card { box-shadow: 0 18px 36px -22px rgba(15, 23, 42, 0.16); }
+        .form-grid { display: grid; grid-template-columns: 1fr; gap: 0.95rem; }
+        .form-group label { display: block; font-size: 0.84rem; font-weight: 800; margin-bottom: 0.35rem; color: var(--text); }
         .form-control {
-            width: 100%;
-            padding: 0.65rem 0.85rem;
-            border-radius: 0.7rem;
-            border: 1px solid #cbd5e1;
-            background: #f8fafc;
-            font-family: inherit;
-            font-size: 0.92rem;
-            color: var(--text);
+            width: 100%; padding: 0.62rem 0.85rem; border-radius: 0.7rem; border: 1px solid #CBD5E1;
+            background: #F8FAFC; font-family: inherit; font-size: 0.9rem; color: var(--text);
             transition: border-color 0.15s ease, background 0.15s ease;
         }
+        .form-control:focus { outline: none; border-color: var(--emerald); background: #fff; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14); }
 
-        .form-control:focus {
-            outline: none;
-            border-color: var(--emerald);
-            background: #fff;
-            box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.12);
+        /* Joined Country Code + Phone Control */
+        .phone-group {
+            display: flex; direction: ltr; align-items: stretch; border: 1px solid #CBD5E1;
+            border-radius: 0.7rem; overflow: hidden; background: #F8FAFC;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        }
+        .phone-group:focus-within {
+            border-color: var(--emerald); background: #fff; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+        }
+        .phone-cc {
+            border: none; border-right: 1px solid #CBD5E1; background: #F1F5F9; padding: 0.62rem 0.55rem;
+            font-family: inherit; font-size: 0.82rem; font-weight: 700; color: var(--charcoal);
+            max-width: 138px; cursor: pointer;
+        }
+        .phone-cc:focus { outline: none; }
+        .phone-input {
+            flex: 1; min-width: 0; border: none; background: transparent; padding: 0.62rem 0.8rem;
+            font-family: inherit; font-size: 0.9rem; font-weight: 600; color: var(--text); direction: ltr;
+        }
+        .phone-input:focus { outline: none; }
+        .phone-preview {
+            margin-top: 0.25rem; font-size: 0.74rem; font-weight: 700; color: var(--emerald-dark);
+            direction: ltr; text-align: left; min-height: 1rem;
         }
 
         .alert-error {
-            background: #fef2f2;
-            border: 1px solid #fecaca;
-            color: #991b1b;
-            border-radius: 0.85rem;
-            padding: 0.9rem 1.1rem;
-            margin-bottom: 1.1rem;
-            font-size: 0.86rem;
+            background: #FEF2F2; border: 1px solid #FECACA; color: #991B1B;
+            border-radius: 0.85rem; padding: 0.9rem 1.1rem; margin-bottom: 1.1rem; font-size: 0.85rem;
         }
-
-        .alert-error ul {
-            padding-right: 1.1rem;
-            list-style: disc;
-        }
-
+        .alert-error ul { padding-right: 1.1rem; list-style: disc; }
         .success-box {
-            background: #ecfdf5;
-            border: 1.5px solid #6ee7b7;
-            border-radius: 1.15rem;
-            padding: 1.75rem;
-            text-align: center;
+            background: #ECFDF5; border: 1.5px solid #6EE7B7; border-radius: 1.15rem; padding: 1.85rem; text-align: center;
         }
 
-        .footer {
-            background: #0f172a;
-            color: #cbd5e1;
-            padding: 2rem 0;
-            font-size: 0.86rem;
-        }
-
-        .footer-inner {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 1rem;
-        }
-
-        .footer-links {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 1.25rem;
-        }
-
-        .footer-links a:hover {
-            color: #fff;
-        }
+        .footer { background: var(--charcoal); color: #CBD5E1; padding: 2rem 0; font-size: 0.86rem; }
+        .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+        .footer-links { display: flex; flex-wrap: wrap; gap: 1.25rem; }
+        .footer-links a:hover { color: #fff; }
 
         @media (min-width: 768px) {
-            .nav-links {
-                display: flex;
-            }
-            .features-grid {
-                grid-template-columns: repeat(2, 1fr);
-            }
-            .steps-grid {
-                grid-template-columns: repeat(3, 1fr);
-            }
-            .pricing-grid {
-                grid-template-columns: repeat(2, 1fr);
-            }
-            .form-grid {
-                grid-template-columns: repeat(2, 1fr);
-            }
-            .form-full {
-                grid-column: span 2;
-            }
+            .nav-links { display: flex; }
+            .features-grid { grid-template-columns: repeat(2, 1fr); }
+            .industries-grid { grid-template-columns: repeat(2, 1fr); }
+            .steps-grid { grid-template-columns: repeat(3, 1fr); }
+            .pricing-grid { grid-template-columns: repeat(2, 1fr); }
+            .form-grid { grid-template-columns: repeat(2, 1fr); }
+            .form-full { grid-column: span 2; }
         }
 
         @media (min-width: 1024px) {
-            .hero-grid {
-                grid-template-columns: 1.15fr 0.85fr;
-            }
-            .features-grid {
-                grid-template-columns: repeat(3, 1fr);
-            }
-            .pricing-grid {
-                grid-template-columns: repeat(4, 1fr);
-            }
-            .register-grid {
-                grid-template-columns: 0.9fr 1.1fr;
-            }
+            .hero-grid { grid-template-columns: 1.1fr 0.9fr; }
+            .features-grid { grid-template-columns: repeat(4, 1fr); }
+            .industries-grid { grid-template-columns: repeat(4, 1fr); }
+            .pricing-grid { grid-template-columns: repeat(4, 1fr); }
+            .register-grid { grid-template-columns: 0.88fr 1.12fr; }
         }
     </style>
 </head>
@@ -729,12 +314,13 @@
                 </div>
                 <div>
                     <div class="brand-title">SmartOra <span>AI</span></div>
-                    <div class="brand-sub">الرد الآلي الذكي للشركات</div>
+                    <div class="brand-sub">أتمتة خدمة العملاء والمبيعات</div>
                 </div>
             </a>
 
             <nav class="nav-links">
                 <a href="#features">المميزات</a>
+                <a href="#industries">القطاعات</a>
                 <a href="#how-it-works">كيف يعمل</a>
                 <a href="#pricing">الباقات والأسعار</a>
                 <a href="#register">إنشاء حساب</a>
@@ -746,7 +332,7 @@
                         الذهاب إلى لوحة التحكم
                     </a>
                 @else
-                    <a href="{{ url('/company/login') }}" class="btn btn-secondary">تسجيل الدخول</a>
+                    <a href="{{ url('/login') }}" class="btn btn-secondary">تسجيل الدخول</a>
                     <a href="#register" class="btn btn-primary">ابدأ شهرك المجاني</a>
                 @endauth
             </div>
@@ -757,17 +343,22 @@
     <section class="hero">
         <div class="container hero-grid">
             <div>
-                <div class="hero-badge">⚡ أتمتة ذكية لخدمة العملاء 24/7 على واتساب وانستقرام</div>
+                <div class="hero-badge">
+                    <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                    </svg>
+                    <span>أتمتة ذكية 24/7 على واتساب وإنستقرام وماسنجر</span>
+                </div>
                 <h1 class="hero-title">
-                    حوّل رسائل <span>واتساب وانستقرام</span> إلى مبيعات فورية بالذكاء الاصطناعي
+                    حوّل رسائل <span>واتساب وإنستقرام وماسنجر</span> إلى حجوزات وطلبات فورية
                 </h1>
                 <p class="hero-desc">
-                    ارفع ملفات أسعارك وخدماتك (Excel أو PDF)، وسيقوم مساعد SmartOra AI بالرد الفوري والدقيق على استفسارات عملائك في الواتساب ورسائل الخاص والتعليقات على مدار الساعة.
+                    ارفع ملفات أسعارك وخدماتك (Excel أو CSV أو PDF)، ليقوم SmartOra AI بالرد الدقيق على عملائك، تأكيد حجوزات المواعيد مع Google Sheets، تسجيل الطلبات والشكاوى، والتقاط العملاء المحتملين تلقائياً.
                 </p>
 
                 <div class="hero-ctas">
                     <a href="#register" onclick="selectPlan('free_trial')" class="btn btn-primary btn-lg">
-                        🚀 ابدأ شهراً مجاناً الآن
+                        ابدأ شهراً مجاناً الآن
                     </a>
                     <a href="#pricing" class="btn btn-secondary btn-lg">
                         استعرض الباقات والأسعار
@@ -776,89 +367,172 @@
 
                 <div class="hero-trust">
                     <span>✓ شهر تجريبي مجاني بالكامل</span>
-                    <span>✓ ربط واتساب عبر QR أو Meta الرسمي</span>
+                    <span>✓ تفعيل وحدات حسب مجال منشأتك</span>
                     <span>✓ الأسعار قابلة للنقاش</span>
                 </div>
             </div>
 
-            <div class="chat-card">
-                <div class="chat-head">
-                    <div class="chat-head-user">
-                        <div class="chat-avatar">S</div>
+            <div class="demo-card">
+                <div class="demo-head">
+                    <div class="demo-head-user">
+                        <div class="demo-avatar">S</div>
                         <div>
-                            <div style="font-weight:800;font-size:0.95rem;">متجر النور · SmartOra AI</div>
-                            <div style="font-size:0.75rem;color:#a7f3d0;">● متصل ويرد تلقائياً من ملف الأسعار</div>
+                            <div style="font-weight:800;font-size:0.94rem;">مساعد SmartOra AI المباشر</div>
+                            <div style="font-size:0.74rem;color:#6EE7B7;">● متصل بملف المعرفة ووحدات الأتمتة</div>
                         </div>
                     </div>
-                    <span style="font-size:0.74rem;background:rgba(255,255,255,0.16);padding:0.2rem 0.6rem;border-radius:999px;">واتساب + انستقرام</span>
+                    <span style="font-size:0.72rem;background:rgba(255,255,255,0.12);padding:0.2rem 0.65rem;border-radius:999px;font-weight:700;">مباشر 24/7</span>
                 </div>
-                <div class="chat-body">
+
+                <div class="demo-tabs">
+                    <button type="button" class="demo-tab active" onclick="switchDemoTab('booking', this)">حجز موعد + Sheets</button>
+                    <button type="button" class="demo-tab" onclick="switchDemoTab('order', this)">تأكيد طلب شراء</button>
+                    <button type="button" class="demo-tab" onclick="switchDemoTab('complaint', this)">تذكرة شكوى</button>
+                </div>
+
+                <div class="chat-body" id="demo-chat-body">
                     <div class="bubble bubble-user">
-                        السلام عليكم، كم سعر فحمات الفرامل الأمامية لتويوتا وهل أنتم فاتحين الآن؟
+                        السلام عليكم، أبغى حجز موعد كشف أسنان غداً الساعة 5 مساءً باسم خالد سعيد.
                     </div>
                     <div class="bubble bubble-bot">
-                        <div class="bubble-meta">⚡ رد فوري من SmartOra AI</div>
-                        وعليكم السلام! أهلاً بك في متجر النور.<br>
-                        • فحمات فرامل أمامية تويوتا (أصلي): متوفرة بسعر <strong>18,000 ريال</strong>.<br>
-                        • أوقات الدوام: من 8 صباحاً حتى 9 مساءً (السبت - الخميس).<br>
-                        هل ترغب بتأكيد الطلب أو التحويل لمسؤول المبيعات؟
+                        <div class="bubble-meta">SmartOra AI · حجز تلقائي</div>
+                        أهلاً أ. خالد! تم تثبيت موعدك غداً الساعة <strong>5:00 مساءً</strong> بنجاح.<br>
+                        رقم الحجز: <strong>#APT-408</strong> — ستصلك رسالة تذكير قبل الموعد.
                     </div>
+                </div>
+
+                <div class="demo-status" id="demo-status-bar">
+                    <span>✓ تمت مزامنة الموعد تلقائياً مع Google Sheets</span>
+                    <span style="color:var(--subtle);">واتساب · إنستقرام · ماسنجر</span>
                 </div>
             </div>
         </div>
     </section>
 
-    <!-- Features -->
+    <!-- Features & Modules -->
     <section id="features" class="section section-white">
         <div class="container">
             <div class="section-head">
                 <span class="section-kicker">ماذا نقدم لمنشأتك؟</span>
-                <h2 class="section-title">كل ما تحتاجه لأتمتة الرد على العملاء في مكان واحد</h2>
-                <p class="section-subtitle">منصة مصممة خصيصاً للشركات والمتاجر والعيادات لتوفير الوقت ورفع سرعة الاستجابة.</p>
+                <h2 class="section-title">قنوات متكاملة ووحدات تشغيل ذكية في منصة واحدة</h2>
+                <p class="section-subtitle">فعّل القنوات والوحدات التي تناسب نشاطك فقط، واطلب إضافة أي ميزة جديدة بضغطة زر.</p>
             </div>
 
             <div class="features-grid">
                 <div class="feature-card">
-                    <div class="feature-icon" style="background:#ecfdf5;color:#059669;">💬</div>
-                    <h3>ربط واتساب مرن وموثوق</h3>
-                    <p>اربط رقم منشأتك خلال ثوانٍ عبر مسح الباركود (QR) أو عبر الربط السحابي الرسمي Meta Cloud API.</p>
+                    <div class="feature-icon" style="background:#ECFDF5;color:#059669;">
+                        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>
+                    </div>
+                    <h3>واتساب (QR و Meta Cloud)</h3>
+                    <p>اربط رقم منشأتك في ثوانٍ عبر الباركود أو عبر API الرسمي من Meta للرد الفوري.</p>
                 </div>
 
                 <div class="feature-card">
-                    <div class="feature-icon" style="background:#fdf2f8;color:#db2777;">📸</div>
-                    <h3>أتمتة انستقرام DM والتعليقات</h3>
-                    <p>رد آلي على رسائل الخاص، ردود الستوري، وتحويل التعليقات على المنشورات إلى محادثات خاصة ذكية.</p>
+                    <div class="feature-icon" style="background:#FDF2F8;color:#DB2777;">
+                        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1"/></svg>
+                    </div>
+                    <h3>إنستقرام DM والتعليقات</h3>
+                    <p>رد آلي على رسائل الخاص والستوري، وتحويل تعليقات المنشورات إلى محادثات خاصة.</p>
                 </div>
 
                 <div class="feature-card">
-                    <div class="feature-icon" style="background:#f0f9ff;color:#0284c7;">📊</div>
-                    <h3>قراءة ملفات الأسعار (Excel & PDF)</h3>
-                    <p>ارفع كتالوجاتك وقوائم الأسعار بصيغ Excel أو CSV أو PDF ليقرأ منها البوت ويجيب بدقة تامة.</p>
+                    <div class="feature-icon" style="background:#F0F9FF;color:#0284C7;">
+                        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+                    </div>
+                    <h3>ماسنجر فيسبوك</h3>
+                    <p>ربط رسمي لصفحة فيسبوك للرد التلقائي على رسائل الصفحة وتعليقات الزبائن.</p>
                 </div>
 
                 <div class="feature-card">
-                    <div class="feature-icon" style="background:#fefce8;color:#ca8a04;">🏢</div>
-                    <h3>بوابة تحكم مستقلة لكل شركة</h3>
-                    <p>تعديل بيانات المنشأة، ساعات العمل، رابط الخريطة، رسالة الترحيب، وسجل محادثات العملاء بسهولة.</p>
+                    <div class="feature-icon" style="background:#EEF2FF;color:#4F46E5;">
+                        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path stroke-linecap="round" stroke-linejoin="round" d="M16 2v4M8 2v4M3 10h18"/></svg>
+                    </div>
+                    <h3>الحجوزات + Google Sheets</h3>
+                    <p>تأكيد الحجوزات والمواعيد بسعة يومية محددة وترحيل تلقائي ومزامنة فورية مع Google Sheets.</p>
                 </div>
 
                 <div class="feature-card">
-                    <div class="feature-icon" style="background:#f5f3ff;color:#7c3aed;">🧪</div>
-                    <h3>محاكي مباشر لتجربة البوت</h3>
-                    <p>اختبر إجابات الذكاء الاصطناعي من ملفاتك داخل لوحة التحكم قبل إطلاق الخدمة لعملائك الفعليين.</p>
+                    <div class="feature-icon" style="background:#FFFBEB;color:#D97706;">
+                        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4zM3 6h18M16 10a4 4 0 01-8 0"/></svg>
+                    </div>
+                    <h3>إدارة الطلبات والمبيعات</h3>
+                    <p>استقبال طلبات الشراء من المحادثة تلقائياً ومتابعة التجهيز والتوصيل مع إشعار العميل.</p>
                 </div>
 
                 <div class="feature-card">
-                    <div class="feature-icon" style="background:#fff1f2;color:#e11d48;">🤝</div>
-                    <h3>تحويل سلس للدعم البشري</h3>
-                    <p>عند الحاجة لتأكيد طلب أو استفسار خاص، يوجّه البوت العميل مباشرة إلى رقم المبيعات المسؤول.</p>
+                    <div class="feature-icon" style="background:#FFF1F2;color:#E11D48;">
+                        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z"/></svg>
+                    </div>
+                    <h3>الشكاوى والتذاكر</h3>
+                    <p>التقاط شكاوى العملاء تلقائياً بإصدار رقم تذكرة وتحديث العميل فور حلها.</p>
                 </div>
+
+                <div class="feature-card">
+                    <div class="feature-icon" style="background:#ECFDF5;color:#059669;">
+                        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path stroke-linecap="round" stroke-linejoin="round" d="M19 8v6M22 11h-6"/></svg>
+                    </div>
+                    <h3>العملاء المحتملون (Leads)</h3>
+                    <p>تجميع بيانات المهتمين وطلبات عروض الأسعار وإدارة مراحل المتابعة البيعية.</p>
+                </div>
+
+                <div class="feature-card">
+                    <div class="feature-icon" style="background:#F1F5F9;color:#334155;">
+                        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                    </div>
+                    <h3>ملفات الأسعار والمحاكي</h3>
+                    <p>قراءة ملفات Excel و CSV و PDF مع محاكي اختبار مباشر وتحويل سلس للدعم البشري.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Industries Showcase -->
+    <section id="industries" class="section">
+        <div class="container">
+            <div class="section-head">
+                <span class="section-kicker">مصممة لمجالك</span>
+                <h2 class="section-title">قوالب جاهزة لكل نشاط تجاري</h2>
+                <p class="section-subtitle">اختر مجال منشأتك عند التسجيل ليتم تهيئة القنوات والوحدات المناسبة لك تلقائياً.</p>
+            </div>
+
+            @php
+                $channelLabels = collect($channels)->pluck('label', 'key')->all();
+                $moduleLabels = collect($modules)->pluck('label', 'key')->all();
+            @endphp
+
+            <div class="industries-grid">
+                @foreach($industries as $ind)
+                    <div class="industry-card">
+                        <div style="display:flex;flex-direction:column;gap:0.65rem;">
+                            <h3 style="font-size:0.98rem;font-weight:900;color:var(--charcoal);">{{ $ind['label'] }}</h3>
+                            <div class="pill-row">
+                                @foreach(($ind['channels'] ?? []) as $cKey)
+                                    <span class="pill pill-sky">{{ $channelLabels[$cKey] ?? $cKey }}</span>
+                                @endforeach
+                            </div>
+                            <div class="pill-row">
+                                @forelse(($ind['modules'] ?? []) as $mKey)
+                                    <span class="pill pill-emerald">{{ $moduleLabels[$mKey] ?? $mKey }}</span>
+                                @empty
+                                    <span class="pill pill-slate">تخصيص حسب الطلب</span>
+                                @endforelse
+                            </div>
+                        </div>
+
+                        <a href="#register"
+                           onclick="selectIndustry('{{ $ind['key'] }}')"
+                           class="btn btn-secondary"
+                           style="width:100%;font-size:0.82rem;padding:0.48rem 0.9rem;">
+                            سجّل بهذا المجال
+                        </a>
+                    </div>
+                @endforeach
             </div>
         </div>
     </section>
 
     <!-- How It Works -->
-    <section id="how-it-works" class="section">
+    <section id="how-it-works" class="section section-white">
         <div class="container">
             <div class="section-head">
                 <span class="section-kicker">آلية العمل</span>
@@ -871,7 +545,7 @@
                     <div class="step-num">1</div>
                     <div>
                         <h3 style="font-weight:800;margin-bottom:0.25rem;">أنشئ حساب منشأتك</h3>
-                        <p style="font-size:0.88rem;color:var(--muted);">اختر الباقة المناسبة (أو ابدأ بالشهر المجاني) وأدخل بيانات منشأتك في نموذج التسجيل أدناه.</p>
+                        <p style="font-size:0.86rem;color:var(--muted);">اختر المجال والباقة المناسبة (أو ابدأ بالشهر المجاني) وأدخل رقمك مع رمز الدولة.</p>
                     </div>
                 </div>
 
@@ -879,7 +553,7 @@
                     <div class="step-num">2</div>
                     <div>
                         <h3 style="font-weight:800;margin-bottom:0.25rem;">اعتماد وتفعيل الإدارة</h3>
-                        <p style="font-size:0.88rem;color:var(--muted);">يصل طلبك فوراً لإدارة المنصة لمراجعته وتفعيل اشتراكك وبوابة الشركة الخاصة بك.</p>
+                        <p style="font-size:0.86rem;color:var(--muted);">يصل طلبك فوراً لإدارة المنصة لمراجعته وتفعيل اشتراكك وبوابة منشأتك المستقلة.</p>
                     </div>
                 </div>
 
@@ -887,7 +561,7 @@
                     <div class="step-num">3</div>
                     <div>
                         <h3 style="font-weight:800;margin-bottom:0.25rem;">ارفع ملفاتك واربط قنواتك</h3>
-                        <p style="font-size:0.88rem;color:var(--muted);">سجّل دخولك وارفع ملف الأسعار واربط واتساب أو انستقرام ليبدأ البوت بالرد التلقائي فوراً.</p>
+                        <p style="font-size:0.86rem;color:var(--muted);">ارفع ملف الأسعار واربط واتساب أو إنستقرام أو ماسنجر ليبدأ البوت بالرد والأتمتة فوراً.</p>
                     </div>
                 </div>
             </div>
@@ -895,7 +569,7 @@
     </section>
 
     <!-- Pricing -->
-    <section id="pricing" class="section section-white">
+    <section id="pricing" class="section">
         <div class="container">
             <div class="section-head">
                 <span class="section-kicker">الباقات والاشتراكات</span>
@@ -943,7 +617,7 @@
             <div class="negotiate-bar">
                 <div>
                     <div style="font-weight:800;font-size:1.02rem;color:var(--text);">
-                        💬 الأسعار قابلة للنقاش والتفاوض حسب احتياج منشأتك
+                        الأسعار قابلة للنقاش والتفاوض حسب احتياج منشأتك
                     </div>
                     <div style="font-size:0.86rem;color:var(--muted);">
                         هل لديك أكثر من فرع أو متطلبات خاصة؟ تواصل معنا مباشرة لمناقشة السعر وتجهيز باقة تناسبك.
@@ -953,7 +627,7 @@
                 <a href="https://wa.me/{{ $salesWhatsapp }}?text={{ urlencode('مرحباً، أرغب في الاستفسار ومناقشة باقات الاشتراك في منصة SmartOra AI.') }}"
                    target="_blank"
                    rel="noopener"
-                   class="btn btn-sky">
+                   class="btn btn-dark">
                     تواصل عبر واتساب لمناقشة السعر
                 </a>
             </div>
@@ -961,19 +635,18 @@
     </section>
 
     <!-- Registration Section -->
-    <section id="register" class="section">
+    <section id="register" class="section section-white">
         <div class="container">
             <div class="section-head">
                 <span class="section-kicker">إنشاء حساب منشأة</span>
-                <h2 class="section-title">سجّل شركتك الآن وابدأ تجربة الرد الذكي</h2>
+                <h2 class="section-title">سجّل شركتك الآن وابدأ تجربة الأتمتة الذكية</h2>
                 <p class="section-subtitle">بعد إرسال الطلب يتم مراجعته وتفعيله من قبل الأدمن لتتمكن من الدخول إلى لوحة التحكم.</p>
             </div>
 
             @if(session('registration_success'))
                 @php($reg = session('registration_success'))
                 <div class="success-box">
-                    <div style="font-size:2.2rem;margin-bottom:0.5rem;">🎉</div>
-                    <h3 style="font-size:1.3rem;font-weight:900;color:#065f46;margin-bottom:0.5rem;">
+                    <h3 style="font-size:1.3rem;font-weight:900;color:#065F46;margin-bottom:0.5rem;">
                         تم استلام طلب تسجيل منشأة "{{ $reg['company_name'] }}" بنجاح!
                     </h3>
                     <p style="font-size:0.95rem;color:#047857;max-width:640px;margin:0 auto 1rem;">
@@ -987,7 +660,7 @@
                            class="btn btn-primary">
                             تواصل لتسريع التفعيل عبر واتساب
                         </a>
-                        <a href="{{ url('/company/login') }}" class="btn btn-secondary">
+                        <a href="{{ url('/login') }}" class="btn btn-secondary">
                             صفحة دخول الشركات
                         </a>
                     </div>
@@ -995,12 +668,12 @@
             @else
                 <div class="register-grid">
                     <div class="register-info-card">
-                        <h3 style="font-size:1.1rem;font-weight:800;margin-bottom:0.65rem;">ملاحظات هامة عند التسجيل</h3>
+                        <h3 style="font-size:1.08rem;font-weight:800;margin-bottom:0.65rem;">ملاحظات هامة عند التسجيل</h3>
                         <ul class="plan-features" style="margin-bottom:1.25rem;">
                             <li>يتم إنشاء الحساب فوراً بحالة <strong>بانتظار التفعيل</strong> لحين مراجعة الإدارة.</li>
                             <li>لن يتم احتساب مدة الاشتراك إلا من لحظة اعتماد وتفعيل الأدمن لحسابك.</li>
+                            <li>تُجهّز القنوات والوحدات تلقائياً حسب مجال نشاطك الذي تختاره.</li>
                             <li>الباقة التجريبية تمنحك <strong>شهراً مجاناً</strong> كاملاً لاختبار الخدمة.</li>
-                            <li>يمكنك تغيير الباقة أو مناقشة السعر مع الإدارة قبل التفعيل.</li>
                         </ul>
 
                         <div style="padding:1rem;border-radius:0.85rem;background:var(--surface-soft);border:1px solid var(--border);font-size:0.86rem;">
@@ -1032,7 +705,7 @@
                             @csrf
                             <div class="form-grid">
                                 <div class="form-group">
-                                    <label for="company_name">اسم الشركة / المتجر *</label>
+                                    <label for="company_name">اسم الشركة / المتجر / المنشأة *</label>
                                     <input id="company_name" name="company_name" type="text" required class="form-control" value="{{ old('company_name') }}" placeholder="مثال: شركة النور التجارية">
                                 </div>
 
@@ -1042,21 +715,53 @@
                                 </div>
 
                                 <div class="form-group">
+                                    <label for="industry_type">مجال نشاط المنشأة *</label>
+                                    @php($currentIndustry = old('industry_type', 'clinic'))
+                                    <select id="industry_type" name="industry_type" class="form-control">
+                                        @foreach($industries as $ind)
+                                            <option value="{{ $ind['key'] }}" {{ $currentIndustry === $ind['key'] ? 'selected' : '' }}>{{ $ind['label'] }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+
+                                <div class="form-group">
                                     <label for="email">البريد الإلكتروني للدخول *</label>
                                     <input id="email" name="email" type="email" required class="form-control" value="{{ old('email') }}" placeholder="info@company.com" dir="ltr">
                                 </div>
 
                                 <div class="form-group">
                                     <label for="phone">رقم الهاتف للتواصل *</label>
-                                    <input id="phone" name="phone" type="text" required class="form-control" value="{{ old('phone') }}" placeholder="96777xxxxxxx" dir="ltr">
+                                    @php($oldPhoneCc = old('phone_country_code', '967'))
+                                    <div class="phone-group">
+                                        <select id="phone_country_code" name="phone_country_code" class="phone-cc" aria-label="رمز الدولة للهاتف">
+                                            @foreach($countries as $c)
+                                                <option value="{{ $c['code'] }}" data-placeholder="{{ $c['placeholder'] }}" {{ $oldPhoneCc === $c['code'] ? 'selected' : '' }}>
+                                                    +{{ $c['code'] }} {{ $c['name'] }}
+                                                </option>
+                                            @endforeach
+                                        </select>
+                                        <input id="phone" name="phone" type="tel" inputmode="tel" required class="phone-input" value="{{ old('phone') }}" placeholder="771234567" data-cc-target="phone_country_code" data-preview="phone_preview">
+                                    </div>
+                                    <div id="phone_preview" class="phone-preview"></div>
                                 </div>
 
                                 <div class="form-group">
                                     <label for="whatsapp_number">رقم واتساب البوت (اختياري)</label>
-                                    <input id="whatsapp_number" name="whatsapp_number" type="text" class="form-control" value="{{ old('whatsapp_number') }}" placeholder="يمكنك إضافته لاحقاً بعد التفعيل" dir="ltr">
+                                    @php($oldWaCc = old('whatsapp_country_code', '967'))
+                                    <div class="phone-group">
+                                        <select id="whatsapp_country_code" name="whatsapp_country_code" class="phone-cc" aria-label="رمز الدولة للواتساب">
+                                            @foreach($countries as $c)
+                                                <option value="{{ $c['code'] }}" data-placeholder="{{ $c['placeholder'] }}" {{ $oldWaCc === $c['code'] ? 'selected' : '' }}>
+                                                    +{{ $c['code'] }} {{ $c['name'] }}
+                                                </option>
+                                            @endforeach
+                                        </select>
+                                        <input id="whatsapp_number" name="whatsapp_number" type="tel" inputmode="tel" class="phone-input" value="{{ old('whatsapp_number') }}" placeholder="يمكنك إضافته لاحقاً" data-cc-target="whatsapp_country_code" data-preview="whatsapp_preview">
+                                    </div>
+                                    <div id="whatsapp_preview" class="phone-preview"></div>
                                 </div>
 
-                                <div class="form-group">
+                                <div class="form-group form-full">
                                     <label for="subscription_plan">الباقة المطلوبة *</label>
                                     @php($currentPlan = old('subscription_plan', $selectedPlan))
                                     <select id="subscription_plan" name="subscription_plan" class="form-control" required>
@@ -1099,31 +804,139 @@
     <footer class="footer">
         <div class="container footer-inner">
             <div>
-                <strong style="color:#fff;">SmartOra AI</strong> — منصة إدارة الرد الآلي الذكي للشركات
+                <strong style="color:#fff;">SmartOra AI</strong> — منصة الأتمتة الذكية لخدمة العملاء والمبيعات
             </div>
             <div class="footer-links">
-                <a href="{{ url('/company/login') }}">دخول الشركات</a>
-                <a href="{{ url('/admin/login') }}">دخول الإدارة</a>
+                <a href="{{ url('/login') }}">دخول الشركات</a>
+                <a href="{{ url('/admin') }}">دخول الإدارة</a>
                 <a href="https://wa.me/{{ $salesWhatsapp }}" target="_blank" rel="noopener">واتساب المبيعات</a>
             </div>
         </div>
     </footer>
 
     <script>
-        function selectPlan(planKey) {
-            const select = document.getElementById('subscription_plan');
-            if (select) {
-                select.value = planKey;
+        const demoScenarios = {
+            booking: {
+                user: 'السلام عليكم، أبغى حجز موعد كشف أسنان غداً الساعة 5 مساءً باسم خالد سعيد.',
+                meta: 'SmartOra AI · حجز تلقائي',
+                bot: 'أهلاً أ. خالد! تم تثبيت موعدك غداً الساعة <strong>5:00 مساءً</strong> بنجاح.<br>رقم الحجز: <strong>#APT-408</strong> — ستصلك رسالة تذكير قبل الموعد.',
+                status: '✓ تمت مزامنة الموعد تلقائياً مع Google Sheets',
+            },
+            order: {
+                user: 'أبغى أطلب عدد 2 علبة قهوة مختصة التوصيل إلى المكلا حي السلام، جوالي 771234567.',
+                meta: 'SmartOra AI · إدارة الطلبات',
+                bot: 'تم تسجيل طلبك بنجاح!<br>رقم الطلب: <strong>#ORD-1042</strong> · الإجمالي: <strong>14,000 ريال</strong>.<br>جاري التجهيز وسيتم إشعارك فور تسليمه للمندوب.',
+                status: '✓ تم إنشاء الطلب #ORD-1042 في لوحة المنشأة',
+            },
+            complaint: {
+                user: 'الطلب رقم 981 وصل ناقص قطعة، أرجو المتابعة بسرعة.',
+                meta: 'SmartOra AI · الشكاوى والتذاكر',
+                bot: 'نعتذر لك عن هذا الخلل! تم رفع تذكرة متابعة فورية.<br>رقم التذكرة: <strong>#TKT-209</strong> · الأولوية: <strong>عالية</strong>.<br>سيتواصل معك فريق الدعم خلال دقائق.',
+                status: '✓ تم فتح التذكرة #TKT-209 وتنبيه الإدارة',
+            },
+        };
+
+        function switchDemoTab(key, btn) {
+            const s = demoScenarios[key];
+            if (!s) return;
+            document.querySelectorAll('.demo-tab').forEach(el => el.classList.remove('active'));
+            if (btn) btn.classList.add('active');
+            const body = document.getElementById('demo-chat-body');
+            const status = document.getElementById('demo-status-bar');
+            if (body) {
+                body.innerHTML =
+                    '<div class="bubble bubble-user">' + s.user + '</div>' +
+                    '<div class="bubble bubble-bot"><div class="bubble-meta">' + s.meta + '</div>' + s.bot + '</div>';
+            }
+            if (status) {
+                status.firstElementChild.textContent = s.status;
             }
         }
-        @if(!empty($scrollToRegister) || $errors->any() || session('registration_success'))
-            document.addEventListener('DOMContentLoaded', function () {
-                const el = document.getElementById('register');
-                if (el) {
-                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+        function selectPlan(planKey) {
+            const select = document.getElementById('subscription_plan');
+            if (select) select.value = planKey;
+        }
+
+        function selectIndustry(industryKey) {
+            const select = document.getElementById('industry_type');
+            if (select) select.value = industryKey;
+        }
+
+        function toAsciiDigits(val) {
+            return String(val || '')
+                .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+                .replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+        }
+
+        function bindCountryPhone(input) {
+            const ccSelect = document.getElementById(input.dataset.ccTarget);
+            const previewEl = document.getElementById(input.dataset.preview);
+            if (!ccSelect) return;
+
+            const codes = Array.from(ccSelect.options)
+                .map(o => o.value)
+                .sort((a, b) => b.length - a.length);
+
+            const updateView = () => {
+                let raw = toAsciiDigits(input.value).trim();
+                const hasIntlPrefix = raw.startsWith('+') || raw.startsWith('00');
+                let digits = raw.replace(/\D/g, '');
+                if (hasIntlPrefix && digits.startsWith('00')) {
+                    digits = digits.slice(2);
                 }
+
+                if (hasIntlPrefix && digits.length >= 6) {
+                    const matched = codes.find(c => digits.startsWith(c));
+                    if (matched) {
+                        ccSelect.value = matched;
+                        let local = digits.slice(matched.length).replace(/^0+/, '');
+                        input.value = local;
+                        digits = local;
+                    }
+                } else {
+                    const cleanDigits = raw.replace(/\D/g, '');
+                    if (input.value !== cleanDigits) {
+                        input.value = cleanDigits;
+                    }
+                    digits = cleanDigits;
+                }
+
+                const cc = ccSelect.value;
+                let local = digits;
+                if (local.startsWith(cc) && local.length >= cc.length + 7) {
+                    local = local.slice(cc.length);
+                }
+                local = local.replace(/^0+/, '');
+
+                if (previewEl) {
+                    previewEl.textContent = local ? ('الصيغة الدولية: +' + cc + local) : '';
+                }
+            };
+
+            const syncPlaceholder = () => {
+                const opt = ccSelect.options[ccSelect.selectedIndex];
+                if (opt && opt.dataset.placeholder && input.id === 'phone') {
+                    input.placeholder = opt.dataset.placeholder;
+                }
+            };
+
+            input.addEventListener('input', updateView);
+            ccSelect.addEventListener('change', () => {
+                syncPlaceholder();
+                updateView();
             });
-        @endif
+            syncPlaceholder();
+            updateView();
+        }
+
+        document.addEventListener('DOMContentLoaded', function () {
+            document.querySelectorAll('input[data-cc-target]').forEach(bindCountryPhone);
+            @if(!empty($scrollToRegister) || $errors->any() || session('registration_success'))
+                const el = document.getElementById('register');
+                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            @endif
+        });
     </script>
 </body>
 </html>

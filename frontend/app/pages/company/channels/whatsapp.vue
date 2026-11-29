@@ -93,11 +93,11 @@
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الواتساب</label>
-                <input v-model="numbersForm.whatsapp_number" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+                <UiPhoneInput v-model="numbersForm.whatsapp_number" />
               </div>
               <div>
                 <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الاستقبال / الدعم</label>
-                <input v-model="numbersForm.support_phone" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+                <UiPhoneInput v-model="numbersForm.support_phone" />
               </div>
             </div>
             <button type="button" class="rounded-xl bg-[#1F2227] px-4 py-2 text-xs font-bold text-white" @click="saveNumbers">
@@ -107,7 +107,7 @@
 
           <div class="rounded-2xl border border-gray-100 bg-white p-6 space-y-3">
             <h3 class="text-base font-black text-[#181A1F]">إرسال رسالة اختبار</h3>
-            <input v-model="testForm.phone" type="text" dir="ltr" placeholder="967771234567" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+            <UiPhoneInput v-model="testForm.phone" />
             <textarea v-model="testForm.message" rows="2" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm"></textarea>
             <button type="button" class="rounded-xl bg-[#10B981] px-4 py-2 text-xs font-black text-white" @click="sendTest">
               إرسال رسالة تجريبية

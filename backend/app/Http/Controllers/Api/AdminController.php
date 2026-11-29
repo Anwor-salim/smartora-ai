@@ -11,6 +11,7 @@ use App\Models\SystemNotification;
 use App\Models\User;
 use App\Services\AiChatService;
 use App\Support\FeatureCatalog;
+use App\Support\PhoneNormalizer;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -421,6 +422,12 @@ class AdminController extends Controller
             return $resp;
         }
 
+        if ($request->filled('whatsapp_number')) {
+            $request->merge([
+                'whatsapp_number' => PhoneNormalizer::normalize((string) $request->input('whatsapp_number')),
+            ]);
+        }
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'slug' => 'nullable|string|max:160|unique:companies,slug',
@@ -486,9 +493,9 @@ class AdminController extends Controller
                 'industry_type' => $industry,
                 'enabled_channels' => $channels,
                 'enabled_modules' => $modules,
-                'phone' => $validated['phone'] ?? null,
-                'whatsapp_number' => trim((string) ($validated['whatsapp_number'] ?? '')) ?: null,
-                'support_phone' => $validated['support_phone'] ?? null,
+                'phone' => PhoneNormalizer::normalize($validated['phone'] ?? null),
+                'whatsapp_number' => PhoneNormalizer::normalize($validated['whatsapp_number'] ?? null),
+                'support_phone' => PhoneNormalizer::normalize($validated['support_phone'] ?? null),
                 'email' => $validated['email'] ?? null,
                 'address' => $validated['address'] ?? null,
                 'google_maps_url' => $validated['google_maps_url'] ?? null,
@@ -548,6 +555,12 @@ class AdminController extends Controller
 
         $company = Company::findOrFail($id);
 
+        if ($request->filled('whatsapp_number')) {
+            $request->merge([
+                'whatsapp_number' => PhoneNormalizer::normalize((string) $request->input('whatsapp_number')),
+            ]);
+        }
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'slug' => ['nullable', 'string', 'max:160', Rule::unique('companies', 'slug')->ignore($company->id)],
@@ -596,9 +609,9 @@ class AdminController extends Controller
             'enabled_modules' => array_key_exists('enabled_modules', $validated)
                 ? array_values(array_unique($validated['enabled_modules'] ?? []))
                 : $company->enabled_modules,
-            'phone' => $validated['phone'] ?? null,
-            'whatsapp_number' => trim((string) ($validated['whatsapp_number'] ?? '')) ?: null,
-            'support_phone' => $validated['support_phone'] ?? null,
+            'phone' => PhoneNormalizer::normalize($validated['phone'] ?? null),
+            'whatsapp_number' => PhoneNormalizer::normalize($validated['whatsapp_number'] ?? null),
+            'support_phone' => PhoneNormalizer::normalize($validated['support_phone'] ?? null),
             'email' => $validated['email'] ?? null,
             'address' => $validated['address'] ?? null,
             'google_maps_url' => $validated['google_maps_url'] ?? null,

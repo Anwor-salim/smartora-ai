@@ -6,9 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Models\Appointment;
 use App\Models\Company;
 use App\Models\Conversation;
+use App\Models\FeatureRequest;
 use App\Models\SystemNotification;
 use App\Models\User;
 use App\Services\AiChatService;
+use App\Support\FeatureCatalog;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -79,6 +81,9 @@ class AdminController extends Controller
             'id' => $comp->id,
             'name' => $comp->name,
             'slug' => $comp->slug,
+            'industry_type' => $comp->industry_type ?: 'custom',
+            'enabled_channels' => $comp->getEffectiveChannels(),
+            'enabled_modules' => $comp->getEffectiveModules(),
             'phone' => $comp->phone,
             'whatsapp_number' => $comp->whatsapp_number,
             'support_phone' => $comp->support_phone,
@@ -189,6 +194,7 @@ class AdminController extends Controller
         $superAdmins = User::where('role', 'super_admin')->count();
         $companyAdmins = User::where('role', 'company_admin')->count();
         $unreadNotifications = SystemNotification::where('is_read', false)->count();
+        $pendingFeatureRequests = FeatureRequest::where('status', 'pending')->count();
 
         // Top 5 companies by conversation volume
         $palette = ['#10B981', '#0EA5E9', '#6366F1', '#14B8A6', '#F43F5E'];
@@ -306,6 +312,7 @@ class AdminController extends Controller
                 'super_admins' => $superAdmins,
                 'company_admins' => $companyAdmins,
                 'unread_notifications' => $unreadNotifications,
+                'pending_feature_requests' => $pendingFeatureRequests,
                 'connected_whatsapp' => $connectedWa,
                 'connected_instagram' => $connectedIg,
                 'connected_messenger' => $connectedFb,
@@ -417,6 +424,11 @@ class AdminController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'slug' => 'nullable|string|max:160|unique:companies,slug',
+            'industry_type' => ['nullable', 'string', Rule::in(FeatureCatalog::validIndustryKeys())],
+            'enabled_channels' => 'nullable|array',
+            'enabled_channels.*' => ['string', Rule::in(FeatureCatalog::validChannelKeys())],
+            'enabled_modules' => 'nullable|array',
+            'enabled_modules.*' => ['string', Rule::in(FeatureCatalog::validModuleKeys())],
             'phone' => 'nullable|string|max:40',
             'whatsapp_number' => 'nullable|string|max:40|unique:companies,whatsapp_number',
             'support_phone' => 'nullable|string|max:40',
@@ -459,9 +471,21 @@ class AdminController extends Controller
             $greeting = trim((string) ($validated['greeting_message'] ?? ''))
                 ?: "مرحباً بكم في {$validated['name']}! كيف يمكننا مساعدتك اليوم؟";
 
+            $industry = $validated['industry_type'] ?? 'custom';
+            $preset = FeatureCatalog::presetFor($industry);
+            $channels = array_key_exists('enabled_channels', $validated)
+                ? array_values(array_unique($validated['enabled_channels'] ?? []))
+                : $preset['channels'];
+            $modules = array_key_exists('enabled_modules', $validated)
+                ? array_values(array_unique($validated['enabled_modules'] ?? []))
+                : $preset['modules'];
+
             $company = Company::create([
                 'name' => trim($validated['name']),
                 'slug' => $slug,
+                'industry_type' => $industry,
+                'enabled_channels' => $channels,
+                'enabled_modules' => $modules,
                 'phone' => $validated['phone'] ?? null,
                 'whatsapp_number' => trim((string) ($validated['whatsapp_number'] ?? '')) ?: null,
                 'support_phone' => $validated['support_phone'] ?? null,
@@ -527,6 +551,11 @@ class AdminController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'slug' => ['nullable', 'string', 'max:160', Rule::unique('companies', 'slug')->ignore($company->id)],
+            'industry_type' => ['nullable', 'string', Rule::in(FeatureCatalog::validIndustryKeys())],
+            'enabled_channels' => 'nullable|array',
+            'enabled_channels.*' => ['string', Rule::in(FeatureCatalog::validChannelKeys())],
+            'enabled_modules' => 'nullable|array',
+            'enabled_modules.*' => ['string', Rule::in(FeatureCatalog::validModuleKeys())],
             'phone' => 'nullable|string|max:40',
             'whatsapp_number' => ['nullable', 'string', 'max:40', Rule::unique('companies', 'whatsapp_number')->ignore($company->id)],
             'support_phone' => 'nullable|string|max:40',
@@ -560,6 +589,13 @@ class AdminController extends Controller
         $company->update([
             'name' => trim($validated['name']),
             'slug' => trim((string) ($validated['slug'] ?? '')) ?: $company->slug,
+            'industry_type' => $validated['industry_type'] ?? ($company->industry_type ?: 'custom'),
+            'enabled_channels' => array_key_exists('enabled_channels', $validated)
+                ? array_values(array_unique($validated['enabled_channels'] ?? []))
+                : $company->enabled_channels,
+            'enabled_modules' => array_key_exists('enabled_modules', $validated)
+                ? array_values(array_unique($validated['enabled_modules'] ?? []))
+                : $company->enabled_modules,
             'phone' => $validated['phone'] ?? null,
             'whatsapp_number' => trim((string) ($validated['whatsapp_number'] ?? '')) ?: null,
             'support_phone' => $validated['support_phone'] ?? null,
@@ -1300,6 +1336,161 @@ class AdminController extends Controller
         return response()->json([
             'message' => 'تم تصفير محادثة المحاكي',
             'greeting' => $greeting,
+        ]);
+    }
+
+    public function featureCatalog(Request $request): JsonResponse
+    {
+        if ($resp = $this->ensureSuperAdmin($request)) {
+            return $resp;
+        }
+
+        return response()->json(FeatureCatalog::toArray());
+    }
+
+    public function updateCompanyFeatures(Request $request, int $id): JsonResponse
+    {
+        if ($resp = $this->ensureSuperAdmin($request)) {
+            return $resp;
+        }
+
+        $company = Company::findOrFail($id);
+
+        $validated = $request->validate([
+            'industry_type' => ['required', 'string', Rule::in(FeatureCatalog::validIndustryKeys())],
+            'enabled_channels' => 'present|array',
+            'enabled_channels.*' => ['string', Rule::in(FeatureCatalog::validChannelKeys())],
+            'enabled_modules' => 'present|array',
+            'enabled_modules.*' => ['string', Rule::in(FeatureCatalog::validModuleKeys())],
+        ]);
+
+        $company->update([
+            'industry_type' => $validated['industry_type'],
+            'enabled_channels' => array_values(array_unique($validated['enabled_channels'])),
+            'enabled_modules' => array_values(array_unique($validated['enabled_modules'])),
+        ]);
+
+        $fresh = Company::withCount(['documents', 'conversations'])
+            ->with(['users' => fn ($q) => $q->where('role', 'company_admin')])
+            ->findOrFail($company->id);
+
+        return response()->json([
+            'message' => 'تم تحديث مجال وصلاحيات المنشأة بنجاح',
+            'company' => $this->formatCompanyRow($fresh, true),
+        ]);
+    }
+
+    public function featureRequests(Request $request): JsonResponse
+    {
+        if ($resp = $this->ensureSuperAdmin($request)) {
+            return $resp;
+        }
+
+        $all = FeatureRequest::with(['company:id,name', 'requester:id,name,email'])
+            ->latest('id')
+            ->get();
+
+        $counts = [
+            'all' => $all->count(),
+            'pending' => $all->where('status', 'pending')->count(),
+            'approved' => $all->where('status', 'approved')->count(),
+            'rejected' => $all->where('status', 'rejected')->count(),
+        ];
+
+        $status = (string) $request->query('status', 'all');
+        $filtered = $all->filter(function (FeatureRequest $r) use ($status) {
+            if ($status !== '' && $status !== 'all' && $r->status !== $status) {
+                return false;
+            }
+
+            return true;
+        })->values();
+
+        $channelsMap = FeatureCatalog::channels();
+        $modulesMap = FeatureCatalog::modules();
+
+        return response()->json([
+            'requests' => $filtered->map(function (FeatureRequest $r) use ($channelsMap, $modulesMap) {
+                $meta = $r->feature_type === 'channel'
+                    ? ($channelsMap[$r->feature_key] ?? ['label' => $r->feature_key])
+                    : ($modulesMap[$r->feature_key] ?? ['label' => $r->feature_key]);
+
+                return [
+                    'id' => $r->id,
+                    'company_id' => $r->company_id,
+                    'company_name' => $r->company?->name,
+                    'requester_name' => $r->requester?->name,
+                    'requester_email' => $r->requester?->email,
+                    'feature_type' => $r->feature_type,
+                    'feature_key' => $r->feature_key,
+                    'feature_label' => $meta['label'],
+                    'status' => $r->status,
+                    'note' => $r->note,
+                    'admin_note' => $r->admin_note,
+                    'created_at_human' => $r->created_at?->diffForHumans(),
+                    'created_at_formatted' => $r->created_at?->format('Y-m-d H:i'),
+                ];
+            })->all(),
+            'counts' => $counts,
+        ]);
+    }
+
+    public function approveFeatureRequest(Request $request, int $id): JsonResponse
+    {
+        if ($resp = $this->ensureSuperAdmin($request)) {
+            return $resp;
+        }
+
+        $featReq = FeatureRequest::with('company')->findOrFail($id);
+        $company = $featReq->company;
+
+        if ($company) {
+            $company->enableFeature($featReq->feature_type, $featReq->feature_key);
+        }
+
+        $featReq->update([
+            'status' => 'approved',
+            'admin_note' => trim((string) $request->input('admin_note', '')) ?: $featReq->admin_note,
+            'reviewed_at' => Carbon::now(),
+        ]);
+
+        if ($company) {
+            $meta = $featReq->feature_type === 'channel'
+                ? (FeatureCatalog::channels()[$featReq->feature_key] ?? ['label' => $featReq->feature_key])
+                : (FeatureCatalog::modules()[$featReq->feature_key] ?? ['label' => $featReq->feature_key]);
+
+            SystemNotification::create([
+                'company_id' => $company->id,
+                'title' => "تم تفعيل ميزة: {$meta['label']}",
+                'message' => "تمت الموافقة وتفعيل «{$meta['label']}» لمنشأة ({$company->name}).",
+                'type' => 'success',
+                'is_read' => true,
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'تم اعتماد الطلب وتفعيل الميزة للمنشأة فوراً',
+            'request' => $featReq->fresh(),
+        ]);
+    }
+
+    public function rejectFeatureRequest(Request $request, int $id): JsonResponse
+    {
+        if ($resp = $this->ensureSuperAdmin($request)) {
+            return $resp;
+        }
+
+        $featReq = FeatureRequest::findOrFail($id);
+
+        $featReq->update([
+            'status' => 'rejected',
+            'admin_note' => trim((string) $request->input('admin_note', '')) ?: 'تم رفض الطلب من الإدارة',
+            'reviewed_at' => Carbon::now(),
+        ]);
+
+        return response()->json([
+            'message' => 'تم رفض الطلب',
+            'request' => $featReq->fresh(),
         ]);
     }
 }

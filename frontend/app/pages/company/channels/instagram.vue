@@ -178,7 +178,12 @@ const simulate = async () => {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  if (!useAuth().hasChannel('instagram')) {
+    toast.warning('قناة إنستقرام غير مفعّلة لمنشأتك', 'يمكنك طلب تفعيلها من قسم الإضافات.')
+    await navigateTo('/company/addons', { replace: true })
+    return
+  }
   if (route.query.oauth === 'success') toast.success('تم ربط حساب انستقرام بنجاح!')
   if (route.query.oauth === 'error') toast.error('فشل الربط', String(route.query.message || ''))
   loadStatus()

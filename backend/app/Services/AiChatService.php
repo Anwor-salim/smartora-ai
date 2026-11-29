@@ -3,8 +3,11 @@
 namespace App\Services;
 
 use App\Models\Company;
+use App\Models\Complaint;
 use App\Models\Conversation;
+use App\Models\Lead;
 use App\Models\Message;
+use App\Models\Order;
 use App\Models\SystemNotification;
 use Carbon\Carbon;
 use DateTimeZone;
@@ -202,36 +205,35 @@ class AiChatService
             ];
         }
 
-        // 4b. Dynamic Google Sheets-Driven Booking Coordinator (when booking_enabled = true)
+        // 4b. Dynamic Google Sheets-Driven Booking Coordinator (when appointments module + booking_enabled)
         if ($this->isBookingEnabled($company)) {
             $bookingResult = $this->handleBookingFlowIfActive($company, $conversation, $incomingMessage, $channel);
             if ($bookingResult !== null) {
-                $bookingReply = $this->formatForChannel($bookingResult['reply'], $channel);
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $bookingResult, $channel, 'booking_engine', $isNewCustomer);
+            }
+        }
 
-                Message::create([
-                    'conversation_id' => $conversation->id,
-                    'sender' => 'bot',
-                    'message' => $bookingReply,
-                    'metadata' => [
-                        'engine' => 'booking_engine',
-                        'intent' => $bookingResult['intent'] ?? 'booking',
-                        'has_knowledge_base' => $company->documents()->count() > 0,
-                    ],
-                ]);
+        // 4c. Orders Coordinator (when orders module is enabled for company)
+        if ($company->hasModule('orders')) {
+            $orderResult = $this->handleOrderFlowIfActive($company, $conversation, $incomingMessage, $channel);
+            if ($orderResult !== null) {
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $orderResult, $channel, 'orders_engine', $isNewCustomer);
+            }
+        }
 
-                $conversation->update([
-                    'last_message' => $incomingMessage,
-                    'last_interaction_at' => Carbon::now(),
-                ]);
+        // 4d. Complaints & Support Tickets Coordinator (when complaints module is enabled)
+        if ($company->hasModule('complaints')) {
+            $complaintResult = $this->handleComplaintFlowIfActive($company, $conversation, $incomingMessage, $channel);
+            if ($complaintResult !== null) {
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $complaintResult, $channel, 'complaints_engine', $isNewCustomer);
+            }
+        }
 
-                return [
-                    'status' => 'success',
-                    'reply' => $bookingReply,
-                    'is_new_customer' => $isNewCustomer,
-                    'conversation_id' => $conversation->id,
-                    'conversation_state' => $bookingResult['conversation_state'] ?? ($conversation->conversation_state ?: 'booking'),
-                    'engine' => 'booking_engine',
-                ];
+        // 4e. Leads / Sales Quotes Coordinator (when leads module is enabled)
+        if ($company->hasModule('leads')) {
+            $leadResult = $this->handleLeadFlowIfActive($company, $conversation, $incomingMessage, $channel);
+            if ($leadResult !== null) {
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $leadResult, $channel, 'leads_engine', $isNewCustomer);
             }
         }
 
@@ -299,9 +301,47 @@ class AiChatService
         ];
     }
 
+    protected function persistModuleFlowReply(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage,
+        array $flowResult,
+        string $channel,
+        string $engine,
+        bool $isNewCustomer
+    ): array {
+        $formattedReply = $this->formatForChannel($flowResult['reply'], $channel);
+
+        Message::create([
+            'conversation_id' => $conversation->id,
+            'sender' => 'bot',
+            'message' => $formattedReply,
+            'metadata' => [
+                'engine' => $engine,
+                'intent' => $flowResult['intent'] ?? $engine,
+                'has_knowledge_base' => $company->documents()->count() > 0,
+            ],
+        ]);
+
+        $conversation->update([
+            'last_message' => $incomingMessage,
+            'last_interaction_at' => Carbon::now(),
+        ]);
+
+        return [
+            'status' => 'success',
+            'reply' => $formattedReply,
+            'is_new_customer' => $isNewCustomer,
+            'conversation_id' => $conversation->id,
+            'conversation_state' => $flowResult['conversation_state'] ?? ($conversation->conversation_state ?: 'browsing'),
+            'engine' => $engine,
+        ];
+    }
+
     protected function isBookingEnabled(Company $company): bool
     {
-        return (bool) ($company->settings['booking_enabled'] ?? false);
+        return $company->hasModule('appointments')
+            && (bool) ($company->settings['booking_enabled'] ?? false);
     }
 
     /**
@@ -343,7 +383,10 @@ class AiChatService
         $rawTrim = trim($incomingMessage);
 
         $isCancelExisting = (bool) preg_match('/(الغاء الحجز|الغي الحجز|الغاء الموعد|الغي الموعد|cancel booking|cancel appointment)/ui', $normMsg . ' ' . $rawTrim);
-        $isBookingTrigger = (bool) preg_match('/(احجز|حجز|موعد|ابغي احجز|ابغا احجز|ابي احجز|اريد احجز|كيف احجز|اسجل|سجلني|تسجيل|\bbook\b|\bappointment\b|\breserve\b)/ui', $normMsg . ' ' . $rawTrim);
+        $isExplicitComplaint = $company->hasModule('complaints')
+            && (bool) preg_match('/(عندي شكوي|ابغي اشتكي|ابغا اشتكي|تقديم شكوي|شكوي|بشتكي|اشتكي|complaint)/ui', $normMsg);
+        $isBookingTrigger = !$isExplicitComplaint
+            && (bool) preg_match('/(احجز|حجز|موعد|ابغي احجز|ابغا احجز|ابي احجز|اريد احجز|كيف احجز|اسجل|سجلني|تسجيل|\bbook\b|\bappointment\b|\breserve\b)/ui', $normMsg . ' ' . $rawTrim);
 
         /** @var AppointmentBookingService $bookingService */
         $bookingService = app(AppointmentBookingService::class);
@@ -861,7 +904,7 @@ class AiChatService
      */
     protected function isBookingInterruptMessage(string $rawMsg, string $normMsg): bool
     {
-        if (preg_match('/(?:الاسم|اسمي|العمر|عمري|التاريخ|اليوم|الوقت)\s*:/u', $normMsg)
+        if (preg_match('/(?:الاسم|اسمي|العمر|عمري|التاريخ|اليوم|الوقت|الطلب|تفاصيل\s+الطلب|العنوان|الموضوع|التفاصيل|الاهتمام)\s*:/ui', $rawMsg)
             || preg_match('/(?:^|\s)(?:اسمي|عمري)\s+[^\s]/u', $normMsg)
         ) {
             return false;
@@ -879,6 +922,485 @@ class AiChatService
             '/(?:من\s+معي|من\s+انتم|من\s+انت|تبع\s+من|حق\s+ايش|حجز\s+وين|وين\s+|اين\s+|فين\s+|موقع|عنوان|كم\s+|سعر|اسعار|ايش\s+|وش\s+|شو\s+|ماهي|ما\s+هي|هل\s+|كيف\s+|متى\s+|افهمني|افهم|ما\s+فهمت|ايش\s+تقصد|ليش|لماذا|^(?:من|وين|اين|فين|ايش|وش|شو|كيف|كم)$)/ui',
             $normMsg
         );
+    }
+
+    protected function expireModuleDraftIfStale(Conversation $conversation, array &$contextData, string $draftKey): bool
+    {
+        if (empty($contextData[$draftKey]) || !is_array($contextData[$draftKey])) {
+            return false;
+        }
+
+        $rawTs = $contextData[$draftKey]['updated_at'] ?? null;
+        try {
+            $ts = $rawTs ? Carbon::parse((string) $rawTs) : $conversation->last_interaction_at;
+        } catch (\Throwable) {
+            $ts = $conversation->last_interaction_at;
+        }
+
+        if (!$ts || $ts->lt(Carbon::now()->subMinutes(45))) {
+            unset($contextData[$draftKey]);
+            $conversation->update([
+                'conversation_state' => 'browsing',
+                'context_data' => $contextData,
+            ]);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    protected function resolveKnownCustomerName(Conversation $conversation): ?string
+    {
+        $name = trim((string) ($conversation->customer_name ?? ''));
+        if ($name === '' || preg_match('/^(عميل واتساب|عميل انستقرام|عميل ماسنجر|محاكي|test)/ui', $name)) {
+            return null;
+        }
+
+        return $name;
+    }
+
+    /**
+     * Coordinate automated order intake & order status tracking when the `orders` module is enabled.
+     *
+     * @return array{reply: string, conversation_state: string, intent: string}|null
+     */
+    protected function handleOrderFlowIfActive(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage,
+        string $channel
+    ): ?array {
+        $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
+        $hasDraft = $this->expireModuleDraftIfStale($conversation, $contextData, 'order_draft');
+        $normMsg = $this->normalizeArabic($incomingMessage);
+        $rawTrim = trim($incomingMessage);
+
+        $isTrackQuery = (bool) preg_match('/(وين طلبي|حالة طلبي|تتبع الطلب|تتبع طلبي|طلبي وين|وش صار بطلبي|order status|track order)/ui', $normMsg);
+        if ($isTrackQuery && !$hasDraft) {
+            $latestOrder = Order::where('company_id', $company->id)
+                ->where('customer_phone', $conversation->customer_phone)
+                ->latest('id')
+                ->first();
+
+            if (!$latestOrder) {
+                return [
+                    'reply' => 'لا يوجد لديك طلب مسجّل لدينا حالياً. يمكنك إرسال «أبغى أطلب» مع تفاصيل طلبك وسنسعد بتجهيزه لك.',
+                    'conversation_state' => 'browsing',
+                    'intent' => 'order_not_found',
+                ];
+            }
+
+            return [
+                'reply' => "📦 **تفاصيل آخر طلب لك لدى {$company->name}:**\n"
+                    . "• رقم الطلب: **{$latestOrder->order_code}**\n"
+                    . "• الحالة: **{$latestOrder->statusLabelArabic()}**\n"
+                    . "• المنتجات: {$latestOrder->items_summary}"
+                    . ($latestOrder->delivery_address ? "\n• العنوان: {$latestOrder->delivery_address}" : ''),
+                'conversation_state' => 'browsing',
+                'intent' => 'order_tracking',
+            ];
+        }
+
+        $isOrderTrigger = (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|place order|i want to order)/ui', $normMsg);
+
+        if (!$hasDraft && !$isOrderTrigger) {
+            return null;
+        }
+
+        if ($hasDraft && $this->isBookingAbandonmentMessage($normMsg, false)) {
+            unset($contextData['order_draft']);
+            $contextData['last_intent'] = 'order_cancelled';
+            $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+            return [
+                'reply' => 'تم إلغاء تسجيل الطلب. كيف يمكنني مساعدتك الآن؟',
+                'conversation_state' => 'browsing',
+                'intent' => 'order_cancelled',
+            ];
+        }
+
+        $draft = $hasDraft ? $contextData['order_draft'] : [
+            'name' => $this->resolveKnownCustomerName($conversation),
+            'items' => null,
+            'address' => null,
+            'last_asked' => null,
+            'missed_turns' => 0,
+            'updated_at' => Carbon::now()->toIso8601String(),
+        ];
+
+        $captured = false;
+        if (!$isOrderTrigger && $this->isBookingInterruptMessage($rawTrim, $normMsg) && $hasDraft) {
+            $draft['missed_turns'] = ((int) ($draft['missed_turns'] ?? 0)) + 1;
+            if ($draft['missed_turns'] >= 2 || empty($draft['items']) && empty($draft['name'])) {
+                unset($contextData['order_draft']);
+                $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+            } else {
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['order_draft'] = $draft;
+                $conversation->update(['context_data' => $contextData]);
+            }
+
+            return null;
+        }
+
+        // Parse labeled lines if provided
+        foreach (preg_split('/\r?\n/u', $rawTrim) ?: [] as $line) {
+            if (!str_contains($line, ':')) {
+                continue;
+            }
+            [$k, $v] = array_pad(explode(':', $line, 2), 2, '');
+            $nk = $this->normalizeArabic($k);
+            $val = trim($v);
+            if ($val === '') {
+                continue;
+            }
+            if (preg_match('/(اسم|الاسم)/u', $nk)) {
+                $draft['name'] = $val;
+                $captured = true;
+            } elseif (preg_match('/(طلب|الطلب|منتج|صنف|تفاصيل|كمي)/u', $nk)) {
+                $draft['items'] = $val;
+                $captured = true;
+            } elseif (preg_match('/(عنوان|العنوان|موقع|حي|مدين)/u', $nk)) {
+                $draft['address'] = $val;
+                $captured = true;
+            }
+        }
+
+        // Single-field answer capture
+        if (!$captured && $hasDraft && !empty($draft['last_asked'])) {
+            $target = $draft['last_asked'];
+            if (in_array($target, ['name', 'items', 'address'], true) && !$isOrderTrigger) {
+                $draft[$target] = $rawTrim;
+                $captured = true;
+            }
+        } elseif (!$hasDraft && mb_strlen($rawTrim) > 15) {
+            // Try capturing items inline after trigger phrase if customer included details immediately
+            $inline = trim((string) preg_replace('/^(?:السلام عليكم\s*)?(?:ابغى|أبغى|ابغا|أبغا|ابي|أبي|اريد|أريد)?\s*(?:اطلب|أطلب|شراء|طلب شراء|توصيل طلب)\s*/ui', '', $rawTrim));
+            if (mb_strlen($inline) >= 6) {
+                $draft['items'] = $inline;
+                $captured = true;
+            }
+        }
+
+        $missing = [];
+        if (empty($draft['items'])) {
+            $missing['items'] = 'تفاصيل المنتجات / الطلب والكمية';
+        }
+        if (empty($draft['name'])) {
+            $missing['name'] = 'الاسم الكامل';
+        }
+        if (empty($draft['address'])) {
+            $missing['address'] = 'العنوان أو حي التوصيل';
+        }
+
+        if (!empty($missing)) {
+            $keys = array_keys($missing);
+            $draft['last_asked'] = count($keys) === 1 ? $keys[0] : 'items';
+            $draft['missed_turns'] = $captured || !$hasDraft ? 0 : (((int) ($draft['missed_turns'] ?? 0)) + 1);
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['order_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+            $bullets = implode("\n", array_map(fn ($lbl) => "• **{$lbl}**", array_values($missing)));
+            $prefix = !$hasDraft
+                ? "بكل سرور! لتسجيل طلبك لدى **{$company->name}** يرجى تزويدي بالبيانات التالية:"
+                : 'شكراً لك! يرجى تزويدي بالبيانات المتبقية لإتمام الطلب:';
+
+            return [
+                'reply' => "{$prefix}\n{$bullets}",
+                'conversation_state' => 'ordering',
+                'intent' => 'order_collecting',
+            ];
+        }
+
+        $order = Order::create([
+            'company_id' => $company->id,
+            'conversation_id' => $conversation->id,
+            'order_code' => Order::generateCode($company->id),
+            'channel' => $channel,
+            'customer_phone' => $conversation->customer_phone,
+            'customer_name' => $draft['name'],
+            'items_summary' => $draft['items'],
+            'delivery_address' => $draft['address'],
+            'status' => 'new',
+        ]);
+
+        SystemNotification::create([
+            'company_id' => $company->id,
+            'title' => "طلب شراء جديد ({$order->order_code})",
+            'message' => "طلب جديد من {$order->customer_name}: {$order->items_summary}",
+            'type' => 'info',
+        ]);
+
+        unset($contextData['order_draft']);
+        $contextData['last_intent'] = 'order_created';
+        $conversation->update([
+            'customer_name' => $draft['name'] ?: $conversation->customer_name,
+            'conversation_state' => 'browsing',
+            'context_data' => $contextData,
+        ]);
+
+        return [
+            'reply' => "✅ **تم استلام وتسجيل طلبك بنجاح في {$company->name}!**\n\n"
+                . "• رقم الطلب: **{$order->order_code}**\n"
+                . "• الاسم: **{$order->customer_name}**\n"
+                . "• الطلب: {$order->items_summary}\n"
+                . "• العنوان: {$order->delivery_address}\n\n"
+                . '📦 سيصلك إشعار فوري هنا عند تجهيز أو شحن طلبك.',
+            'conversation_state' => 'browsing',
+            'intent' => 'order_created',
+        ];
+    }
+
+    /**
+     * Coordinate automated complaint/ticket capture when the `complaints` module is enabled.
+     *
+     * @return array{reply: string, conversation_state: string, intent: string}|null
+     */
+    protected function handleComplaintFlowIfActive(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage,
+        string $channel
+    ): ?array {
+        $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
+        $hasDraft = $this->expireModuleDraftIfStale($conversation, $contextData, 'complaint_draft');
+        $normMsg = $this->normalizeArabic($incomingMessage);
+        $rawTrim = trim($incomingMessage);
+
+        $isComplaintTrigger = (bool) preg_match('/(عندي شكوي|ابغي اشتكي|ابغا اشتكي|اشتكي|بشتكي|تقديم شكوي|شكوي|منتج تالف|الطلب ناقص|تاخر الطلب|استرجاع|استبدال|سوء خدمه|complaint|report issue)/ui', $normMsg);
+
+        if (!$hasDraft && !$isComplaintTrigger) {
+            return null;
+        }
+
+        if ($hasDraft && $this->isBookingAbandonmentMessage($normMsg, false)) {
+            unset($contextData['complaint_draft']);
+            $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+            return [
+                'reply' => 'تم إلغاء فتح تذكرة الشكوى. كيف يمكنني مساعدتك؟',
+                'conversation_state' => 'browsing',
+                'intent' => 'complaint_cancelled',
+            ];
+        }
+
+        $draft = $hasDraft ? $contextData['complaint_draft'] : [
+            'name' => $this->resolveKnownCustomerName($conversation),
+            'details' => null,
+            'last_asked' => null,
+            'missed_turns' => 0,
+            'updated_at' => Carbon::now()->toIso8601String(),
+        ];
+
+        if ($hasDraft && $this->isBookingInterruptMessage($rawTrim, $normMsg) && empty($draft['details'])) {
+            unset($contextData['complaint_draft']);
+            $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+            return null;
+        }
+
+        if (!$hasDraft) {
+            $stripped = trim((string) preg_replace('/^(?:السلام عليكم\s*)?(?:عندي\s*)?(?:شكوى|أبغى أشتكي|ابغى اشتكي|تقديم شكوى)\s*[:\-]?\s*/ui', '', $rawTrim));
+            if (mb_strlen($stripped) >= 18) {
+                $draft['details'] = $rawTrim;
+            }
+        } elseif ($draft['last_asked'] === 'details' && !$isComplaintTrigger) {
+            $draft['details'] = $rawTrim;
+        } elseif ($draft['last_asked'] === 'name' && !$this->isBookingInterruptMessage($rawTrim, $normMsg)) {
+            $draft['name'] = $rawTrim;
+        }
+
+        if (empty($draft['details'])) {
+            $draft['last_asked'] = 'details';
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['complaint_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'complaint', 'context_data' => $contextData]);
+
+            return [
+                'reply' => "نأسف جداً لأي إزعاج واجهته مع **{$company->name}**.\nيرجى كتابة **تفاصيل المشكلة أو الشكوى** الآن لأفتح لك تذكرة متابعة فورية لدى الإدارة.",
+                'conversation_state' => 'complaint',
+                'intent' => 'complaint_ask_details',
+            ];
+        }
+
+        if (empty($draft['name'])) {
+            $draft['last_asked'] = 'name';
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['complaint_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'complaint', 'context_data' => $contextData]);
+
+            return [
+                'reply' => 'شكراً لتوضيح التفاصيل. يرجى تزويدي بـ **اسمك الكريم** لتسجيل التذكرة ورفعها للإدارة فوراً.',
+                'conversation_state' => 'complaint',
+                'intent' => 'complaint_ask_name',
+            ];
+        }
+
+        $priority = preg_match('/(عاجل|مستعجل|طارئ|تالف|مكسور|سيئ جدا|فورا)/ui', $normMsg . ' ' . $draft['details'])
+            ? 'urgent'
+            : 'normal';
+
+        $ticket = Complaint::create([
+            'company_id' => $company->id,
+            'conversation_id' => $conversation->id,
+            'ticket_code' => Complaint::generateCode($company->id),
+            'channel' => $channel,
+            'customer_phone' => $conversation->customer_phone,
+            'customer_name' => $draft['name'],
+            'subject' => mb_substr((string) $draft['details'], 0, 80),
+            'details' => $draft['details'],
+            'priority' => $priority,
+            'status' => 'open',
+        ]);
+
+        SystemNotification::create([
+            'company_id' => $company->id,
+            'title' => "تذكرة شكوى جديدة ({$ticket->ticket_code})",
+            'message' => "تذكرة من {$ticket->customer_name}: {$ticket->subject}",
+            'type' => 'warning',
+        ]);
+
+        unset($contextData['complaint_draft']);
+        $contextData['last_intent'] = 'complaint_created';
+        $conversation->update([
+            'customer_name' => $draft['name'] ?: $conversation->customer_name,
+            'conversation_state' => 'browsing',
+            'context_data' => $contextData,
+        ]);
+
+        return [
+            'reply' => "🎫 **تم تسجيل تذكرتك ورفعها للإدارة المختصة في {$company->name}**\n\n"
+                . "• رقم التذكرة: **{$ticket->ticket_code}**\n"
+                . "• الحالة: **مفتوحة للمعالجة**\n\n"
+                . 'نقدّر تواصلك وسيصلك الرد أو الحل هنا في أقرب وقت.',
+            'conversation_state' => 'browsing',
+            'intent' => 'complaint_created',
+        ];
+    }
+
+    /**
+     * Coordinate automated lead & quote capture when the `leads` module is enabled.
+     *
+     * @return array{reply: string, conversation_state: string, intent: string}|null
+     */
+    protected function handleLeadFlowIfActive(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage,
+        string $channel
+    ): ?array {
+        $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
+        $hasDraft = $this->expireModuleDraftIfStale($conversation, $contextData, 'lead_draft');
+        $normMsg = $this->normalizeArabic($incomingMessage);
+        $rawTrim = trim($incomingMessage);
+
+        $isLeadTrigger = (bool) preg_match('/(عرض سعر|طلب عرض سعر|تسعيره|تسعيرة|ابغي استشاره|ابغا استشارة|مهتم ب|اريد التسجيل في|سجلني في الدوره|شراء عقار|طلب معاينه|price quote|request quote)/ui', $normMsg);
+
+        if (!$hasDraft && !$isLeadTrigger) {
+            return null;
+        }
+
+        if ($hasDraft && $this->isBookingAbandonmentMessage($normMsg, false)) {
+            unset($contextData['lead_draft']);
+            $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+            return [
+                'reply' => 'تم إلغاء الطلب. كيف يمكنني مساعدتك؟',
+                'conversation_state' => 'browsing',
+                'intent' => 'lead_cancelled',
+            ];
+        }
+
+        $draft = $hasDraft ? $contextData['lead_draft'] : [
+            'name' => $this->resolveKnownCustomerName($conversation),
+            'interest' => null,
+            'city' => null,
+            'last_asked' => null,
+            'updated_at' => Carbon::now()->toIso8601String(),
+        ];
+
+        if ($hasDraft && $this->isBookingInterruptMessage($rawTrim, $normMsg) && empty($draft['interest'])) {
+            unset($contextData['lead_draft']);
+            $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+
+            return null;
+        }
+
+        if (!$hasDraft) {
+            $stripped = trim((string) preg_replace('/^(?:السلام عليكم\s*)?(?:ابغى|أبغى|اريد|أريد)?\s*(?:عرض سعر|تسعيرة|تسعيره|استشارة|استشاره)\s*(?:بخصوص|عن|ل)?\s*/ui', '', $rawTrim));
+            if (mb_strlen($stripped) >= 8) {
+                $draft['interest'] = $rawTrim;
+            }
+        } elseif ($draft['last_asked'] === 'interest' && !$isLeadTrigger) {
+            $draft['interest'] = $rawTrim;
+        } elseif ($draft['last_asked'] === 'name' && !$this->isBookingInterruptMessage($rawTrim, $normMsg)) {
+            $draft['name'] = $rawTrim;
+        }
+
+        if (empty($draft['interest'])) {
+            $draft['last_asked'] = 'interest';
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['lead_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'lead_capture', 'context_data' => $contextData]);
+
+            return [
+                'reply' => "أهلاً بك في **{$company->name}**! يسعدنا تجهيز عرض السعر أو التفاصيل المناسبة لك.\nما هي **الخدمة أو المنتج** الذي تهتم به؟",
+                'conversation_state' => 'lead_capture',
+                'intent' => 'lead_ask_interest',
+            ];
+        }
+
+        if (empty($draft['name'])) {
+            $draft['last_asked'] = 'name';
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['lead_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'lead_capture', 'context_data' => $contextData]);
+
+            return [
+                'reply' => 'رائع! يرجى تزويدي بـ **اسمك الكريم** ليتواصل معك فريق المبيعات بالعرض المناسب.',
+                'conversation_state' => 'lead_capture',
+                'intent' => 'lead_ask_name',
+            ];
+        }
+
+        $lead = Lead::create([
+            'company_id' => $company->id,
+            'conversation_id' => $conversation->id,
+            'lead_code' => Lead::generateCode($company->id),
+            'channel' => $channel,
+            'customer_phone' => $conversation->customer_phone,
+            'customer_name' => $draft['name'],
+            'interest' => $draft['interest'],
+            'city' => $draft['city'],
+            'status' => 'new',
+        ]);
+
+        SystemNotification::create([
+            'company_id' => $company->id,
+            'title' => "عميل محتمل جديد ({$lead->lead_code})",
+            'message' => "{$lead->customer_name} مهتم بـ: {$lead->interest}",
+            'type' => 'info',
+        ]);
+
+        unset($contextData['lead_draft']);
+        $contextData['last_intent'] = 'lead_created';
+        $conversation->update([
+            'customer_name' => $draft['name'] ?: $conversation->customer_name,
+            'conversation_state' => 'browsing',
+            'context_data' => $contextData,
+        ]);
+
+        return [
+            'reply' => "✅ **تم تسجيل طلبك بنجاح لدى فريق المبيعات في {$company->name}!**\n\n"
+                . "• الرقم المرجعي: **{$lead->lead_code}**\n"
+                . "• الاسم: **{$lead->customer_name}**\n"
+                . "• الاهتمام: {$lead->interest}\n\n"
+                . 'سيتواصل معك المختص في أقرب وقت.',
+            'conversation_state' => 'browsing',
+            'intent' => 'lead_created',
+        ];
     }
 
     /**
@@ -1413,6 +1935,20 @@ class AiChatService
         $lines[] = $bookingEnabled
             ? '7. نظام الحجز التلقائي مفعّل عبر محرك الحجوزات في النظام: لا تؤكد تسجيل أو حجز أي موعد من عندك أبداً ولا تكتب "تم تسجيل/تأكيد حجزك" لأن تسجيل المواعيد والتحقق من السعة يتم حصراً عبر محرك الحجز الآلي. يمكنك فقط سؤال العميل إن كان يرغب في حجز موعد (مثلاً: "هل ترغب في حجز موعد؟") ليتولى محرك الحجز جمع بياناته وتسجيله رسمياً. وعند ذكر تاريخ أي موعد مسجّل للعميل التزم باليوم والتاريخ المحددين في سياق الجلسة بدقة ولا تقل "غداً" لموعد يقع "بعد غد" أو في تاريخ آخر.'
             : '7. خدمة حجز المواعيد عبر المحادثة غير مفعّلة حالياً في هذه المنشأة: لا تعرض على العميل حجز موعد عبر البوت نهائياً، ولا تطلب منه وقتاً أو تاريخاً للحجز. وإذا سأل العميل أو طلب حجز موعد (مثل: كيف أحجز؟ / أبغى أحجز موعد)، اعتذر بلطف وأوضح له بوضوح أنه لا يوجد حجز مواعيد عبر المحادثة حالياً، ووجّهه للتواصل المباشر على الرقم الرسمي للمنشأة أو الحضور.';
+
+        $activeExtras = [];
+        if ($company->hasModule('orders')) {
+            $activeExtras[] = 'استقبال طلبات الشراء وتتبعها';
+        }
+        if ($company->hasModule('complaints')) {
+            $activeExtras[] = 'تسجيل الشكاوى والتذاكر';
+        }
+        if ($company->hasModule('leads')) {
+            $activeExtras[] = 'تسجيل طلبات عروض الأسعار والعملاء المحتملين';
+        }
+        if (!empty($activeExtras)) {
+            $lines[] = '8. الخدمات الآلية الإضافية المفعّلة لهذه المنشأة: ' . implode('، ', $activeExtras) . '.';
+        }
         $lines[] = '';
         $lines[] = "[بيانات ومستندات المنشأة المعتمدة / Company Knowledge Base]:\n" . $knowledgeContext;
 

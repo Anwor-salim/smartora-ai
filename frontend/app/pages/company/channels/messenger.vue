@@ -176,7 +176,12 @@ const simulate = async () => {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  if (!useAuth().hasChannel('messenger')) {
+    toast.warning('قناة ماسنجر غير مفعّلة لمنشأتك', 'يمكنك طلب تفعيلها من قسم الإضافات.')
+    await navigateTo('/company/addons', { replace: true })
+    return
+  }
   if (route.query.oauth === 'success') toast.success('تم ربط صفحة ماسنجر فيسبوك بنجاح!')
   if (route.query.oauth === 'error') toast.error('فشل الربط', String(route.query.message || ''))
   loadStatus()

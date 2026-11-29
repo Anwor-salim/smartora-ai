@@ -465,7 +465,12 @@ const statusTone = (status: string) => {
 const channelLabel = (c: string) => (c === 'instagram' ? 'انستقرام' : c === 'messenger' ? 'ماسنجر' : 'واتساب')
 const channelTone = (c: string) => (c === 'instagram' ? 'pink' : c === 'messenger' ? 'sky' : 'emerald')
 
-onMounted(() => {
+onMounted(async () => {
+  if (!useAuth().hasModule('appointments')) {
+    toast.warning('ميزة الحجوزات غير مفعّلة لمنشأتك', 'يمكنك طلب تفعيلها من قسم الإضافات.')
+    await navigateTo('/company/addons', { replace: true })
+    return
+  }
   loadAppointments()
 })
 </script>

@@ -9,6 +9,7 @@ use App\Services\InstagramService;
 use App\Services\MessengerService;
 use App\Services\MetaWhatsAppService;
 use App\Services\WahaWhatsAppService;
+use App\Support\FeatureCatalog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -24,10 +25,26 @@ class CompanyChannelsController extends Controller
         }
 
         if ($user->isCompanyAdmin()) {
-            return $user->company;
+            return $user->company_id ? Company::find($user->company_id) : null;
         }
 
-        return $user->company ?? Company::first();
+        return ($user->company_id ? Company::find($user->company_id) : null) ?? Company::first();
+    }
+
+    protected function ensureChannel(Company $company, string $channel): ?JsonResponse
+    {
+        if (!$company->hasChannel($channel)) {
+            $meta = FeatureCatalog::channels()[$channel] ?? ['label' => $channel];
+
+            return response()->json([
+                'message' => "قناة «{$meta['label']}» غير مفعّلة لمنشأتك حالياً. يمكنك طلب تفعيلها من قسم الإضافات.",
+                'feature_locked' => true,
+                'feature_type' => 'channel',
+                'feature_key' => $channel,
+            ], 403);
+        }
+
+        return null;
     }
 
     protected function buildWhatsAppPayload(Company $company, WahaWhatsAppService $waha, bool $fetchQr = true): array
@@ -116,6 +133,9 @@ class CompanyChannelsController extends Controller
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
+        }
 
         return response()->json($this->buildWhatsAppPayload($company, $waha, true));
     }
@@ -125,6 +145,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -146,6 +169,9 @@ class CompanyChannelsController extends Controller
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
+        }
 
         $waha->restartSession($company->getWahaSessionName());
         usleep(400000);
@@ -162,6 +188,9 @@ class CompanyChannelsController extends Controller
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
+        }
 
         $payload = $this->buildWhatsAppPayload($company, $waha, true);
         $payload['message'] = $payload['connection_status'] === 'connected'
@@ -176,6 +205,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
         }
 
         if (($company->whatsapp_provider ?: 'waha') === 'meta_cloud') {
@@ -216,6 +248,9 @@ class CompanyChannelsController extends Controller
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
+        }
 
         $validated = $request->validate([
             'whatsapp_number' => 'nullable|string|max:40',
@@ -245,6 +280,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -305,6 +343,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'whatsapp')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -367,6 +408,9 @@ class CompanyChannelsController extends Controller
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
 
         return response()->json($this->buildInstagramPayload($company, $igService));
     }
@@ -376,6 +420,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -435,6 +482,9 @@ class CompanyChannelsController extends Controller
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
 
         $company->update([
             'instagram_account_id' => null,
@@ -455,6 +505,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -480,6 +533,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -528,6 +584,9 @@ class CompanyChannelsController extends Controller
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
+        if ($resp = $this->ensureChannel($company, 'messenger')) {
+            return $resp;
+        }
 
         return response()->json($this->buildMessengerPayload($company, $messengerService));
     }
@@ -537,6 +596,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'messenger')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -596,6 +658,9 @@ class CompanyChannelsController extends Controller
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
+        if ($resp = $this->ensureChannel($company, 'messenger')) {
+            return $resp;
+        }
 
         $company->update([
             'messenger_page_id' => null,
@@ -616,6 +681,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'messenger')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -641,6 +709,9 @@ class CompanyChannelsController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'messenger')) {
+            return $resp;
         }
 
         $validated = $request->validate([

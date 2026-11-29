@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
+use App\Http\Controllers\Api\CompanyModulesController;
 use App\Http\Controllers\Api\WebhookController;
 use Illuminate\Support\Facades\Route;
 
@@ -65,16 +66,22 @@ Route::middleware('auth:sanctum')->group(function () {
     // Super Admin Routes
     Route::prefix('admin')->group(function () {
         Route::get('/dashboard', [AdminController::class, 'dashboard']);
+        Route::get('/feature-catalog', [AdminController::class, 'featureCatalog']);
 
         Route::get('/companies', [AdminController::class, 'companies']);
         Route::post('/companies', [AdminController::class, 'createCompany']);
         Route::get('/companies/{id}', [AdminController::class, 'showCompany']);
         Route::put('/companies/{id}', [AdminController::class, 'updateCompany']);
+        Route::put('/companies/{id}/features', [AdminController::class, 'updateCompanyFeatures']);
         Route::post('/companies/{id}/approve', [AdminController::class, 'approveCompany']);
         Route::post('/companies/{id}/credentials', [AdminController::class, 'updateCompanyCredentials']);
         Route::post('/companies/{id}/toggle-status', [AdminController::class, 'toggleStatus']);
         Route::post('/companies/{id}/extend-subscription', [AdminController::class, 'extendSubscription']);
         Route::delete('/companies/{id}', [AdminController::class, 'deleteCompany']);
+
+        Route::get('/feature-requests', [AdminController::class, 'featureRequests']);
+        Route::post('/feature-requests/{id}/approve', [AdminController::class, 'approveFeatureRequest']);
+        Route::post('/feature-requests/{id}/reject', [AdminController::class, 'rejectFeatureRequest']);
 
         Route::get('/users', [AdminController::class, 'users']);
         Route::post('/users', [AdminController::class, 'createUser']);
@@ -128,6 +135,28 @@ Route::middleware('auth:sanctum')->group(function () {
 
         Route::post('/simulator/send', [CompanyController::class, 'simulatorSend']);
         Route::post('/simulator/reset', [CompanyController::class, 'simulatorReset']);
+
+        // Modular Features & Requests
+        Route::get('/features', [CompanyModulesController::class, 'features']);
+        Route::post('/features/request', [CompanyModulesController::class, 'requestFeature']);
+
+        // Orders Module
+        Route::get('/orders', [CompanyModulesController::class, 'orders']);
+        Route::post('/orders', [CompanyModulesController::class, 'createOrder']);
+        Route::post('/orders/{id}/status', [CompanyModulesController::class, 'updateOrderStatus']);
+        Route::delete('/orders/{id}', [CompanyModulesController::class, 'deleteOrder']);
+
+        // Complaints Module
+        Route::get('/complaints', [CompanyModulesController::class, 'complaints']);
+        Route::post('/complaints', [CompanyModulesController::class, 'createComplaint']);
+        Route::post('/complaints/{id}/status', [CompanyModulesController::class, 'updateComplaintStatus']);
+        Route::delete('/complaints/{id}', [CompanyModulesController::class, 'deleteComplaint']);
+
+        // Leads Module
+        Route::get('/leads', [CompanyModulesController::class, 'leads']);
+        Route::post('/leads', [CompanyModulesController::class, 'createLead']);
+        Route::put('/leads/{id}', [CompanyModulesController::class, 'updateLead']);
+        Route::delete('/leads/{id}', [CompanyModulesController::class, 'deleteLead']);
 
         Route::prefix('channels')->group(function () {
             Route::get('/whatsapp', [CompanyChannelsController::class, 'whatsappStatus']);

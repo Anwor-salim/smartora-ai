@@ -194,6 +194,7 @@ import {
   Users,
   Bell,
   Bot,
+  Sparkles,
   LayoutGrid,
   ExternalLink,
   ShieldCheck,
@@ -213,6 +214,7 @@ const { request } = useApi()
 const mobileMenuOpen = ref(false)
 const profileMenuOpen = ref(false)
 const pendingCompaniesBadge = useState<number>('admin_pending_companies_badge', () => 0)
+const pendingFeatureRequestsBadge = useState<number>('admin_pending_feature_requests_badge', () => 0)
 const unreadNotificationsBadge = useState<number>('admin_unread_notifications_badge', () => 0)
 
 const userInitial = computed(() => {
@@ -223,6 +225,7 @@ const userInitial = computed(() => {
 const navItems = computed(() => [
   { to: '/admin', label: t('dashboard'), icon: LayoutDashboard, exact: true },
   { to: '/admin/companies', label: t('companies'), icon: Building2, exact: false, badge: pendingCompaniesBadge.value },
+  { to: '/admin/feature-requests', label: t('featureRequests'), icon: Sparkles, exact: false, badge: pendingFeatureRequestsBadge.value },
   { to: '/admin/conversations', label: t('globalConversations'), icon: MessageSquare, exact: false },
   { to: '/admin/users', label: t('users'), icon: Users, exact: false },
   { to: '/admin/notifications', label: t('notifications'), icon: Bell, exact: false, badge: unreadNotificationsBadge.value },
@@ -238,6 +241,7 @@ const refreshAdminBadges = async () => {
   try {
     const res = await request<any>('/admin/dashboard')
     pendingCompaniesBadge.value = res?.kpis?.pending_companies ?? 0
+    pendingFeatureRequestsBadge.value = res?.kpis?.pending_feature_requests ?? 0
     unreadNotificationsBadge.value = res?.kpis?.unread_notifications ?? 0
   } catch {
     // ignore badge fetch errors

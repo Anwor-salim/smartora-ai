@@ -263,5 +263,12 @@ const sendTest = async () => {
   }
 }
 
-onMounted(loadStatus)
+onMounted(async () => {
+  if (!useAuth().hasChannel('whatsapp')) {
+    toast.warning('قناة واتساب غير مفعّلة لمنشأتك', 'يمكنك طلب تفعيلها من قسم الإضافات.')
+    await navigateTo('/company/addons', { replace: true })
+    return
+  }
+  loadStatus()
+})
 </script>

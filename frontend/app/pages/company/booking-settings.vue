@@ -341,5 +341,12 @@ const copyEmail = async () => {
   }
 }
 
-onMounted(loadSettings)
+onMounted(async () => {
+  if (!useAuth().hasModule('appointments')) {
+    toast.warning('إعدادات الحجز غير مفعّلة لمنشأتك', 'يمكنك طلب تفعيلها من قسم الإضافات.')
+    await navigateTo('/company/addons', { replace: true })
+    return
+  }
+  loadSettings()
+})
 </script>

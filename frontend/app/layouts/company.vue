@@ -207,6 +207,10 @@
 import {
   LayoutDashboard,
   CalendarCheck,
+  ShoppingBag,
+  MessageSquareWarning,
+  UserPlus,
+  Sparkles,
   MessageSquare,
   FileSpreadsheet,
   SlidersHorizontal,
@@ -225,7 +229,7 @@ import {
 } from 'lucide-vue-next'
 
 const route = useRoute()
-const { user, activeCompany, isSuperAdmin, switchCompany, logout } = useAuth()
+const { user, activeCompany, isSuperAdmin, hasChannel, hasModule, switchCompany, logout } = useAuth()
 const { locale, toggleLocale, t } = useLocale()
 const { request, extractErrorMessage } = useApi()
 const toast = useToast()
@@ -240,17 +244,45 @@ const userInitial = computed(() => {
   return name.charAt(0).toUpperCase()
 })
 
-const navItems = computed(() => [
-  { to: '/company', label: t('dashboard'), icon: LayoutDashboard, exact: true },
-  { to: '/company/appointments', label: t('appointments'), icon: CalendarCheck, exact: false, badge: pendingAppointmentsCount.value },
-  { to: '/company/conversations', label: t('conversations'), icon: MessageSquare, exact: false },
-  { to: '/company/knowledge', label: t('knowledge'), icon: FileSpreadsheet, exact: false },
-  { to: '/company/booking-settings', label: t('bookingSettings'), icon: SlidersHorizontal, exact: false },
-  { to: '/company/channels/whatsapp', label: t('whatsapp'), icon: QrCode, exact: false },
-  { to: '/company/channels/instagram', label: t('instagram'), icon: Instagram, exact: false },
-  { to: '/company/channels/messenger', label: t('messenger'), icon: MessagesSquare, exact: false },
-  { to: '/company/simulator', label: t('simulator'), icon: Bot, exact: false },
-])
+const navItems = computed(() => {
+  const items: Array<{ to: string; label: string; icon: any; exact: boolean; badge?: number }> = [
+    { to: '/company', label: t('dashboard'), icon: LayoutDashboard, exact: true },
+  ]
+
+  if (hasModule('appointments')) {
+    items.push({ to: '/company/appointments', label: t('appointments'), icon: CalendarCheck, exact: false, badge: pendingAppointmentsCount.value })
+  }
+  if (hasModule('orders')) {
+    items.push({ to: '/company/orders', label: t('orders'), icon: ShoppingBag, exact: false })
+  }
+  if (hasModule('complaints')) {
+    items.push({ to: '/company/complaints', label: t('complaints'), icon: MessageSquareWarning, exact: false })
+  }
+  if (hasModule('leads')) {
+    items.push({ to: '/company/leads', label: t('leads'), icon: UserPlus, exact: false })
+  }
+
+  items.push({ to: '/company/conversations', label: t('conversations'), icon: MessageSquare, exact: false })
+  items.push({ to: '/company/knowledge', label: t('knowledge'), icon: FileSpreadsheet, exact: false })
+
+  if (hasModule('appointments')) {
+    items.push({ to: '/company/booking-settings', label: t('bookingSettings'), icon: SlidersHorizontal, exact: false })
+  }
+  if (hasChannel('whatsapp')) {
+    items.push({ to: '/company/channels/whatsapp', label: t('whatsapp'), icon: QrCode, exact: false })
+  }
+  if (hasChannel('instagram')) {
+    items.push({ to: '/company/channels/instagram', label: t('instagram'), icon: Instagram, exact: false })
+  }
+  if (hasChannel('messenger')) {
+    items.push({ to: '/company/channels/messenger', label: t('messenger'), icon: MessagesSquare, exact: false })
+  }
+
+  items.push({ to: '/company/simulator', label: t('simulator'), icon: Bot, exact: false })
+  items.push({ to: '/company/addons', label: t('addons'), icon: Sparkles, exact: false })
+
+  return items
+})
 
 const isActiveRoute = (path: string, exact = false) => {
   if (exact) return route.path === path
@@ -258,6 +290,10 @@ const isActiveRoute = (path: string, exact = false) => {
 }
 
 const refreshPendingBadge = async () => {
+  if (!hasModule('appointments')) {
+    pendingAppointmentsCount.value = 0
+    return
+  }
   try {
     const res = await request<any>('/company/appointments?status=pending')
     pendingAppointmentsCount.value = res?.counts?.pending ?? 0

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\FeatureCatalog;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -13,6 +14,9 @@ class Company extends Model
     protected $fillable = [
         'name',
         'slug',
+        'industry_type',
+        'enabled_channels',
+        'enabled_modules',
         'about_us',
         'services_offered',
         'phone',
@@ -58,6 +62,8 @@ class Company extends Model
     ];
 
     protected $casts = [
+        'enabled_channels' => 'array',
+        'enabled_modules' => 'array',
         'subscription_starts_at' => 'datetime',
         'subscription_expires_at' => 'datetime',
         'whatsapp_connected_at' => 'datetime',
@@ -67,6 +73,59 @@ class Company extends Model
         'messenger_comment_reply_enabled' => 'boolean',
         'settings' => 'array',
     ];
+
+    /**
+     * Backward-compatible effective channels list.
+     * Null means legacy company -> all 3 channels enabled.
+     */
+    public function getEffectiveChannels(): array
+    {
+        if (is_array($this->enabled_channels)) {
+            return array_values(array_intersect($this->enabled_channels, FeatureCatalog::validChannelKeys()));
+        }
+
+        return FeatureCatalog::validChannelKeys();
+    }
+
+    /**
+     * Backward-compatible effective modules list.
+     * Null means legacy company -> appointments enabled by default.
+     */
+    public function getEffectiveModules(): array
+    {
+        if (is_array($this->enabled_modules)) {
+            return array_values(array_intersect($this->enabled_modules, FeatureCatalog::validModuleKeys()));
+        }
+
+        return ['appointments'];
+    }
+
+    public function hasChannel(string $channel): bool
+    {
+        return in_array($channel, $this->getEffectiveChannels(), true);
+    }
+
+    public function hasModule(string $module): bool
+    {
+        return in_array($module, $this->getEffectiveModules(), true);
+    }
+
+    public function enableFeature(string $type, string $key): void
+    {
+        if ($type === 'channel') {
+            $channels = $this->getEffectiveChannels();
+            if (!in_array($key, $channels, true) && in_array($key, FeatureCatalog::validChannelKeys(), true)) {
+                $channels[] = $key;
+            }
+            $this->update(['enabled_channels' => array_values($channels)]);
+        } elseif ($type === 'module') {
+            $modules = $this->getEffectiveModules();
+            if (!in_array($key, $modules, true) && in_array($key, FeatureCatalog::validModuleKeys(), true)) {
+                $modules[] = $key;
+            }
+            $this->update(['enabled_modules' => array_values($modules)]);
+        }
+    }
 
     public function isWhatsAppConnected(): bool
     {
@@ -123,7 +182,6 @@ class Company extends Model
 
         return 'company_' . $this->id;
     }
-
 
     public function getOnboardingProgress(): array
     {
@@ -203,6 +261,26 @@ class Company extends Model
         return $this->hasMany(Appointment::class);
     }
 
+    public function featureRequests(): HasMany
+    {
+        return $this->hasMany(FeatureRequest::class);
+    }
+
+    public function orders(): HasMany
+    {
+        return $this->hasMany(Order::class);
+    }
+
+    public function complaints(): HasMany
+    {
+        return $this->hasMany(Complaint::class);
+    }
+
+    public function leads(): HasMany
+    {
+        return $this->hasMany(Lead::class);
+    }
+
     /**
      * Record a knowledge-cutoff timestamp/message ID and clear stale conversation topic summaries
      * so deleted or replaced documents never leak into future replies.
@@ -234,6 +312,9 @@ class Company extends Model
             'recent_topics',
             'last_intent',
             'booking_draft',
+            'order_draft',
+            'complaint_draft',
+            'lead_draft',
         ];
 
         $this->conversations()
@@ -249,7 +330,7 @@ class Company extends Model
                     'summary' => null,
                     'context_data' => !empty($ctx) ? $ctx : null,
                 ];
-                if ($conv->conversation_state === 'booking') {
+                if (in_array($conv->conversation_state, ['booking', 'ordering', 'complaint', 'lead_capture'], true)) {
                     $update['conversation_state'] = 'browsing';
                 }
 

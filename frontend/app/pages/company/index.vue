@@ -11,11 +11,28 @@
 
       <div class="flex flex-wrap items-center gap-2.5">
         <NuxtLink
+          v-if="hasModule('appointments')"
           to="/company/appointments"
           class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
         >
           <CalendarCheck class="h-4 w-4" />
           <span>الحجوزات</span>
+        </NuxtLink>
+        <NuxtLink
+          v-else-if="hasModule('orders')"
+          to="/company/orders"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
+        >
+          <ShoppingBag class="h-4 w-4" />
+          <span>الطلبات</span>
+        </NuxtLink>
+        <NuxtLink
+          v-else
+          to="/company/addons"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
+        >
+          <Sparkles class="h-4 w-4" />
+          <span>الإضافات والمميزات</span>
         </NuxtLink>
 
         <NuxtLink
@@ -45,9 +62,10 @@
     </div>
 
     <template v-else-if="data">
-      <!-- Row 1: 3 Primary KPI Cards -->
+      <!-- Row 1: Primary KPI Cards (adaptive by active modules) -->
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <UiKpiCard
+          v-if="hasModule('appointments')"
           label="إجمالي الحجوزات"
           :value="data.kpis.total_appointments"
           unit="حجز"
@@ -59,6 +77,48 @@
           ]"
         >
           <template #icon><CalendarCheck class="h-6 w-6" /></template>
+        </UiKpiCard>
+
+        <UiKpiCard
+          v-if="hasModule('orders')"
+          label="إجمالي الطلبات والمبيعات"
+          :value="data.kpis.total_orders ?? 0"
+          unit="طلب"
+          tone="emerald"
+          to="/company/orders"
+          :dots="[
+            { label: `${data.kpis.new_orders ?? 0} طلب جديد`, color: '#F59E0B' }
+          ]"
+        >
+          <template #icon><ShoppingBag class="h-6 w-6" /></template>
+        </UiKpiCard>
+
+        <UiKpiCard
+          v-if="hasModule('complaints')"
+          label="الشكاوى والتذاكر"
+          :value="data.kpis.total_complaints ?? 0"
+          unit="تذكرة"
+          tone="rose"
+          to="/company/complaints"
+          :dots="[
+            { label: `${data.kpis.open_complaints ?? 0} مفتوحة/قيد المعالجة`, color: '#F43F5E' }
+          ]"
+        >
+          <template #icon><MessageSquareWarning class="h-6 w-6" /></template>
+        </UiKpiCard>
+
+        <UiKpiCard
+          v-if="hasModule('leads')"
+          label="العملاء المحتملون"
+          :value="data.kpis.total_leads ?? 0"
+          unit="فرصة"
+          tone="indigo"
+          to="/company/leads"
+          :dots="[
+            { label: `${data.kpis.new_leads ?? 0} جديد`, color: '#6366F1' }
+          ]"
+        >
+          <template #icon><UserPlus class="h-6 w-6" /></template>
         </UiKpiCard>
 
         <UiKpiCard
@@ -306,6 +366,10 @@
 <script setup lang="ts">
 import {
   CalendarCheck,
+  ShoppingBag,
+  MessageSquareWarning,
+  UserPlus,
+  Sparkles,
   Building2,
   MessageSquare,
   BadgeCheck,
@@ -323,6 +387,7 @@ definePageMeta({
 })
 
 const { request, extractErrorMessage } = useApi()
+const { hasModule } = useAuth()
 const toast = useToast()
 
 const range = ref('all')

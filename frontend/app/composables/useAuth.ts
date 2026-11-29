@@ -2,6 +2,9 @@ export interface AuthCompany {
   id: number
   name: string
   slug?: string
+  industry_type?: string
+  enabled_channels?: string[]
+  enabled_modules?: string[]
   status: string
   whatsapp_number?: string | null
   subscription_expires_at?: string | null
@@ -31,6 +34,22 @@ export const useAuth = () => {
   const isAuthenticated = computed(() => Boolean(token.value && user.value))
   const activeCompany = computed(() => user.value?.company ?? null)
   const isSuperAdmin = computed(() => user.value?.role === 'super_admin')
+
+  const hasChannel = (key: string): boolean => {
+    const channels = activeCompany.value?.enabled_channels
+    if (!Array.isArray(channels)) {
+      return true
+    }
+    return channels.includes(key)
+  }
+
+  const hasModule = (key: string): boolean => {
+    const modules = activeCompany.value?.enabled_modules
+    if (!Array.isArray(modules)) {
+      return key === 'appointments'
+    }
+    return modules.includes(key)
+  }
 
   const hydrateToken = () => {
     if (process.client && !token.value) {
@@ -135,6 +154,8 @@ export const useAuth = () => {
     isAuthenticated,
     activeCompany,
     isSuperAdmin,
+    hasChannel,
+    hasModule,
     hydrateToken,
     login,
     fetchMe,

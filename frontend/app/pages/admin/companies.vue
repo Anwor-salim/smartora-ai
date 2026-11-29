@@ -92,11 +92,21 @@
               <td class="px-4 py-3.5">
                 <p class="font-mono text-xs font-bold text-slate-700" dir="ltr">{{ c.whatsapp_number || 'غير مربوط' }}</p>
                 <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                  <span class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">{{ industryLabel(c.industry_type) }}</span>
                   <span :class="c.channels.whatsapp ? 'text-emerald-600' : 'text-slate-400'">
                     {{ c.channels.whatsapp ? `واتساب (${c.channels.whatsapp_provider === 'meta_cloud' ? 'Meta' : 'QR'})` : 'واتساب ×' }}
                   </span>
                   <span v-if="c.channels.instagram" class="text-pink-600">· انستقرام ✓</span>
                   <span v-if="c.channels.messenger" class="text-sky-600">· ماسنجر ✓</span>
+                </div>
+                <div class="mt-1 flex flex-wrap gap-1">
+                  <span
+                    v-for="modKey in (c.enabled_modules || [])"
+                    :key="modKey"
+                    class="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-700"
+                  >
+                    {{ moduleShortLabel(modKey) }}
+                  </span>
                 </div>
               </td>
 
@@ -214,6 +224,14 @@
           <button
             type="button"
             class="border-b-2 pb-2.5 transition"
+            :class="modalTab === 'features' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+            @click="modalTab = 'features'"
+          >
+            المجال والصلاحيات
+          </button>
+          <button
+            type="button"
+            class="border-b-2 pb-2.5 transition"
             :class="modalTab === 'ai' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
             @click="modalTab = 'ai'"
           >
@@ -296,6 +314,64 @@
                 <label class="mb-1 block text-xs font-extrabold text-slate-700">كلمة المرور *</label>
                 <input v-model="companyForm.user_password" type="password" dir="ltr" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none" />
               </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-else-if="modalTab === 'features'" class="space-y-4">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div class="flex-1">
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">مجال نشاط المنشأة</label>
+              <select
+                v-model="companyForm.industry_type"
+                class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"
+                @change="applyIndustryPreset"
+              >
+                <option v-for="ind in catalog.industries" :key="ind.key" :value="ind.key">{{ ind.label }}</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              class="rounded-xl bg-emerald-50 px-3.5 py-2.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100"
+              @click="applyIndustryPreset"
+            >
+              تطبيق قالب المجال
+            </button>
+          </div>
+
+          <div class="space-y-2">
+            <p class="text-xs font-black text-slate-700">صلاحيات قنوات التواصل</p>
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <label
+                v-for="ch in catalog.channels"
+                :key="ch.key"
+                class="flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition"
+                :class="(companyForm.enabled_channels || []).includes(ch.key) ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
+              >
+                <input v-model="companyForm.enabled_channels" :value="ch.key" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                <div>
+                  <p class="text-xs font-extrabold text-[#181A1F]">{{ ch.label }}</p>
+                  <p class="text-[11px] text-slate-500">{{ ch.desc }}</p>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div class="space-y-2">
+            <p class="text-xs font-black text-slate-700">صلاحيات الوحدات والأتمتة الذكية</p>
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label
+                v-for="mod in catalog.modules"
+                :key="mod.key"
+                class="flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition"
+                :class="(companyForm.enabled_modules || []).includes(mod.key) ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
+              >
+                <input v-model="companyForm.enabled_modules" :value="mod.key" type="checkbox" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                <div>
+                  <p class="text-xs font-extrabold text-[#181A1F]">{{ mod.label }}</p>
+                  <p class="text-[11px] text-slate-500">{{ mod.desc }}</p>
+                </div>
+              </label>
             </div>
           </div>
         </div>
@@ -450,9 +526,10 @@ const filters = ref({ search: '', status: 'all', whatsapp: '' })
 const pendingBadge = useState<number>('admin_pending_companies_badge', () => 0)
 
 const companyModalOpen = ref(false)
-const modalTab = ref<'general' | 'ai'>('general')
+const modalTab = ref<'general' | 'features' | 'ai'>('general')
 const editingId = ref<number | null>(null)
 const companyForm = ref<any>({})
+const catalog = ref<{ channels: any[]; modules: any[]; industries: any[] }>({ channels: [], modules: [], industries: [] })
 
 const approveTarget = ref<any>(null)
 const approvedPlan = ref('free_trial')
@@ -521,9 +598,13 @@ const loadCompanies = async () => {
 const openCreateModal = () => {
   editingId.value = null
   modalTab.value = 'general'
+  const defaultPreset = catalog.value.industries.find(i => i.key === 'clinic')
   companyForm.value = {
     name: '',
     slug: '',
+    industry_type: defaultPreset?.key || 'custom',
+    enabled_channels: [...(defaultPreset?.channels || ['whatsapp'])],
+    enabled_modules: [...(defaultPreset?.modules || [])],
     whatsapp_number: '',
     phone: '',
     support_phone: '',
@@ -553,6 +634,9 @@ const openEditModal = async (c: any) => {
     companyForm.value = {
       name: d.name || '',
       slug: d.slug || '',
+      industry_type: d.industry_type || 'custom',
+      enabled_channels: Array.isArray(d.enabled_channels) ? [...d.enabled_channels] : ['whatsapp', 'instagram', 'messenger'],
+      enabled_modules: Array.isArray(d.enabled_modules) ? [...d.enabled_modules] : ['appointments'],
       whatsapp_number: d.whatsapp_number || '',
       phone: d.phone || '',
       support_phone: d.support_phone || '',
@@ -690,5 +774,41 @@ const confirmDelete = async () => {
   }
 }
 
-onMounted(loadCompanies)
+const industryLabel = (key: string) =>
+  catalog.value.industries.find(i => i.key === key)?.label || ({
+    clinic: 'عيادات',
+    store: 'متاجر',
+    restaurant: 'مطاعم',
+    real_estate: 'عقارات',
+    services: 'خدمات',
+    academy: 'أكاديميات',
+    custom: 'مخصص',
+  }[key] || 'مخصص')
+
+const moduleShortLabel = (key: string) => ({
+  appointments: 'الحجوزات',
+  orders: 'الطلبات',
+  complaints: 'الشكاوى',
+  leads: 'العملاء المحتملون',
+}[key] || key)
+
+const applyIndustryPreset = () => {
+  const preset = catalog.value.industries.find(i => i.key === companyForm.value.industry_type)
+  if (!preset) return
+  companyForm.value.enabled_channels = [...(preset.channels || [])]
+  companyForm.value.enabled_modules = [...(preset.modules || [])]
+}
+
+const loadCatalog = async () => {
+  try {
+    catalog.value = await request<any>('/admin/feature-catalog')
+  } catch {
+    // ignore catalog fetch errors
+  }
+}
+
+onMounted(() => {
+  loadCatalog()
+  loadCompanies()
+})
 </script>

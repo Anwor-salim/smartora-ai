@@ -5,12 +5,16 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Appointment;
 use App\Models\Company;
+use App\Models\Complaint;
 use App\Models\Conversation;
 use App\Models\KnowledgeDocument;
+use App\Models\Lead;
+use App\Models\Order;
 use App\Services\AiChatService;
 use App\Services\AppointmentBookingService;
 use App\Services\DocumentParserService;
 use App\Services\GoogleSheetsService;
+use App\Support\FeatureCatalog;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -30,10 +34,26 @@ class CompanyController extends Controller
         }
 
         if ($user->isCompanyAdmin()) {
-            return $user->company;
+            return $user->company_id ? Company::find($user->company_id) : null;
         }
 
-        return $user->company ?? Company::first();
+        return ($user->company_id ? Company::find($user->company_id) : null) ?? Company::first();
+    }
+
+    protected function ensureModule(Company $company, string $module): ?JsonResponse
+    {
+        if (!$company->hasModule($module)) {
+            $meta = FeatureCatalog::modules()[$module] ?? ['label' => $module];
+
+            return response()->json([
+                'message' => "ميزة «{$meta['label']}» غير مفعّلة لمنشأتك حالياً. يمكنك طلب تفعيلها من قسم الإضافات.",
+                'feature_locked' => true,
+                'feature_type' => 'module',
+                'feature_key' => $module,
+            ], 403);
+        }
+
+        return null;
     }
 
     /**
@@ -232,10 +252,62 @@ class CompanyController extends Controller
                 'last_interaction_human' => $c->last_interaction_at?->diffForHumans(),
             ]);
 
+        $recentOrders = $company->hasModule('orders')
+            ? Order::where('company_id', $company->id)
+                ->latest('id')
+                ->limit(5)
+                ->get()
+                ->map(fn (Order $o) => [
+                    'id' => $o->id,
+                    'order_code' => $o->order_code,
+                    'customer_name' => $o->customer_name ?: $o->customer_phone,
+                    'items_summary' => $o->items_summary,
+                    'status' => $o->status,
+                    'status_label' => $o->statusLabelArabic(),
+                    'created_at_human' => $o->created_at?->diffForHumans(),
+                ])
+            : collect();
+
+        $recentComplaints = $company->hasModule('complaints')
+            ? Complaint::where('company_id', $company->id)
+                ->latest('id')
+                ->limit(5)
+                ->get()
+                ->map(fn (Complaint $c) => [
+                    'id' => $c->id,
+                    'ticket_code' => $c->ticket_code,
+                    'customer_name' => $c->customer_name ?: $c->customer_phone,
+                    'subject' => $c->subject,
+                    'status' => $c->status,
+                    'status_label' => $c->statusLabelArabic(),
+                    'priority' => $c->priority,
+                    'created_at_human' => $c->created_at?->diffForHumans(),
+                ])
+            : collect();
+
+        $orderQuery = Order::where('company_id', $company->id);
+        $complaintQuery = Complaint::where('company_id', $company->id);
+        $leadQuery = Lead::where('company_id', $company->id);
+        if ($fromDate) {
+            $orderQuery->where('created_at', '>=', $fromDate->copy()->utc());
+            $complaintQuery->where('created_at', '>=', $fromDate->copy()->utc());
+            $leadQuery->where('created_at', '>=', $fromDate->copy()->utc());
+        }
+
+        $totalOrders = (clone $orderQuery)->count();
+        $newOrders = (clone $orderQuery)->where('status', 'new')->count();
+        $totalComplaints = (clone $complaintQuery)->count();
+        $openComplaints = (clone $complaintQuery)->whereIn('status', ['open', 'in_progress'])->count();
+        $totalLeads = (clone $leadQuery)->count();
+        $newLeads = (clone $leadQuery)->where('status', 'new')->count();
+
         return response()->json([
             'company' => [
                 'id' => $company->id,
                 'name' => $company->name,
+                'industry_type' => $company->industry_type ?: 'custom',
+                'enabled_channels' => $company->getEffectiveChannels(),
+                'enabled_modules' => $company->getEffectiveModules(),
                 'whatsapp_number' => $company->whatsapp_number,
                 'status' => $company->status,
                 'is_active' => $isActive,
@@ -250,6 +322,12 @@ class CompanyController extends Controller
                 'total_appointments' => $totalAppointments,
                 'pending_appointments' => $pendingAppointments,
                 'approved_appointments' => $approvedAppointments,
+                'total_orders' => $totalOrders,
+                'new_orders' => $newOrders,
+                'total_complaints' => $totalComplaints,
+                'open_complaints' => $openComplaints,
+                'total_leads' => $totalLeads,
+                'new_leads' => $newLeads,
                 'total_conversations' => $totalConversations,
                 'today_conversations' => $todayConversations,
                 'active_ai_conversations' => $activeAiConversations,
@@ -266,7 +344,7 @@ class CompanyController extends Controller
             ],
             'charts' => [
                 'channels_bar' => [
-                    ['key' => 'whatsapp', 'label' => 'واتساب', 'count' => $waConvs, 'color' => '#F5B700'],
+                    ['key' => 'whatsapp', 'label' => 'واتساب', 'count' => $waConvs, 'color' => '#10B981'],
                     ['key' => 'instagram', 'label' => 'انستقرام', 'count' => $igConvs, 'color' => '#EC4899'],
                     ['key' => 'messenger', 'label' => 'ماسنجر', 'count' => $fbConvs, 'color' => '#0EA5E9'],
                 ],
@@ -275,6 +353,8 @@ class CompanyController extends Controller
                 'conversations_breakdown' => $conversationsBreakdown,
             ],
             'recent_appointments' => $recentAppointments,
+            'recent_orders' => $recentOrders,
+            'recent_complaints' => $recentComplaints,
             'recent_conversations' => $recentConversations,
         ]);
     }
@@ -590,6 +670,9 @@ class CompanyController extends Controller
         if (!$company) {
             return response()->json(['appointments' => [], 'counts' => []]);
         }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
 
         $countsBase = Appointment::where('company_id', $company->id);
         $counts = [
@@ -662,6 +745,9 @@ class CompanyController extends Controller
         if (!$company) {
             return response()->json(['message' => 'غير مصرح'], 403);
         }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
 
         $appt = Appointment::where('company_id', $company->id)->findOrFail($id);
 
@@ -691,6 +777,9 @@ class CompanyController extends Controller
         if (!$company) {
             return response()->json(['message' => 'غير مصرح'], 403);
         }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
 
         $appt = Appointment::where('company_id', $company->id)->findOrFail($id);
         $bookingService->approveAppointment($appt);
@@ -706,6 +795,9 @@ class CompanyController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'غير مصرح'], 403);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -727,6 +819,9 @@ class CompanyController extends Controller
         if (!$company) {
             return response()->json(['message' => 'غير مصرح'], 403);
         }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
 
         $appt = Appointment::where('company_id', $company->id)->findOrFail($id);
         $bookingService->cancelAppointment($appt, 'reception');
@@ -742,6 +837,9 @@ class CompanyController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'غير مصرح'], 403);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
         }
 
         $stats = $bookingService->syncCompanySheetStatuses($company);
@@ -766,6 +864,9 @@ class CompanyController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد شركة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
         }
 
         $settings = is_array($company->settings) ? $company->settings : [];
@@ -794,6 +895,9 @@ class CompanyController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد شركة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
         }
 
         $validated = $request->validate([
@@ -852,6 +956,9 @@ class CompanyController extends Controller
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد شركة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
         }
 
         if ($request->has('booking_sheet_url') || $request->has('booking_sheet_tab')) {
@@ -1114,6 +1221,9 @@ class CompanyController extends Controller
                 'id' => $company->id,
                 'name' => $company->name,
                 'slug' => $company->slug,
+                'industry_type' => $company->industry_type ?: 'custom',
+                'enabled_channels' => $company->getEffectiveChannels(),
+                'enabled_modules' => $company->getEffectiveModules(),
                 'status' => $company->status,
                 'whatsapp_number' => $company->whatsapp_number,
                 'is_active' => $company->isSubscriptionActive(),

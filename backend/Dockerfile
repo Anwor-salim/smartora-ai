@@ -22,6 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /var/www/html
 COPY --from=vendor /app /var/www/html
+COPY --from=vendor /app/database/migrations /usr/local/share/laravel-migrations
 COPY docker/run.sh /usr/local/bin/start-app
 
 RUN sed -i 's/\r$//' /usr/local/bin/start-app \

@@ -9,9 +9,9 @@
       leave-to-class="opacity-0"
     >
       <div
-        v-if="modelValue"
+        v-if="isOpen"
         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-        @click.self="$emit('update:modelValue', false)"
+        @click.self="closeModal"
       >
         <div
           class="w-full overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-2xl"
@@ -25,7 +25,7 @@
             <button
               type="button"
               class="rounded-xl p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-              @click="$emit('update:modelValue', false)"
+              @click="closeModal"
             >
               <X class="h-5 w-5" />
             </button>
@@ -46,20 +46,34 @@
 import { X } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
-  modelValue: boolean
+  modelValue?: boolean
+  open?: boolean
   title: string
   subtitle?: string
   size?: 'sm' | 'md' | 'lg' | 'xl'
+  maxWidth?: string
 }>(), {
+  modelValue: false,
+  open: false,
   subtitle: '',
   size: 'lg',
+  maxWidth: '',
 })
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
+  (e: 'close'): void
 }>()
 
+const isOpen = computed(() => Boolean(props.modelValue || props.open))
+
+const closeModal = () => {
+  emit('update:modelValue', false)
+  emit('close')
+}
+
 const maxWidthClass = computed(() => {
+  if (props.maxWidth) return props.maxWidth
   if (props.size === 'sm') return 'max-w-md'
   if (props.size === 'md') return 'max-w-xl'
   if (props.size === 'xl') return 'max-w-4xl'

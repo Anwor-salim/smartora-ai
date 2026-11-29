@@ -6,6 +6,11 @@ rm -f bootstrap/cache/*.php
 
 touch database/database.sqlite
 
+if [ -d /usr/local/share/laravel-migrations ]; then
+    mkdir -p database/migrations
+    cp -a /usr/local/share/laravel-migrations/. database/migrations/
+fi
+
 php artisan package:discover --ansi
 php artisan migrate --force
 

@@ -154,6 +154,8 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Orders Module
         Route::get('/orders', [CompanyModulesController::class, 'orders']);
+        Route::get('/orders/settings', [CompanyModulesController::class, 'orderSettings']);
+        Route::put('/orders/settings', [CompanyModulesController::class, 'updateOrderSettings']);
         Route::post('/orders', [CompanyModulesController::class, 'createOrder']);
         Route::post('/orders/{id}/status', [CompanyModulesController::class, 'updateOrderStatus']);
         Route::delete('/orders/{id}', [CompanyModulesController::class, 'deleteOrder']);

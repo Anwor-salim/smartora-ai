@@ -366,4 +366,73 @@ class ModularFeaturesAndAutomationTest extends TestCase
         $this->assertEquals('تأخر موعدي في العيادة', $saved->subject);
         $this->assertCount(2, $saved->custom_fields);
     }
+
+    public function test_custom_order_settings_step_by_step_and_instagram_product_selection(): void
+    {
+        $company = Company::create([
+            'name' => 'متجر القهوة',
+            'slug' => 'coffee-shop-orders',
+            'status' => 'active',
+            'enabled_channels' => ['whatsapp', 'instagram'],
+            'enabled_modules' => ['catalog', 'orders'],
+        ]);
+
+        \App\Models\CatalogItem::create([
+            'company_id' => $company->id,
+            'name' => 'بوكس هدية مزاج القهوة الفاخر',
+            'price' => 165,
+            'currency' => 'ر.س',
+            'is_available' => true,
+        ]);
+
+        $admin = User::create([
+            'company_id' => $company->id,
+            'name' => 'Store Admin',
+            'email' => 'store_order_admin@example.com',
+            'password' => Hash::make('secret123'),
+            'role' => 'company_admin',
+        ]);
+
+        $this->actingAs($admin, 'sanctum')
+            ->putJson('/api/company/orders/settings', [
+                'collection_mode' => 'step_by_step',
+                'welcome_message' => 'أهلاً بك في متجر القهوة!',
+                'fields' => [
+                    ['key' => 'items', 'label' => 'المنتجات المطلوبة والكمية', 'required' => true],
+                    ['key' => 'customer_name', 'label' => 'الاسم الكامل', 'required' => true],
+                    ['key' => 'delivery_type', 'label' => 'طريقة الاستلام (توصيل / استلام من المتجر)', 'required' => true],
+                    ['key' => 'address', 'label' => 'العنوان أو حي التوصيل', 'required' => true],
+                ],
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('settings.collection_mode', 'step_by_step');
+
+        $company->refresh();
+        $ai = app(AiChatService::class);
+        $igPhone = 'ig:99887766';
+
+        // Customer selects a catalog item naturally without saying exact phrase "أبغى أطلب"
+        $r1 = $ai->handleCustomerMessage($company, $igPhone, 'ابغا بوكس هدية مزاج القهوة الفاخر', 'instagram', 'عميل انستقرام');
+        $this->assertEquals('orders_engine', $r1['engine']);
+        $this->assertEquals('ordering', $r1['conversation_state']);
+        $this->assertStringContainsString('الاسم الكامل', $r1['reply']);
+
+        // Step 2: Customer sends name -> bot asks for delivery_type
+        $r2 = $ai->handleCustomerMessage($company, $igPhone, 'فهد السالم', 'instagram');
+        $this->assertEquals('orders_engine', $r2['engine']);
+        $this->assertStringContainsString('طريقة الاستلام', $r2['reply']);
+
+        // Step 3: Customer chooses pickup -> address is auto-resolved, order is created immediately!
+        $r3 = $ai->handleCustomerMessage($company, $igPhone, 'استلام من المتجر', 'instagram');
+        $this->assertEquals('orders_engine', $r3['engine']);
+        $this->assertStringContainsString('تم استلام وتسجيل طلبك بنجاح', $r3['reply']);
+
+        $order = Order::where('company_id', $company->id)->where('customer_phone', $igPhone)->first();
+        $this->assertNotNull($order);
+        $this->assertEquals('instagram', $order->channel);
+        $this->assertEquals('فهد السالم', $order->customer_name);
+        $this->assertEquals('استلام من المتجر', $order->delivery_address);
+        $this->assertEquals(165.0, $order->estimated_total);
+        $this->assertNotEmpty($order->custom_fields);
+    }
 }

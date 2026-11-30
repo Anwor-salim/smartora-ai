@@ -27,6 +27,7 @@ class Order extends Model
         'payment_method',
         'estimated_total',
         'notes',
+        'custom_fields',
         'status',
         'admin_notes',
     ];
@@ -34,6 +35,7 @@ class Order extends Model
     protected $casts = [
         'estimated_total' => 'float',
         'quantity' => 'integer',
+        'custom_fields' => 'array',
     ];
 
     public function company(): BelongsTo

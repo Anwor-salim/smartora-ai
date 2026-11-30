@@ -18,6 +18,7 @@ use App\Services\ChannelMessageService;
 use App\Services\InstagramPublishingService;
 use App\Support\CatalogSettings;
 use App\Support\ComplaintSettings;
+use App\Support\OrderSettings;
 use App\Support\FeatureCatalog;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -215,6 +216,7 @@ class CompanyModulesController extends Controller
                 'payment_method' => $o->payment_method,
                 'estimated_total' => $o->estimated_total,
                 'notes' => $o->notes,
+                'custom_fields' => $o->custom_fields ?? [],
                 'admin_notes' => $o->admin_notes,
                 'status' => $o->status,
                 'status_label' => $o->statusLabelArabic(),
@@ -222,6 +224,54 @@ class CompanyModulesController extends Controller
                 'created_at_human' => $o->created_at?->diffForHumans(),
             ])->all(),
             'counts' => $counts,
+            'settings' => OrderSettings::forCompany($company),
+        ]);
+    }
+
+    public function orderSettings(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'orders')) {
+            return $resp;
+        }
+
+        return response()->json(OrderSettings::forCompany($company));
+    }
+
+    public function updateOrderSettings(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'orders')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'fields' => 'required|array|min:1|max:12',
+            'fields.*.key' => 'nullable|string|max:60',
+            'fields.*.label' => 'required|string|max:100',
+            'fields.*.required' => 'nullable|boolean',
+            'fields.*.prompt' => 'nullable|string|max:250',
+            'collection_mode' => 'nullable|in:all_at_once,step_by_step',
+            'welcome_message' => 'nullable|string|max:500',
+        ]);
+
+        $sanitizedFields = OrderSettings::sanitizeFields($validated['fields']);
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $settings['order_fields'] = $sanitizedFields;
+        $settings['order_collection_mode'] = $validated['collection_mode'] ?? ($settings['order_collection_mode'] ?? 'step_by_step');
+        $settings['order_welcome_message'] = trim((string) ($validated['welcome_message'] ?? ''));
+
+        $company->update(['settings' => $settings]);
+
+        return response()->json([
+            'message' => 'تم حفظ إعدادات نموذج الطلبات بنجاح',
+            'settings' => OrderSettings::forCompany($company->fresh()),
         ]);
     }
 

@@ -15,12 +15,14 @@ use App\Models\SystemNotification;
 use App\Services\AutomationService;
 use App\Services\CatalogImportService;
 use App\Services\ChannelMessageService;
+use App\Services\InstagramPublishingService;
 use App\Support\CatalogSettings;
 use App\Support\ComplaintSettings;
 use App\Support\FeatureCatalog;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 
 class CompanyModulesController extends Controller
 {
@@ -809,7 +811,11 @@ class CompanyModulesController extends Controller
         })->values();
 
         return response()->json([
-            'items' => $filtered->all(),
+            'items' => $filtered->map(function (CatalogItem $item) {
+                $arr = $item->toArray();
+                $arr['in_stock'] = $item->isInStock();
+                return $arr;
+            })->all(),
             'counts' => $counts,
             'categories' => $categories,
             'settings' => CatalogSettings::forCompany($company),
@@ -1006,6 +1012,11 @@ class CompanyModulesController extends Controller
             'price' => 'required|numeric|min:0',
             'currency' => 'nullable|string|max:20',
             'description' => 'nullable|string|max:1000',
+            'image_url' => 'nullable|string|max:1000',
+            'gallery_urls' => 'nullable|array|max:10',
+            'gallery_urls.*' => 'nullable|string|max:1000',
+            'stock_quantity' => 'nullable|integer|min:0|max:1000000',
+            'variants' => 'nullable|array',
             'extra_fields' => 'nullable|array',
             'is_available' => 'nullable|boolean',
             'sort_order' => 'nullable|integer|min:0',
@@ -1025,6 +1036,15 @@ class CompanyModulesController extends Controller
             }
         }
 
+        $gallery = array_values(array_filter(array_map('trim', (array) ($validated['gallery_urls'] ?? []))));
+        $stockQty = array_key_exists('stock_quantity', $validated) && $validated['stock_quantity'] !== null
+            ? (int) $validated['stock_quantity']
+            : null;
+        $isAvail = array_key_exists('is_available', $validated) ? (bool) $validated['is_available'] : true;
+        if ($stockQty !== null && $stockQty === 0) {
+            $isAvail = false;
+        }
+
         $item = CatalogItem::create([
             'company_id' => $company->id,
             'name' => trim($validated['name']),
@@ -1033,8 +1053,12 @@ class CompanyModulesController extends Controller
             'price' => (float) $validated['price'],
             'currency' => !empty($validated['currency']) ? trim($validated['currency']) : $cfg['default_currency'],
             'description' => !empty($validated['description']) ? trim($validated['description']) : null,
+            'image_url' => !empty($validated['image_url']) ? trim($validated['image_url']) : null,
+            'gallery_urls' => !empty($gallery) ? $gallery : null,
+            'stock_quantity' => $stockQty,
+            'variants' => $this->sanitizeCatalogVariants($validated['variants'] ?? null),
             'extra_fields' => !empty($extraClean) ? $extraClean : null,
-            'is_available' => $validated['is_available'] ?? true,
+            'is_available' => $isAvail,
             'sort_order' => (int) ($validated['sort_order'] ?? 0),
         ]);
 
@@ -1063,6 +1087,11 @@ class CompanyModulesController extends Controller
             'price' => 'sometimes|required|numeric|min:0',
             'currency' => 'nullable|string|max:20',
             'description' => 'nullable|string|max:1000',
+            'image_url' => 'nullable|string|max:1000',
+            'gallery_urls' => 'nullable|array|max:10',
+            'gallery_urls.*' => 'nullable|string|max:1000',
+            'stock_quantity' => 'nullable|integer|min:0|max:1000000',
+            'variants' => 'nullable|array',
             'extra_fields' => 'nullable|array',
             'is_available' => 'nullable|boolean',
             'sort_order' => 'nullable|integer|min:0',
@@ -1080,6 +1109,18 @@ class CompanyModulesController extends Controller
             }
         }
 
+        $stockQty = array_key_exists('stock_quantity', $validated)
+            ? ($validated['stock_quantity'] !== null ? (int) $validated['stock_quantity'] : null)
+            : $item->stock_quantity;
+        $isAvail = array_key_exists('is_available', $validated) ? (bool) $validated['is_available'] : $item->is_available;
+        if ($stockQty !== null && $stockQty === 0) {
+            $isAvail = false;
+        }
+
+        $gallery = array_key_exists('gallery_urls', $validated)
+            ? array_values(array_filter(array_map('trim', (array) ($validated['gallery_urls'] ?? []))))
+            : $item->gallery_urls;
+
         $item->update([
             'name' => isset($validated['name']) ? trim($validated['name']) : $item->name,
             'category' => array_key_exists('category', $validated) ? (trim((string) ($validated['category'] ?? '')) ?: null) : $item->category,
@@ -1087,8 +1128,12 @@ class CompanyModulesController extends Controller
             'price' => array_key_exists('price', $validated) ? (float) $validated['price'] : $item->price,
             'currency' => array_key_exists('currency', $validated) ? (trim((string) ($validated['currency'] ?? '')) ?: 'ر.س') : $item->currency,
             'description' => array_key_exists('description', $validated) ? (trim((string) ($validated['description'] ?? '')) ?: null) : $item->description,
+            'image_url' => array_key_exists('image_url', $validated) ? (trim((string) ($validated['image_url'] ?? '')) ?: null) : $item->image_url,
+            'gallery_urls' => !empty($gallery) ? $gallery : null,
+            'stock_quantity' => $stockQty,
+            'variants' => array_key_exists('variants', $validated) ? $this->sanitizeCatalogVariants($validated['variants']) : $item->variants,
             'extra_fields' => !empty($extraClean) ? $extraClean : null,
-            'is_available' => array_key_exists('is_available', $validated) ? (bool) $validated['is_available'] : $item->is_available,
+            'is_available' => $isAvail,
             'sort_order' => array_key_exists('sort_order', $validated) ? (int) $validated['sort_order'] : $item->sort_order,
         ]);
 
@@ -1096,6 +1141,83 @@ class CompanyModulesController extends Controller
             'message' => 'تم تحديث الصنف بنجاح',
             'item' => $item->fresh(),
         ]);
+    }
+
+    public function uploadCatalogImage(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $item = CatalogItem::where('company_id', $company->id)->findOrFail($id);
+
+        $request->validate([
+            'image' => 'required|image|mimes:jpg,jpeg,png,webp|max:8192',
+        ]);
+
+        $file = $request->file('image');
+        $path = $file->store("catalog/{$company->id}", 'public');
+        $url = url(Storage::disk('public')->url($path));
+
+        if ($request->boolean('as_gallery')) {
+            $gallery = is_array($item->gallery_urls) ? $item->gallery_urls : [];
+            $gallery[] = $url;
+            $item->update(['gallery_urls' => array_values(array_unique($gallery))]);
+        } else {
+            $item->update(['image_url' => $url]);
+        }
+
+        return response()->json([
+            'message' => 'تم رفع صورة المنتج بنجاح',
+            'image_url' => $url,
+            'item' => $item->fresh(),
+        ]);
+    }
+
+    public function generateCatalogCaption(Request $request, int $id, InstagramPublishingService $publisher): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $item = CatalogItem::where('company_id', $company->id)->findOrFail($id);
+
+        return response()->json([
+            'caption' => $publisher->generateProductCaption($company, $item),
+        ]);
+    }
+
+    protected function sanitizeCatalogVariants($raw): ?array
+    {
+        if (!is_array($raw)) {
+            return null;
+        }
+
+        $cleanList = function ($val): array {
+            if (is_string($val)) {
+                $val = preg_split('/[,،\n]+/u', $val) ?: [];
+            }
+            return array_values(array_unique(array_filter(array_map('trim', (array) $val))));
+        };
+
+        $colors = $cleanList($raw['colors'] ?? []);
+        $sizes = $cleanList($raw['sizes'] ?? []);
+        if (empty($colors) && empty($sizes)) {
+            return null;
+        }
+
+        return [
+            'colors' => $colors,
+            'sizes' => $sizes,
+        ];
     }
 
     public function deleteCatalogItem(Request $request, int $id): JsonResponse

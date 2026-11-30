@@ -126,9 +126,30 @@
             <tbody class="divide-y divide-gray-100">
               <tr v-for="it in items" :key="it.id" class="transition hover:bg-slate-50/50">
                 <td class="px-4 py-3.5">
-                  <p class="font-bold text-[#181A1F]">{{ it.name }}</p>
-                  <p v-if="isFieldEnabled('description') && it.description" class="mt-0.5 max-w-md truncate text-xs text-slate-500">{{ it.description }}</p>
-                  <p v-if="isFieldEnabled('sku') && it.sku" class="mt-0.5 font-mono text-[11px] text-slate-400" dir="ltr">SKU: {{ it.sku }}</p>
+                  <div class="flex items-center gap-3">
+                    <img
+                      v-if="it.image_url"
+                      :src="it.image_url"
+                      alt=""
+                      class="h-11 w-11 shrink-0 rounded-xl border border-gray-200 object-cover"
+                    />
+                    <div class="min-w-0">
+                      <p class="font-bold text-[#181A1F]">{{ it.name }}</p>
+                      <p v-if="isFieldEnabled('description') && it.description" class="mt-0.5 max-w-md truncate text-xs text-slate-500">{{ it.description }}</p>
+                      <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                        <span v-if="isFieldEnabled('sku') && it.sku" class="font-mono" dir="ltr">SKU: {{ it.sku }}</span>
+                        <span v-if="it.stock_quantity !== null && it.stock_quantity !== undefined" class="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-600">
+                          المخزون: {{ it.stock_quantity }}
+                        </span>
+                        <span v-if="it.variants?.colors?.length" class="text-emerald-700 font-bold">
+                          ألوان: {{ it.variants.colors.join('، ') }}
+                        </span>
+                        <span v-if="it.variants?.sizes?.length" class="text-sky-700 font-bold">
+                          مقاسات: {{ it.variants.sizes.join('، ') }}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
                 </td>
                 <td v-if="isFieldEnabled('category')" class="px-4 py-3.5">
                   <span v-if="it.category" class="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700">{{ it.category }}</span>
@@ -151,6 +172,16 @@
                 </td>
                 <td class="px-4 py-3.5">
                   <div class="flex items-center justify-end gap-1.5">
+                    <button
+                      v-if="hasInstagramChannel"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-black text-emerald-700 hover:bg-emerald-100"
+                      title="نشر المنتج على إنستقرام"
+                      @click="openPublishModal(it)"
+                    >
+                      <Instagram class="h-3.5 w-3.5" />
+                      <span>نشر</span>
+                    </button>
                     <button
                       type="button"
                       class="rounded-lg bg-slate-100 p-1.5 text-slate-700 hover:bg-slate-200"
@@ -371,6 +402,70 @@
             />
           </div>
 
+          <!-- Stock, Media & Instagram Variants -->
+          <div class="sm:col-span-2 rounded-2xl border border-gray-200 bg-slate-50/50 p-4 space-y-3">
+            <p class="text-xs font-black text-[#181A1F]">صور المنتج، المخزون، والخيارات (للمتجر وإنستقرام)</p>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">كمية المخزون (اتركه فارغاً لمخزون مفتوح)</label>
+                <input
+                  v-model="form.stock_quantity"
+                  type="number"
+                  min="0"
+                  placeholder="مثال: 20"
+                  class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">رابط الصورة الرئيسية (HTTPS)</label>
+                <input
+                  v-model="form.image_url"
+                  type="url"
+                  dir="ltr"
+                  placeholder="https://..."
+                  class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+              <div v-if="editingId" class="sm:col-span-2 flex flex-wrap items-center gap-2">
+                <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100">
+                  <ImagePlus class="h-4 w-4" />
+                  <span>{{ uploadingImage ? 'جاري الرفع...' : 'رفع صورة مباشرة للمنتج' }}</span>
+                  <input type="file" accept="image/*" class="hidden" @change="uploadProductImage" />
+                </label>
+                <span class="text-[11px] text-slate-400">يتم توليد رابط HTTPS تلقائياً لاستخدامه في نشر إنستقرام.</span>
+              </div>
+              <div class="sm:col-span-2">
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">روابط صور إضافية للكاروسيل (رابط في كل سطر)</label>
+                <textarea
+                  v-model="form.gallery_text"
+                  rows="2"
+                  dir="ltr"
+                  placeholder="https://.../photo1.jpg&#10;https://.../photo2.jpg"
+                  class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
+                ></textarea>
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">الألوان المتاحة (مفصولة بفاصلة)</label>
+                <input
+                  v-model="form.colors_text"
+                  type="text"
+                  placeholder="أسود، أبيض، كحلي"
+                  class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">المقاسات المتاحة (مفصولة بفاصلة)</label>
+                <input
+                  v-model="form.sizes_text"
+                  type="text"
+                  placeholder="S، M، L، XL"
+                  class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
           <div class="sm:col-span-2">
             <label class="flex cursor-pointer items-center gap-2 text-xs font-extrabold text-slate-700">
               <input v-model="form.is_available" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
@@ -388,6 +483,87 @@
             @click="saveItem"
           >
             {{ saving ? 'جاري الحفظ...' : (editingId ? 'حفظ التعديلات' : 'إضافة للكتالوج') }}
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
+
+    <!-- Publish Product to Instagram Modal -->
+    <UiModalDialog
+      :open="publishModalOpen"
+      :title="`نشر «${publishTarget?.name || ''}» على إنستقرام`"
+      @close="publishModalOpen = false"
+    >
+      <div class="space-y-4">
+        <div class="grid grid-cols-3 gap-2">
+          <button
+            v-for="pt in ([{ key: 'feed', label: 'بوست صورة' }, { key: 'carousel', label: 'ألبوم صور' }, { key: 'story', label: 'ستوري (Story)' }] as const)"
+            :key="pt.key"
+            type="button"
+            class="rounded-xl border px-3 py-2 text-xs font-black transition"
+            :class="publishForm.post_type === pt.key ? 'border-[#10B981] bg-emerald-50 text-emerald-800' : 'border-gray-200 text-slate-600'"
+            @click="publishForm.post_type = pt.key"
+          >
+            {{ pt.label }}
+          </button>
+        </div>
+
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">روابط الصور (رابط في كل سطر)</label>
+          <textarea
+            v-model="publishForm.media_text"
+            rows="2"
+            dir="ltr"
+            placeholder="https://..."
+            class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
+          ></textarea>
+        </div>
+
+        <div v-if="publishForm.post_type !== 'story'">
+          <div class="mb-1 flex items-center justify-between gap-2">
+            <label class="text-xs font-extrabold text-slate-700">النص التسويقي (Caption)</label>
+            <button
+              type="button"
+              :disabled="generatingCaption"
+              class="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-black text-emerald-700 hover:bg-emerald-100"
+              @click="generateAiCaption"
+            >
+              <Sparkles class="h-3.5 w-3.5" />
+              <span>{{ generatingCaption ? 'جاري التوليد...' : 'توليد كابشن بالذكاء' }}</span>
+            </button>
+          </div>
+          <textarea
+            v-model="publishForm.caption"
+            rows="4"
+            class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
+          ></textarea>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">وقت النشر</label>
+            <select v-model="publishForm.action" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold">
+              <option value="publish_now">نشر الآن مباشرة</option>
+              <option value="schedule">جدولة لوقت محدد</option>
+              <option value="draft">حفظ كمسودة</option>
+            </select>
+          </div>
+          <div v-if="publishForm.action === 'schedule'">
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">موعد الجدولة</label>
+            <input v-model="publishForm.scheduled_at" type="datetime-local" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold" />
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="publishModalOpen = false">إلغاء</button>
+          <button
+            type="button"
+            :disabled="publishingPost"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-60"
+            @click="submitPublishToInstagram"
+          >
+            <Send class="h-3.5 w-3.5" />
+            <span>{{ publishingPost ? 'جاري التنفيذ...' : 'تنفيذ الآن' }}</span>
           </button>
         </div>
       </div>
@@ -493,7 +669,7 @@
 </template>
 
 <script setup lang="ts">
-import { Plus, Search, Pencil, Trash2, FileUp, SlidersHorizontal, Package, Save } from 'lucide-vue-next'
+import { Plus, Search, Pencil, Trash2, FileUp, SlidersHorizontal, Package, Save, Instagram, ImagePlus, Sparkles, Send } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
@@ -501,7 +677,9 @@ definePageMeta({
 })
 
 const { request, extractErrorMessage } = useApi()
+const { hasChannel } = useAuth()
 const toast = useToast()
+const hasInstagramChannel = computed(() => hasChannel('instagram'))
 
 const activeTab = ref<'items' | 'settings'>('items')
 const loading = ref(true)
@@ -533,6 +711,7 @@ const fieldLabel = (key: string, fallback: string) => {
 
 const modalOpen = ref(false)
 const editingId = ref<number | null>(null)
+const uploadingImage = ref(false)
 const form = ref<any>({
   name: '',
   category: '',
@@ -540,8 +719,25 @@ const form = ref<any>({
   price: 0,
   currency: 'ر.س',
   description: '',
+  image_url: '',
+  gallery_text: '',
+  stock_quantity: '',
+  colors_text: '',
+  sizes_text: '',
   extra_fields: {},
   is_available: true,
+})
+
+const publishModalOpen = ref(false)
+const publishTarget = ref<any>(null)
+const generatingCaption = ref(false)
+const publishingPost = ref(false)
+const publishForm = ref({
+  post_type: 'feed' as 'feed' | 'carousel' | 'story',
+  caption: '',
+  media_text: '',
+  action: 'publish_now' as 'publish_now' | 'schedule' | 'draft',
+  scheduled_at: '',
 })
 
 const getFieldValue = (field: any) => {
@@ -668,6 +864,11 @@ const openCreateModal = () => {
     price: 0,
     currency: settingsForm.value.default_currency || 'ر.س',
     description: '',
+    image_url: '',
+    gallery_text: '',
+    stock_quantity: '',
+    colors_text: '',
+    sizes_text: '',
     extra_fields: {},
     is_available: true,
   }
@@ -683,10 +884,88 @@ const openEditModal = (it: any) => {
     price: Number(it.price || 0),
     currency: it.currency || settingsForm.value.default_currency || 'ر.س',
     description: it.description || '',
+    image_url: it.image_url || '',
+    gallery_text: Array.isArray(it.gallery_urls) ? it.gallery_urls.join('\n') : '',
+    stock_quantity: it.stock_quantity !== null && it.stock_quantity !== undefined ? String(it.stock_quantity) : '',
+    colors_text: Array.isArray(it.variants?.colors) ? it.variants.colors.join('، ') : '',
+    sizes_text: Array.isArray(it.variants?.sizes) ? it.variants.sizes.join('، ') : '',
     extra_fields: { ...(it.extra_fields || {}) },
     is_available: Boolean(it.is_available),
   }
   modalOpen.value = true
+}
+
+const uploadProductImage = async (e: Event) => {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file || !editingId.value) return
+  uploadingImage.value = true
+  try {
+    const fd = new FormData()
+    fd.append('image', file)
+    const res = await request<any>(`/company/catalog/${editingId.value}/image`, { method: 'POST', body: fd })
+    form.value.image_url = res.image_url || ''
+    toast.success(res.message)
+    await loadCatalog()
+  } catch (err: any) {
+    toast.error('تعذر رفع الصورة', extractErrorMessage(err))
+  } finally {
+    uploadingImage.value = false
+    input.value = ''
+  }
+}
+
+const openPublishModal = (it: any) => {
+  publishTarget.value = it
+  const urls = [it.image_url, ...(Array.isArray(it.gallery_urls) ? it.gallery_urls : [])]
+    .map((u: any) => String(u || '').trim())
+    .filter((u: string, i: number, a: string[]) => u !== '' && a.indexOf(u) === i)
+  publishForm.value = {
+    post_type: urls.length >= 2 ? 'carousel' : 'feed',
+    caption: '',
+    media_text: urls.join('\n'),
+    action: 'publish_now',
+    scheduled_at: '',
+  }
+  publishModalOpen.value = true
+}
+
+const generateAiCaption = async () => {
+  if (!publishTarget.value) return
+  generatingCaption.value = true
+  try {
+    const res = await request<any>(`/company/catalog/${publishTarget.value.id}/generate-caption`, { method: 'POST' })
+    publishForm.value.caption = res.caption || ''
+  } catch (err: any) {
+    toast.error('تعذر التوليد', extractErrorMessage(err))
+  } finally {
+    generatingCaption.value = false
+  }
+}
+
+const submitPublishToInstagram = async () => {
+  if (!publishTarget.value) return
+  const mediaUrls = publishForm.value.media_text.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+  publishingPost.value = true
+  try {
+    const res = await request<any>('/company/channels/instagram/posts', {
+      method: 'POST',
+      body: {
+        catalog_item_id: publishTarget.value.id,
+        post_type: publishForm.value.post_type,
+        caption: publishForm.value.caption,
+        media_urls: mediaUrls,
+        action: publishForm.value.action,
+        scheduled_at: publishForm.value.action === 'schedule' ? publishForm.value.scheduled_at : null,
+      },
+    })
+    toast.success(res.message)
+    publishModalOpen.value = false
+  } catch (err: any) {
+    toast.error('تعذر النشر على إنستقرام', extractErrorMessage(err))
+  } finally {
+    publishingPost.value = false
+  }
 }
 
 const saveItem = async () => {
@@ -703,9 +982,19 @@ const saveItem = async () => {
 
   saving.value = true
   try {
+    const splitList = (raw: string) => String(raw || '').split(/[,،\n]+/).map(s => s.trim()).filter(Boolean)
+    const payload = {
+      ...form.value,
+      gallery_urls: String(form.value.gallery_text || '').split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean),
+      stock_quantity: String(form.value.stock_quantity ?? '').trim() !== '' ? Number(form.value.stock_quantity) : null,
+      variants: {
+        colors: splitList(form.value.colors_text),
+        sizes: splitList(form.value.sizes_text),
+      },
+    }
     const url = editingId.value ? `/company/catalog/${editingId.value}` : '/company/catalog'
     const method = editingId.value ? 'PUT' : 'POST'
-    const res = await request<any>(url, { method, body: form.value })
+    const res = await request<any>(url, { method, body: payload })
     toast.success(res.message)
     modalOpen.value = false
     await loadCatalog()

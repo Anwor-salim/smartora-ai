@@ -10,3 +10,4 @@ Artisan::command('inspire', function () {
 
 Schedule::command('appointments:sync-sheets')->everyMinute()->withoutOverlapping();
 Schedule::command('smartora:send-reminders')->everyFiveMinutes()->withoutOverlapping();
+Schedule::command('smartora:publish-instagram-posts')->everyMinute()->withoutOverlapping();

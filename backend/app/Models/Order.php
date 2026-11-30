@@ -12,12 +12,17 @@ class Order extends Model
 
     protected $fillable = [
         'company_id',
+        'catalog_item_id',
+        'instagram_post_id',
+        'instagram_media_id',
         'conversation_id',
         'order_code',
         'channel',
         'customer_phone',
         'customer_name',
         'items_summary',
+        'quantity',
+        'variant_choice',
         'delivery_address',
         'payment_method',
         'estimated_total',
@@ -27,12 +32,23 @@ class Order extends Model
     ];
 
     protected $casts = [
-        'estimated_total' => 'decimal:2',
+        'estimated_total' => 'float',
+        'quantity' => 'integer',
     ];
 
     public function company(): BelongsTo
     {
         return $this->belongsTo(Company::class);
+    }
+
+    public function catalogItem(): BelongsTo
+    {
+        return $this->belongsTo(CatalogItem::class);
+    }
+
+    public function instagramPost(): BelongsTo
+    {
+        return $this->belongsTo(InstagramPost::class);
     }
 
     public function conversation(): BelongsTo

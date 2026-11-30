@@ -3,15 +3,19 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\CatalogItem;
 use App\Models\Company;
+use App\Models\InstagramPost;
 use App\Services\AiChatService;
 use App\Services\AudioTranscriptionService;
+use App\Services\InstagramPublishingService;
 use App\Services\InstagramService;
 use App\Services\MessengerService;
 use App\Services\MetaWhatsAppService;
 use App\Services\WahaWhatsAppService;
 use App\Support\FeatureCatalog;
 use App\Support\PhoneNormalizer;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -617,6 +621,277 @@ class CompanyChannelsController extends Controller
         ]);
     }
 
+    public function instagramPosts(Request $request, InstagramPublishingService $publisher): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $posts = InstagramPost::with('catalogItem:id,name,price,currency,image_url,is_available,stock_quantity')
+            ->where('company_id', $company->id)
+            ->orderByDesc('created_at')
+            ->limit(100)
+            ->get()
+            ->map(function (InstagramPost $p) {
+                $arr = $p->toArray();
+                $arr['status_label'] = $p->statusLabelArabic();
+                return $arr;
+            });
+
+        $catalogItems = $company->hasModule('catalog')
+            ? CatalogItem::where('company_id', $company->id)
+                ->orderBy('sort_order')
+                ->orderBy('id')
+                ->get(['id', 'name', 'category', 'price', 'currency', 'image_url', 'gallery_urls', 'is_available', 'stock_quantity'])
+            : collect();
+
+        return response()->json([
+            'posts' => $posts,
+            'catalog_items' => $catalogItems,
+            'published_last_24h' => $publisher->countPublishedLast24Hours($company),
+            'daily_limit' => InstagramPublishingService::MAX_DAILY_POSTS,
+        ]);
+    }
+
+    public function createInstagramPost(Request $request, InstagramPublishingService $publisher): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'catalog_item_id' => 'nullable|integer',
+            'post_type' => 'required|in:feed,carousel,story',
+            'caption' => 'nullable|string|max:2200',
+            'media_urls' => 'nullable|array|min:1|max:10',
+            'media_urls.*' => 'required|string|max:1000',
+            'action' => 'required|in:publish_now,schedule,draft',
+            'scheduled_at' => 'nullable|date',
+        ]);
+
+        $catalogItem = null;
+        if (!empty($validated['catalog_item_id'])) {
+            $catalogItem = CatalogItem::where('company_id', $company->id)->findOrFail((int) $validated['catalog_item_id']);
+        }
+
+        $mediaUrls = array_values(array_filter(array_map('trim', (array) ($validated['media_urls'] ?? []))));
+        if (empty($mediaUrls) && $catalogItem) {
+            if ($catalogItem->image_url) {
+                $mediaUrls[] = $catalogItem->image_url;
+            }
+            foreach ((array) ($catalogItem->gallery_urls ?? []) as $g) {
+                if (trim((string) $g) !== '') {
+                    $mediaUrls[] = trim((string) $g);
+                }
+            }
+            $mediaUrls = array_values(array_unique($mediaUrls));
+        }
+
+        if (empty($mediaUrls)) {
+            return response()->json(['message' => 'يرجى إضافة رابط صورة واحد على الأقل (أو حفظ صورة في بطاقة المنتج)'], 422);
+        }
+
+        $caption = trim((string) ($validated['caption'] ?? ''));
+        if ($caption === '' && $catalogItem && $validated['post_type'] !== 'story') {
+            $caption = $publisher->generateProductCaption($company, $catalogItem);
+        }
+
+        $action = $validated['action'];
+        $scheduledAt = null;
+        if ($action === 'schedule') {
+            $scheduledAt = !empty($validated['scheduled_at']) ? Carbon::parse($validated['scheduled_at']) : Carbon::now()->addHour();
+        }
+
+        $post = InstagramPost::create([
+            'company_id' => $company->id,
+            'catalog_item_id' => $catalogItem?->id,
+            'post_type' => $validated['post_type'],
+            'caption' => $caption !== '' ? $caption : null,
+            'media_urls' => $mediaUrls,
+            'status' => $action === 'schedule' ? 'scheduled' : 'draft',
+            'scheduled_at' => $scheduledAt,
+        ]);
+
+        if ($action === 'publish_now') {
+            $pubRes = $publisher->publishPost($post);
+            if (empty($pubRes['ok'])) {
+                return response()->json([
+                    'message' => $pubRes['error'] ?? 'تعذر النشر على انستقرام',
+                    'post' => $post->fresh('catalogItem'),
+                ], 422);
+            }
+
+            return response()->json([
+                'message' => 'تم نشر المحتوى على انستقرام وربطه بالمنتج بنجاح!',
+                'post' => $pubRes['post'],
+            ], 201);
+        }
+
+        return response()->json([
+            'message' => $action === 'schedule' ? 'تمت جدولة المنشور للنشر التلقائي بنجاح' : 'تم حفظ المسودة بنجاح',
+            'post' => $post->load('catalogItem'),
+        ], 201);
+    }
+
+    public function publishInstagramPostNow(Request $request, int $id, InstagramPublishingService $publisher): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $post = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+        $res = $publisher->publishPost($post);
+
+        if (empty($res['ok'])) {
+            return response()->json([
+                'message' => $res['error'] ?? 'تعذر النشر الآن',
+                'post' => $post->fresh('catalogItem'),
+            ], 422);
+        }
+
+        return response()->json([
+            'message' => 'تم النشر على انستقرام بنجاح',
+            'post' => $res['post'],
+        ]);
+    }
+
+    public function linkInstagramPostProduct(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $post = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+        $validated = $request->validate([
+            'catalog_item_id' => 'nullable|integer',
+        ]);
+
+        $itemId = null;
+        if (!empty($validated['catalog_item_id'])) {
+            $item = CatalogItem::where('company_id', $company->id)->findOrFail((int) $validated['catalog_item_id']);
+            $itemId = $item->id;
+        }
+
+        $post->update(['catalog_item_id' => $itemId]);
+
+        return response()->json([
+            'message' => $itemId ? 'تم ربط المنشور بالمنتج بنجاح' : 'تم فك ربط المنتج',
+            'post' => $post->fresh('catalogItem'),
+        ]);
+    }
+
+    public function importInstagramPosts(Request $request, InstagramPublishingService $publisher): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $res = $publisher->importExistingMedia($company);
+        if (empty($res['ok'])) {
+            return response()->json(['message' => $res['error'] ?? 'تعذر استيراد المنشورات'], 422);
+        }
+
+        return response()->json([
+            'message' => "تم فحص الحساب واستيراد {$res['imported']} منشور جديد بنجاح",
+            'imported' => $res['imported'],
+        ]);
+    }
+
+    public function deleteInstagramPost(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $post = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+        $post->delete();
+
+        return response()->json(['message' => 'تم حذف السجل بنجاح']);
+    }
+
+    public function instagramAnalytics(Request $request, InstagramPublishingService $publisher): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $posts = InstagramPost::with('catalogItem:id,name,price,currency,image_url')
+            ->where('company_id', $company->id)
+            ->get();
+
+        $totalComments = (int) $posts->sum('comments_count');
+        $totalDm = (int) $posts->sum('dm_inquiries_count');
+        $totalOrders = (int) $posts->sum('orders_count');
+        $totalRevenue = round((float) $posts->sum('orders_revenue'), 2);
+        $totalEngagements = $totalComments + $totalDm;
+
+        $topPosts = $posts->sortByDesc(fn (InstagramPost $p) => ($p->orders_revenue * 1000) + $p->comments_count + $p->dm_inquiries_count)
+            ->take(20)
+            ->values()
+            ->map(function (InstagramPost $p) {
+                $eng = $p->comments_count + $p->dm_inquiries_count;
+                return [
+                    'id' => $p->id,
+                    'post_type' => $p->post_type,
+                    'caption' => $p->caption,
+                    'permalink' => $p->permalink,
+                    'status' => $p->status,
+                    'status_label' => $p->statusLabelArabic(),
+                    'catalog_item' => $p->catalogItem,
+                    'comments_count' => $p->comments_count,
+                    'dm_inquiries_count' => $p->dm_inquiries_count,
+                    'orders_count' => $p->orders_count,
+                    'orders_revenue' => (float) $p->orders_revenue,
+                    'conversion_rate' => $eng > 0 ? round(($p->orders_count / $eng) * 100, 1) : 0,
+                    'published_at' => $p->published_at?->format('Y-m-d H:i'),
+                ];
+            });
+
+        return response()->json([
+            'summary' => [
+                'total_posts' => $posts->count(),
+                'published_posts' => $posts->where('status', 'published')->count(),
+                'scheduled_posts' => $posts->where('status', 'scheduled')->count(),
+                'published_last_24h' => $publisher->countPublishedLast24Hours($company),
+                'daily_limit' => InstagramPublishingService::MAX_DAILY_POSTS,
+                'total_comments' => $totalComments,
+                'total_dm_inquiries' => $totalDm,
+                'total_orders' => $totalOrders,
+                'total_revenue' => $totalRevenue,
+                'conversion_rate' => $totalEngagements > 0 ? round(($totalOrders / $totalEngagements) * 100, 1) : 0,
+            ],
+            'top_posts' => $topPosts,
+        ]);
+    }
+
     protected function buildMessengerPayload(Company $company, MessengerService $messengerService): array
     {
         $isOAuthConfigured = $messengerService->isOAuthConfigured();
@@ -792,4 +1067,5 @@ class CompanyChannelsController extends Controller
             'engine' => $res['engine'] ?? null,
         ]);
     }
+
 }

@@ -177,6 +177,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/catalog/import', [CompanyModulesController::class, 'confirmCatalogImport']);
         Route::post('/catalog', [CompanyModulesController::class, 'createCatalogItem']);
         Route::put('/catalog/{id}', [CompanyModulesController::class, 'updateCatalogItem']);
+        Route::post('/catalog/{id}/image', [CompanyModulesController::class, 'uploadCatalogImage']);
+        Route::post('/catalog/{id}/generate-caption', [CompanyModulesController::class, 'generateCatalogCaption']);
         Route::delete('/catalog/{id}', [CompanyModulesController::class, 'deleteCatalogItem']);
 
         // Reminders Module
@@ -206,6 +208,13 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/instagram/disconnect', [CompanyChannelsController::class, 'disconnectInstagram']);
             Route::put('/instagram/comments', [CompanyChannelsController::class, 'saveInstagramComments']);
             Route::post('/instagram/simulate', [CompanyChannelsController::class, 'simulateInstagramReply']);
+            Route::get('/instagram/posts', [CompanyChannelsController::class, 'instagramPosts']);
+            Route::get('/instagram/analytics', [CompanyChannelsController::class, 'instagramAnalytics']);
+            Route::post('/instagram/posts', [CompanyChannelsController::class, 'createInstagramPost']);
+            Route::post('/instagram/posts/import', [CompanyChannelsController::class, 'importInstagramPosts']);
+            Route::post('/instagram/posts/{id}/publish', [CompanyChannelsController::class, 'publishInstagramPostNow']);
+            Route::put('/instagram/posts/{id}/link-product', [CompanyChannelsController::class, 'linkInstagramPostProduct']);
+            Route::delete('/instagram/posts/{id}', [CompanyChannelsController::class, 'deleteInstagramPost']);
 
             Route::get('/messenger', [CompanyChannelsController::class, 'messengerStatus']);
             Route::post('/messenger/credentials', [CompanyChannelsController::class, 'saveMessengerCredentials']);

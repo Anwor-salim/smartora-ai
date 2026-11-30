@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\CatalogItem;
 use App\Models\Company;
 use App\Models\Conversation;
+use App\Models\InstagramPost;
 use App\Services\AiChatService;
 use App\Services\AudioTranscriptionService;
 use App\Services\InstagramService;
@@ -250,26 +252,31 @@ class WebhookController extends Controller
         foreach (($payload['entry'] ?? []) as $entry) {
             $entryIgId = (string) ($entry['id'] ?? '');
 
-            // Branch A: Direct Messages & Story Replies
+            // Branch A: Direct Messages, Story Replies, Postbacks, Quick Replies & Shared Posts
             foreach (($entry['messaging'] ?? []) as $event) {
                 $message = $event['message'] ?? null;
-                if (!is_array($message)) {
+                $postback = $event['postback'] ?? null;
+                if (!is_array($message) && !is_array($postback)) {
                     continue;
                 }
 
                 // Ignore echo messages sent by our own account or deleted messages
-                if (!empty($message['is_echo']) || !empty($message['is_deleted'])) {
+                if (is_array($message) && (!empty($message['is_echo']) || !empty($message['is_deleted']))) {
                     continue;
                 }
 
-                $text = trim((string) ($message['text'] ?? ''));
-                ['image_url' => $igImageUrl, 'audio_url' => $igAudioUrl] = $this->extractMetaAttachmentUrls(
-                    $message['attachments'] ?? []
+                $quickReplyPayload = trim((string) ($message['quick_reply']['payload'] ?? ($postback['payload'] ?? '')));
+                $text = $quickReplyPayload !== '' ? $quickReplyPayload : trim((string) ($message['text'] ?? ''));
+
+                ['image_url' => $igImageUrl, 'audio_url' => $igAudioUrl, 'shared_media_id' => $sharedMediaId, 'shared_url' => $sharedUrl] = $this->extractMetaAttachmentUrls(
+                    is_array($message) ? ($message['attachments'] ?? []) : []
                 );
+                $storyId = is_array($message) ? trim((string) ($message['reply_to']['story']['id'] ?? '')) : '';
+
                 $senderId = (string) ($event['sender']['id'] ?? '');
                 $recipientId = (string) ($event['recipient']['id'] ?? $entryIgId);
 
-                if (($text === '' && $igImageUrl === '' && $igAudioUrl === '') || $senderId === '') {
+                if (($text === '' && $igImageUrl === '' && $igAudioUrl === '' && $storyId === '' && $sharedMediaId === '' && $sharedUrl === '') || $senderId === '') {
                     continue;
                 }
 
@@ -286,6 +293,22 @@ class WebhookController extends Controller
                 // Double safety check against self-reply echo loops
                 if ($targetCompany->instagram_account_id && $senderId === (string) $targetCompany->instagram_account_id) {
                     continue;
+                }
+
+                $channelContext = null;
+                $lookupMediaId = $storyId !== '' ? $storyId : $sharedMediaId;
+                $linkedPost = $this->findInstagramPostForCompany($targetCompany, $lookupMediaId, $sharedUrl);
+                if ($linkedPost) {
+                    $linkedPost->increment('dm_inquiries_count');
+                    $channelContext = [
+                        'source' => $storyId !== '' ? 'instagram_story_reply' : 'instagram_share',
+                        'instagram_post_id' => $linkedPost->id,
+                        'instagram_media_id' => $linkedPost->instagram_media_id,
+                        'catalog_item_id' => $linkedPost->catalog_item_id,
+                    ];
+                    if ($text === '' && $linkedPost->catalog_item_id) {
+                        $text = 'تفاصيل هذا المنتج';
+                    }
                 }
 
                 if ($text === '' && $igAudioUrl !== '') {
@@ -310,8 +333,22 @@ class WebhookController extends Controller
                         $igImageUrl,
                         $targetCompany->instagram_access_token
                     );
-                    if ($text === '' && $mediaAttachment !== null) {
-                        $text = '[مرفق صورة إيصال]';
+                    if ($mediaAttachment !== null) {
+                        $existingConv = Conversation::where('company_id', $targetCompany->id)
+                            ->where('customer_phone', 'ig:' . $senderId)
+                            ->first();
+                        $awaitingReceipt = $existingConv
+                            && $existingConv->conversation_state === 'booking'
+                            && !empty($existingConv->context_data['booking_draft']['awaiting_deposit']);
+
+                        if (!$awaitingReceipt && $targetCompany->hasModule('catalog')) {
+                            $mediaAttachment['purpose'] = 'product_inquiry';
+                            if ($text === '') {
+                                $text = '[صورة منتج]';
+                            }
+                        } elseif ($text === '') {
+                            $text = '[مرفق صورة إيصال]';
+                        }
                     }
                 }
                 if ($text === '') {
@@ -332,15 +369,25 @@ class WebhookController extends Controller
                     $text,
                     'instagram',
                     $senderLabel,
-                    $mediaAttachment
+                    $mediaAttachment,
+                    $channelContext
                 );
 
                 if (!empty($result['reply']) && $targetCompany->isInstagramConnected()) {
-                    $instagramService->sendDirectMessage($targetCompany, $senderId, $result['reply']);
+                    $cardItemId = (int) ($result['instagram_product_card_item_id'] ?? 0);
+                    $cardItem = $cardItemId > 0
+                        ? CatalogItem::where('company_id', $targetCompany->id)->find($cardItemId)
+                        : null;
+
+                    if ($cardItem) {
+                        $instagramService->sendProductCardWithQuickReplies($targetCompany, $senderId, $cardItem, $result['reply']);
+                    } else {
+                        $instagramService->sendDirectMessage($targetCompany, $senderId, $result['reply']);
+                    }
                 }
             }
 
-            // Branch B: Comments Automation (Comment-to-DM)
+            // Branch B: Comments Automation (Comment-to-DM with post/product awareness)
             foreach (($entry['changes'] ?? []) as $change) {
                 if (($change['field'] ?? null) !== 'comments') {
                     continue;
@@ -349,6 +396,7 @@ class WebhookController extends Controller
                 $value = $change['value'] ?? [];
                 $commentId = (string) ($value['id'] ?? '');
                 $commentText = trim((string) ($value['text'] ?? ''));
+                $mediaId = trim((string) ($value['media']['id'] ?? ''));
                 $fromId = (string) ($value['from']['id'] ?? '');
                 $fromUsername = (string) ($value['from']['username'] ?? '');
 
@@ -386,6 +434,20 @@ class WebhookController extends Controller
                     }
                 }
 
+                $commentChannelContext = null;
+                $linkedPost = $mediaId !== ''
+                    ? InstagramPost::where('company_id', $targetCompany->id)->where('instagram_media_id', $mediaId)->first()
+                    : null;
+                if ($linkedPost) {
+                    $linkedPost->increment('comments_count');
+                    $commentChannelContext = [
+                        'source' => 'instagram_comment',
+                        'instagram_post_id' => $linkedPost->id,
+                        'instagram_media_id' => $linkedPost->instagram_media_id,
+                        'catalog_item_id' => $linkedPost->catalog_item_id,
+                    ];
+                }
+
                 $customerKey = 'ig:' . ($fromId ?: $commentId);
                 $senderLabel = $fromUsername !== '' ? '@' . ltrim($fromUsername, '@') : null;
 
@@ -394,13 +456,15 @@ class WebhookController extends Controller
                     $customerKey,
                     $commentText,
                     'instagram',
-                    $senderLabel
+                    $senderLabel,
+                    null,
+                    $commentChannelContext
                 );
 
                 if (!empty($result['reply']) && $targetCompany->isInstagramConnected()) {
                     $instagramService->sendPrivateReplyToComment($targetCompany, $commentId, $result['reply']);
 
-                    $publicReply = trim((string) ($targetCompany->instagram_comment_public_reply ?? ''));
+                    $publicReply = $instagramService->pickRotatedPublicCommentReply($targetCompany);
                     if ($publicReply !== '') {
                         $instagramService->replyToComment($targetCompany, $commentId, $publicReply);
                     }
@@ -434,28 +498,67 @@ class WebhookController extends Controller
     }
 
     /**
-     * Extract image and audio URLs from Meta Instagram/Messenger attachment arrays.
+     * Extract image, audio, and shared Instagram post/story attachment hints from Meta payloads.
      *
-     * @return array{image_url: string, audio_url: string}
+     * @return array{image_url: string, audio_url: string, shared_media_id: string, shared_url: string}
      */
     protected function extractMetaAttachmentUrls(array $attachments): array
     {
         $imageUrl = '';
         $audioUrl = '';
+        $sharedMediaId = '';
+        $sharedUrl = '';
 
         foreach ($attachments as $att) {
-            if (!is_array($att) || empty($att['payload']['url'])) {
+            if (!is_array($att)) {
                 continue;
             }
             $type = strtolower((string) ($att['type'] ?? ''));
-            if ($type === 'image' && $imageUrl === '') {
-                $imageUrl = (string) $att['payload']['url'];
-            } elseif ($type === 'audio' && $audioUrl === '') {
-                $audioUrl = (string) $att['payload']['url'];
+            $payload = is_array($att['payload'] ?? null) ? $att['payload'] : [];
+            $url = (string) ($payload['url'] ?? '');
+
+            if ($type === 'image' && $imageUrl === '' && $url !== '') {
+                $imageUrl = $url;
+            } elseif ($type === 'audio' && $audioUrl === '' && $url !== '') {
+                $audioUrl = $url;
+            } elseif (in_array($type, ['ig_post', 'share', 'story_mention', 'reel', 'ephemeral_share'], true)) {
+                if ($sharedMediaId === '' && !empty($payload['ig_post_media_id'])) {
+                    $sharedMediaId = (string) $payload['ig_post_media_id'];
+                } elseif ($sharedMediaId === '' && !empty($payload['id'])) {
+                    $sharedMediaId = (string) $payload['id'];
+                }
+                if ($sharedUrl === '' && $url !== '') {
+                    $sharedUrl = $url;
+                }
             }
         }
 
-        return ['image_url' => $imageUrl, 'audio_url' => $audioUrl];
+        return [
+            'image_url' => $imageUrl,
+            'audio_url' => $audioUrl,
+            'shared_media_id' => $sharedMediaId,
+            'shared_url' => $sharedUrl,
+        ];
+    }
+
+    protected function findInstagramPostForCompany(Company $company, string $mediaId = '', string $sharedUrl = ''): ?InstagramPost
+    {
+        if ($mediaId !== '') {
+            $post = InstagramPost::where('company_id', $company->id)
+                ->where('instagram_media_id', $mediaId)
+                ->first();
+            if ($post) {
+                return $post;
+            }
+        }
+
+        if ($sharedUrl !== '' && preg_match('/instagram\.com\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i', $sharedUrl, $sm)) {
+            return InstagramPost::where('company_id', $company->id)
+                ->where('permalink', 'like', '%' . $sm[1] . '%')
+                ->first();
+        }
+
+        return null;
     }
 
     /**

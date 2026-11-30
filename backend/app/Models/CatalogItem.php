@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class CatalogItem extends Model
 {
@@ -18,6 +19,10 @@ class CatalogItem extends Model
         'price',
         'currency',
         'description',
+        'image_url',
+        'gallery_urls',
+        'stock_quantity',
+        'variants',
         'extra_fields',
         'is_available',
         'sort_order',
@@ -25,6 +30,9 @@ class CatalogItem extends Model
 
     protected $casts = [
         'price' => 'float',
+        'gallery_urls' => 'array',
+        'stock_quantity' => 'integer',
+        'variants' => 'array',
         'extra_fields' => 'array',
         'is_available' => 'boolean',
         'sort_order' => 'integer',
@@ -33,5 +41,19 @@ class CatalogItem extends Model
     public function company(): BelongsTo
     {
         return $this->belongsTo(Company::class);
+    }
+
+    public function instagramPosts(): HasMany
+    {
+        return $this->hasMany(InstagramPost::class);
+    }
+
+    public function isInStock(): bool
+    {
+        if (!$this->is_available) {
+            return false;
+        }
+
+        return $this->stock_quantity === null || $this->stock_quantity > 0;
     }
 }

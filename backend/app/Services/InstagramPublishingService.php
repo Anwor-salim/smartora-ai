@@ -1,0 +1,218 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\CatalogItem;
+use App\Models\Company;
+use App\Models\InstagramPost;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Http;
+
+class InstagramPublishingService
+{
+    public const MAX_DAILY_POSTS = 50;
+
+    public function __construct(
+        protected InstagramService $instagramService
+    ) {}
+
+    public function countPublishedLast24Hours(Company $company): int
+    {
+        return InstagramPost::where('company_id', $company->id)
+            ->where('status', 'published')
+            ->where('published_at', '>=', Carbon::now()->subHours(24))
+            ->count();
+    }
+
+    public function generateProductCaption(Company $company, CatalogItem $item): string
+    {
+        $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
+        $variants = is_array($item->variants) ? $item->variants : [];
+        $varLines = [];
+        if (!empty($variants['colors'])) {
+            $varLines[] = 'الألوان: ' . implode('، ', (array) $variants['colors']);
+        }
+        if (!empty($variants['sizes'])) {
+            $varLines[] = 'المقاسات: ' . implode('، ', (array) $variants['sizes']);
+        }
+        $varText = !empty($varLines) ? implode(' | ', $varLines) : '';
+
+        $geminiKey = trim((string) ($company->settings['gemini_api_key'] ?? env('GEMINI_API_KEY', '')));
+        if ($geminiKey !== '') {
+            try {
+                $prompt = "اكتب منشور إنستقرام تسويقي قصير وجذاب باللغة العربية للمنتج التالي:\n"
+                    . "- المتجر: {$company->name}\n"
+                    . "- المنتج: {$item->name}\n"
+                    . ($item->category ? "- القسم: {$item->category}\n" : '')
+                    . "- السعر: {$price} {$item->currency}\n"
+                    . ($varText !== '' ? "- الخيارات: {$varText}\n" : '')
+                    . ($item->description ? "- الوصف: {$item->description}\n" : '')
+                    . "اختم بدعوة واضحة للتعليق بكلمة (السعر) أو (تفاصيل) ليصلهم التفاصيل على الخاص، مع 3-5 هاشتاقات مناسبة.";
+
+                $resp = Http::timeout(12)->post(
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={$geminiKey}",
+                    [
+                        'contents' => [['parts' => [['text' => $prompt]]]],
+                        'generationConfig' => ['temperature' => 0.7, 'maxOutputTokens' => 450],
+                    ]
+                );
+                if ($resp->successful()) {
+                    $aiText = trim((string) data_get($resp->json(), 'candidates.0.content.parts.0.text', ''));
+                    if ($aiText !== '') {
+                        return mb_substr($aiText, 0, 2200);
+                    }
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        $lines = ["✨ **{$item->name}** — الآن في {$company->name}"];
+        if ($item->description) {
+            $lines[] = trim((string) $item->description);
+        }
+        $lines[] = "💰 السعر: {$price} {$item->currency}";
+        if ($varText !== '') {
+            $lines[] = "🎨 {$varText}";
+        }
+        $lines[] = '';
+        $lines[] = '📩 اكتب «تفاصيل» أو «السعر» في التعليقات ليصلك السعر وخيارات الطلب فوراً على الخاص!';
+        $catTag = $item->category ? '#' . preg_replace('/\s+/u', '_', trim($item->category)) : '#تسوق';
+        $lines[] = "{$catTag} #عروض #متجر";
+
+        return implode("\n", $lines);
+    }
+
+    public function publishPost(InstagramPost $post): array
+    {
+        $company = $post->company;
+        if (!$company || !$company->isInstagramConnected()) {
+            $post->update([
+                'status' => 'failed',
+                'error_message' => 'حساب انستقرام غير متصل حالياً',
+            ]);
+            return ['ok' => false, 'error' => 'حساب انستقرام غير متصل حالياً'];
+        }
+
+        if ($this->countPublishedLast24Hours($company) >= self::MAX_DAILY_POSTS) {
+            $msg = 'تم بلوغ الحد اليومي المسموح للنشر عبر Meta API (' . self::MAX_DAILY_POSTS . ' منشورات خلال 24 ساعة).';
+            $post->update(['status' => 'failed', 'error_message' => $msg]);
+            return ['ok' => false, 'error' => $msg];
+        }
+
+        $mediaUrls = array_values(array_filter(array_map('trim', (array) ($post->media_urls ?? []))));
+        if (empty($mediaUrls)) {
+            $msg = 'يجب إرفاق صورة واحدة على الأقل بصيغة رابط HTTPS صالح للنشر على انستقرام.';
+            $post->update(['status' => 'failed', 'error_message' => $msg]);
+            return ['ok' => false, 'error' => $msg];
+        }
+
+        $caption = (string) ($post->caption ?? '');
+        $postType = $post->post_type ?: 'feed';
+
+        if ($postType === 'carousel' && count($mediaUrls) >= 2) {
+            $res = $this->instagramService->publishCarousel($company, $mediaUrls, $caption);
+        } elseif ($postType === 'story') {
+            $res = $this->instagramService->publishSingleImage($company, $mediaUrls[0], '', true);
+        } else {
+            $res = $this->instagramService->publishSingleImage($company, $mediaUrls[0], $caption, false);
+        }
+
+        if (empty($res['success'])) {
+            $err = (string) ($res['error'] ?? 'تعذر النشر على انستقرام');
+            $post->update([
+                'status' => 'failed',
+                'instagram_container_id' => $res['container_id'] ?? $post->instagram_container_id,
+                'error_message' => $err,
+            ]);
+            return ['ok' => false, 'error' => $err];
+        }
+
+        $post->update([
+            'status' => 'published',
+            'instagram_container_id' => $res['container_id'] ?? null,
+            'instagram_media_id' => $res['media_id'] ?? null,
+            'permalink' => $res['permalink'] ?? null,
+            'published_at' => Carbon::now(),
+            'error_message' => null,
+        ]);
+
+        return [
+            'ok' => true,
+            'post' => $post->fresh('catalogItem'),
+        ];
+    }
+
+    public function processDueScheduledPosts(?Company $onlyCompany = null): array
+    {
+        $query = InstagramPost::with('company')
+            ->where('status', 'scheduled')
+            ->whereNotNull('scheduled_at')
+            ->where('scheduled_at', '<=', Carbon::now())
+            ->orderBy('scheduled_at');
+
+        if ($onlyCompany) {
+            $query->where('company_id', $onlyCompany->id);
+        }
+
+        $due = $query->get();
+        $published = 0;
+        $failed = 0;
+
+        foreach ($due as $post) {
+            $res = $this->publishPost($post);
+            if (!empty($res['ok'])) {
+                $published++;
+            } else {
+                $failed++;
+            }
+        }
+
+        return ['processed' => $due->count(), 'published' => $published, 'failed' => $failed];
+    }
+
+    public function importExistingMedia(Company $company, int $limit = 25): array
+    {
+        $res = $this->instagramService->fetchRecentMedia($company, $limit);
+        if (empty($res['success'])) {
+            return ['ok' => false, 'error' => $res['error'] ?? 'تعذر جلب منشورات انستقرام', 'imported' => 0];
+        }
+
+        $imported = 0;
+        foreach ((array) ($res['items'] ?? []) as $item) {
+            $mediaId = trim((string) ($item['id'] ?? ''));
+            if ($mediaId === '') {
+                continue;
+            }
+
+            $mediaUrl = trim((string) ($item['media_url'] ?? $item['thumbnail_url'] ?? ''));
+            $mediaType = strtoupper((string) ($item['media_type'] ?? 'IMAGE'));
+            $postType = $mediaType === 'CAROUSEL_ALBUM' ? 'carousel' : 'feed';
+
+            $existing = InstagramPost::where('company_id', $company->id)
+                ->where('instagram_media_id', $mediaId)
+                ->first();
+
+            if ($existing) {
+                $existing->update([
+                    'permalink' => $item['permalink'] ?? $existing->permalink,
+                    'caption' => $existing->caption ?: ($item['caption'] ?? null),
+                ]);
+                continue;
+            }
+
+            InstagramPost::create([
+                'company_id' => $company->id,
+                'post_type' => $postType,
+                'caption' => $item['caption'] ?? null,
+                'media_urls' => $mediaUrl !== '' ? [$mediaUrl] : [],
+                'instagram_media_id' => $mediaId,
+                'permalink' => $item['permalink'] ?? null,
+                'status' => 'published',
+                'published_at' => !empty($item['timestamp']) ? Carbon::parse($item['timestamp']) : Carbon::now(),
+            ]);
+            $imported++;
+        }
+
+        return ['ok' => true, 'imported' => $imported];
+    }
+}

@@ -221,7 +221,8 @@ class AutomationService
                 $staleConvs = Conversation::where('company_id', $company->id)
                     ->where('ai_paused', false)
                     ->whereIn('conversation_state', ['booking', 'ordering'])
-                    ->whereBetween('last_interaction_at', [Carbon::now()->subHours(12), Carbon::now()->subMinutes(60)])
+                    ->where('last_interaction_at', '<=', Carbon::now()->subMinutes(60))
+                    ->where('last_interaction_at', '>=', Carbon::now()->subHours(26))
                     ->get();
 
                 foreach ($staleConvs as $conv) {
@@ -233,7 +234,24 @@ class AutomationService
                         continue;
                     }
 
-                    $label = $conv->conversation_state === 'ordering' ? 'طلبك' : 'حجز موعدك';
+                    // Strict Meta 24-hour compliance: never send Instagram/Messenger DM follow-up >= 23h after last customer message
+                    if (in_array($conv->channel, ['instagram', 'messenger'], true)) {
+                        $lastCustomerMsg = $conv->messages()
+                            ->where('sender', 'customer')
+                            ->latest('id')
+                            ->first();
+                        $lastInboundAt = $lastCustomerMsg?->created_at ?? $conv->last_interaction_at;
+                        if (!$lastInboundAt || $lastInboundAt->lt(Carbon::now()->subHours(23))) {
+                            continue;
+                        }
+                    } elseif ($conv->last_interaction_at && $conv->last_interaction_at->lt(Carbon::now()->subHours(12))) {
+                        continue;
+                    }
+
+                    $orderItemsNote = trim((string) ($ctx['order_draft']['items'] ?? ''));
+                    $label = $conv->conversation_state === 'ordering'
+                        ? ($orderItemsNote !== '' ? "طلبك ({$orderItemsNote})" : 'طلبك')
+                        : 'حجز موعدك';
                     $name = $conv->customer_name ?: 'عميلنا العزيز';
                     $msg = "مرحباً {$name} 👋\n"
                         . "لاحظنا أنك لم تكمل {$label} لدى {$company->name}.\n"

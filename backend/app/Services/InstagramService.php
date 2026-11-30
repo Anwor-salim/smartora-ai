@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\CatalogItem;
 use App\Models\Company;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
@@ -281,7 +282,7 @@ class InstagramService
             'client_id' => $appId,
             'redirect_uri' => $redirectUri,
             'response_type' => 'code',
-            'scope' => 'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments',
+            'scope' => 'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish',
             'state' => $state,
         ]);
 
@@ -396,5 +397,350 @@ class InstagramService
         }
 
         return $chunks;
+    }
+
+    /**
+     * Publish a single feed image or Instagram Story using official Content Publishing Graph API.
+     */
+    public function publishSingleImage(Company $company, string $imageUrl, string $caption = '', bool $isStory = false): array
+    {
+        $accountId = trim((string) $company->instagram_account_id);
+        $accessToken = trim((string) $company->instagram_access_token);
+
+        if ($accountId === '' || $accessToken === '') {
+            return ['success' => false, 'error' => 'حساب انستقرام غير مربوط أو التوكن مفقود'];
+        }
+
+        $base = $this->resolveGraphBase($accessToken);
+        $targetNode = str_starts_with($accessToken, 'IG') ? 'me' : $accountId;
+
+        $containerPayload = ['image_url' => trim($imageUrl)];
+        if ($isStory) {
+            $containerPayload['media_type'] = 'STORIES';
+        } elseif (trim($caption) !== '') {
+            $containerPayload['caption'] = mb_substr(trim($caption), 0, 2200);
+        }
+
+        try {
+            $cResp = Http::timeout(20)
+                ->withToken($accessToken)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->post("{$base}/{$targetNode}/media", $containerPayload);
+
+            if (!$cResp->successful()) {
+                $error = $cResp->json()['error']['message'] ?? $cResp->body();
+                return ['success' => false, 'error' => "فشل إنشاء حاوية النشر: {$error}"];
+            }
+
+            $containerId = (string) ($cResp->json()['id'] ?? '');
+            if ($containerId === '') {
+                return ['success' => false, 'error' => 'لم يتم استلام معرف الحاوية من Meta'];
+            }
+
+            $pubResp = Http::timeout(20)
+                ->withToken($accessToken)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->post("{$base}/{$targetNode}/media_publish", [
+                    'creation_id' => $containerId,
+                ]);
+
+            if (!$pubResp->successful()) {
+                $error = $pubResp->json()['error']['message'] ?? $pubResp->body();
+                return ['success' => false, 'container_id' => $containerId, 'error' => "فشل نشر المحتوى: {$error}"];
+            }
+
+            $mediaId = (string) ($pubResp->json()['id'] ?? '');
+            $permalink = $mediaId !== '' ? $this->fetchMediaPermalink($base, $accessToken, $mediaId) : null;
+
+            return [
+                'success' => true,
+                'container_id' => $containerId,
+                'media_id' => $mediaId,
+                'permalink' => $permalink,
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Publish a multi-image Carousel post (2-10 images) via official Content Publishing Graph API.
+     */
+    public function publishCarousel(Company $company, array $imageUrls, string $caption = ''): array
+    {
+        $accountId = trim((string) $company->instagram_account_id);
+        $accessToken = trim((string) $company->instagram_access_token);
+        $cleanUrls = array_values(array_filter(array_map('trim', $imageUrls)));
+
+        if ($accountId === '' || $accessToken === '') {
+            return ['success' => false, 'error' => 'حساب انستقرام غير مربوط أو التوكن مفقود'];
+        }
+        if (count($cleanUrls) < 2) {
+            return $this->publishSingleImage($company, $cleanUrls[0] ?? '', $caption, false);
+        }
+        $cleanUrls = array_slice($cleanUrls, 0, 10);
+
+        $base = $this->resolveGraphBase($accessToken);
+        $targetNode = str_starts_with($accessToken, 'IG') ? 'me' : $accountId;
+
+        try {
+            $childIds = [];
+            foreach ($cleanUrls as $imgUrl) {
+                $childResp = Http::timeout(20)
+                    ->withToken($accessToken)
+                    ->withHeaders(['Accept' => 'application/json'])
+                    ->post("{$base}/{$targetNode}/media", [
+                        'image_url' => $imgUrl,
+                        'is_carousel_item' => true,
+                    ]);
+
+                if (!$childResp->successful()) {
+                    $error = $childResp->json()['error']['message'] ?? $childResp->body();
+                    return ['success' => false, 'error' => "فشل تجهيز صورة الألبوم: {$error}"];
+                }
+                $cid = (string) ($childResp->json()['id'] ?? '');
+                if ($cid !== '') {
+                    $childIds[] = $cid;
+                }
+            }
+
+            if (empty($childIds)) {
+                return ['success' => false, 'error' => 'تعذر إنشاء عناصر الألبوم'];
+            }
+
+            $parentPayload = [
+                'media_type' => 'CAROUSEL',
+                'children' => implode(',', $childIds),
+            ];
+            if (trim($caption) !== '') {
+                $parentPayload['caption'] = mb_substr(trim($caption), 0, 2200);
+            }
+
+            $parentResp = Http::timeout(20)
+                ->withToken($accessToken)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->post("{$base}/{$targetNode}/media", $parentPayload);
+
+            if (!$parentResp->successful()) {
+                $error = $parentResp->json()['error']['message'] ?? $parentResp->body();
+                return ['success' => false, 'error' => "فشل إنشاء حاوية الألبوم: {$error}"];
+            }
+
+            $containerId = (string) ($parentResp->json()['id'] ?? '');
+            $pubResp = Http::timeout(20)
+                ->withToken($accessToken)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->post("{$base}/{$targetNode}/media_publish", [
+                    'creation_id' => $containerId,
+                ]);
+
+            if (!$pubResp->successful()) {
+                $error = $pubResp->json()['error']['message'] ?? $pubResp->body();
+                return ['success' => false, 'container_id' => $containerId, 'error' => "فشل نشر الألبوم: {$error}"];
+            }
+
+            $mediaId = (string) ($pubResp->json()['id'] ?? '');
+            $permalink = $mediaId !== '' ? $this->fetchMediaPermalink($base, $accessToken, $mediaId) : null;
+
+            return [
+                'success' => true,
+                'container_id' => $containerId,
+                'media_id' => $mediaId,
+                'permalink' => $permalink,
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Fetch recent Instagram feed media from Meta Graph API for importing & product linking.
+     */
+    public function fetchRecentMedia(Company $company, int $limit = 25): array
+    {
+        $accountId = trim((string) $company->instagram_account_id);
+        $accessToken = trim((string) $company->instagram_access_token);
+        if ($accountId === '' || $accessToken === '') {
+            return ['success' => false, 'error' => 'حساب انستقرام غير مربوط', 'items' => []];
+        }
+
+        $base = $this->resolveGraphBase($accessToken);
+        $targetNode = str_starts_with($accessToken, 'IG') ? 'me' : $accountId;
+
+        try {
+            $resp = Http::timeout(15)
+                ->withToken($accessToken)
+                ->get("{$base}/{$targetNode}/media", [
+                    'fields' => 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp',
+                    'limit' => max(1, min(50, $limit)),
+                ]);
+
+            if (!$resp->successful()) {
+                $error = $resp->json()['error']['message'] ?? $resp->body();
+                return ['success' => false, 'error' => $error, 'items' => []];
+            }
+
+            return [
+                'success' => true,
+                'items' => (array) ($resp->json()['data'] ?? []),
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage(), 'items' => []];
+        }
+    }
+
+    /**
+     * Rotate public comment reply variations (separated by newline or "|") to stay Meta anti-spam compliant.
+     */
+    public function pickRotatedPublicCommentReply(Company $company): string
+    {
+        $raw = trim((string) ($company->instagram_comment_public_reply ?? ''));
+        if ($raw === '') {
+            return '';
+        }
+
+        $variants = array_values(array_filter(array_map('trim', preg_split('/[\r\n|]+/u', $raw) ?: [])));
+        if (empty($variants)) {
+            return '';
+        }
+
+        return $variants[array_rand($variants)];
+    }
+
+    protected function fetchMediaPermalink(string $base, string $accessToken, string $mediaId): ?string
+    {
+        try {
+            $resp = Http::timeout(8)
+                ->withToken($accessToken)
+                ->get("{$base}/{$mediaId}", ['fields' => 'id,permalink']);
+            if ($resp->successful()) {
+                $link = trim((string) ($resp->json()['permalink'] ?? ''));
+                return $link !== '' ? $link : null;
+            }
+        } catch (\Throwable) {
+        }
+
+        return null;
+    }
+
+    /**
+     * Send an official Meta Quick Replies message (up to 13 buttons, 20 chars max title).
+     */
+    public function sendQuickReplies(Company $company, string $recipientIgId, string $text, array $replies): array
+    {
+        $accountId = trim((string) $company->instagram_account_id);
+        $accessToken = trim((string) $company->instagram_access_token);
+        if ($accountId === '' || $accessToken === '') {
+            return ['success' => false, 'error' => 'Missing Instagram credentials'];
+        }
+
+        $formattedReplies = [];
+        foreach (array_slice($replies, 0, 13) as $r) {
+            if (!is_array($r) || empty($r['title']) || empty($r['payload'])) {
+                continue;
+            }
+            $formattedReplies[] = [
+                'content_type' => 'text',
+                'title' => mb_substr(trim((string) $r['title']), 0, 20),
+                'payload' => mb_substr(trim((string) $r['payload']), 0, 1000),
+            ];
+        }
+
+        $base = $this->resolveGraphBase($accessToken);
+        $targetNode = str_starts_with($accessToken, 'IG') ? 'me' : $accountId;
+        $url = "{$base}/{$targetNode}/messages";
+
+        $messagePayload = ['text' => mb_substr(trim($text), 0, 950)];
+        if (!empty($formattedReplies)) {
+            $messagePayload['quick_replies'] = $formattedReplies;
+        }
+
+        try {
+            $response = Http::timeout(15)
+                ->withToken($accessToken)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->post($url, [
+                    'recipient' => ['id' => $recipientIgId],
+                    'message' => $messagePayload,
+                ]);
+
+            if ($response->successful()) {
+                return ['success' => true, 'data' => $response->json()];
+            }
+
+            $error = $response->json()['error']['message'] ?? $response->body();
+            return ['success' => false, 'error' => $error];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Send an official Meta Product Generic Template card + Quick Replies for direct ordering.
+     */
+    public function sendProductCardWithQuickReplies(Company $company, string $recipientIgId, CatalogItem $item, ?string $introText = null): array
+    {
+        $accountId = trim((string) $company->instagram_account_id);
+        $accessToken = trim((string) $company->instagram_access_token);
+        if ($accountId === '' || $accessToken === '') {
+            return ['success' => false, 'error' => 'Missing Instagram credentials'];
+        }
+
+        $quickReplies = [
+            ['title' => 'اطلب الآن 🛒', 'payload' => "ORDER_ITEM:{$item->id}"],
+            ['title' => 'المقاسات والألوان', 'payload' => "VARIANTS_ITEM:{$item->id}"],
+            ['title' => 'تواصل مع موظف', 'payload' => 'HUMAN_HANDOFF'],
+        ];
+
+        $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
+        $subtitle = "{$price} {$item->currency}" . ($item->stock_quantity !== null ? " • متوفر ({$item->stock_quantity})" : ' • متوفر');
+
+        $base = $this->resolveGraphBase($accessToken);
+        $targetNode = str_starts_with($accessToken, 'IG') ? 'me' : $accountId;
+        $url = "{$base}/{$targetNode}/messages";
+
+        if (!empty($item->image_url)) {
+            $element = [
+                'title' => mb_substr($item->name, 0, 80),
+                'image_url' => trim((string) $item->image_url),
+                'subtitle' => mb_substr($subtitle, 0, 80),
+                'buttons' => [
+                    [
+                        'type' => 'postback',
+                        'title' => 'اطلب الآن 🛒',
+                        'payload' => "ORDER_ITEM:{$item->id}",
+                    ],
+                ],
+            ];
+
+            try {
+                $cardResp = Http::timeout(15)
+                    ->withToken($accessToken)
+                    ->withHeaders(['Accept' => 'application/json'])
+                    ->post($url, [
+                        'recipient' => ['id' => $recipientIgId],
+                        'message' => [
+                            'attachment' => [
+                                'type' => 'template',
+                                'payload' => [
+                                    'template_type' => 'generic',
+                                    'elements' => [$element],
+                                ],
+                            ],
+                        ],
+                    ]);
+
+                if ($cardResp->successful()) {
+                    $followText = trim((string) ($introText ?: "تفاصيل {$item->name} جاهزة لك أعلاه. اضغط «اطلب الآن 🛒» للبدء:"));
+                    $this->sendQuickReplies($company, $recipientIgId, $followText, $quickReplies);
+                    return ['success' => true, 'card_sent' => true, 'data' => $cardResp->json()];
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Instagram product card fallback for item {$item->id}: " . $e->getMessage());
+            }
+        }
+
+        $fallbackText = trim((string) ($introText ?: "{$item->name} — {$subtitle}"));
+        return $this->sendQuickReplies($company, $recipientIgId, $fallbackText, $quickReplies);
     }
 }

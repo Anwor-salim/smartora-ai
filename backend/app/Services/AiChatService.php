@@ -7,6 +7,7 @@ use App\Models\Company;
 use App\Models\Complaint;
 use App\Models\Conversation;
 use App\Models\CustomerFeedback;
+use App\Models\InstagramPost;
 use App\Models\Lead;
 use App\Models\Message;
 use App\Models\Order;
@@ -16,8 +17,10 @@ use App\Support\ComplaintSettings;
 use Carbon\Carbon;
 use DateTimeZone;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 
 class AiChatService
 {
@@ -30,7 +33,8 @@ class AiChatService
         string $incomingMessage,
         string $channel = 'whatsapp',
         ?string $customerName = null,
-        ?array $mediaAttachment = null
+        ?array $mediaAttachment = null,
+        ?array $channelContext = null
     ): array {
         // 1. Check Subscription Status
         if (!$company->isSubscriptionActive()) {
@@ -122,6 +126,20 @@ class AiChatService
             'sender' => 'customer',
             'message' => $incomingMessage,
         ]);
+
+        if (is_array($channelContext) && !empty($channelContext)) {
+            $ctx = is_array($conversation->context_data) ? $conversation->context_data : [];
+            if (!empty($channelContext['catalog_item_id'])) {
+                $ctx['active_catalog_item_id'] = (int) $channelContext['catalog_item_id'];
+            }
+            if (!empty($channelContext['instagram_post_id'])) {
+                $ctx['active_instagram_post_id'] = (int) $channelContext['instagram_post_id'];
+            }
+            if (!empty($channelContext['instagram_media_id'])) {
+                $ctx['active_instagram_media_id'] = (string) $channelContext['instagram_media_id'];
+            }
+            $conversation->update(['context_data' => $ctx]);
+        }
 
         // 3. Respect manual / handoff AI pause
         if ($conversation->isAiPaused()) {
@@ -223,6 +241,21 @@ class AiChatService
             $bookingResult = $this->handleBookingFlowIfActive($company, $conversation, $incomingMessage, $channel, $mediaAttachment);
             if ($bookingResult !== null) {
                 return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $bookingResult, $channel, 'booking_engine', $isNewCustomer);
+            }
+        }
+
+        // 4b-store. Instagram/Store Product Inquiry, Linked Post/Story Context & Screenshot Search
+        if ($company->hasModule('catalog')) {
+            $productResult = $this->handleInstagramProductInquiryIfActive(
+                $company,
+                $conversation,
+                $incomingMessage,
+                $channel,
+                $mediaAttachment,
+                $channelContext
+            );
+            if ($productResult !== null) {
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $productResult, $channel, 'catalog_commerce_engine', $isNewCustomer);
             }
         }
 
@@ -364,6 +397,7 @@ class AiChatService
             'conversation_id' => $conversation->id,
             'conversation_state' => $flowResult['conversation_state'] ?? ($conversation->conversation_state ?: 'browsing'),
             'engine' => $engine,
+            'instagram_product_card_item_id' => $flowResult['instagram_product_card_item_id'] ?? null,
         ];
     }
 
@@ -2624,10 +2658,20 @@ class AiChatService
         $lines = ["\n--- كتالوج المنتجات والخدمات والأسعار المعتمد ---"];
         foreach ($items as $item) {
             $cat = $item->category ? "[{$item->category}] " : '';
-            $avail = $item->is_available ? 'متوفر' : 'غير متوفر حالياً';
+            $avail = $item->isInStock()
+                ? ('متوفر' . ($item->stock_quantity !== null ? " - مخزون: {$item->stock_quantity}" : ''))
+                : 'نفد من المخزون / غير متوفر حالياً';
             $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
             $desc = $item->description ? " — {$item->description}" : '';
             $extraParts = [];
+            if (is_array($item->variants)) {
+                if (!empty($item->variants['colors'])) {
+                    $extraParts[] = 'الألوان: ' . implode('، ', (array) $item->variants['colors']);
+                }
+                if (!empty($item->variants['sizes'])) {
+                    $extraParts[] = 'المقاسات: ' . implode('، ', (array) $item->variants['sizes']);
+                }
+            }
             if (is_array($item->extra_fields)) {
                 foreach ($item->extra_fields as $ek => $ev) {
                     if (trim((string) $ev) !== '') {
@@ -2689,20 +2733,295 @@ class AiChatService
 
                 $total += ((float) $item->price) * $qty;
                 $currency = $item->currency ?: $currency;
+                if (!isset($primaryItemId)) {
+                    $primaryItemId = $item->id;
+                    $primaryQuantity = $qty;
+                }
                 $matched[] = "{$item->name} × {$qty}";
                 $workingNorm = str_replace($normName, ' ', $workingNorm);
             }
         }
 
         if (empty($matched)) {
-            return ['total' => null, 'currency' => $currency, 'matched' => []];
+            return ['total' => null, 'currency' => $currency, 'matched' => [], 'primary_item_id' => null, 'primary_quantity' => 1];
         }
 
         return [
             'total' => round($total, 2),
             'currency' => $currency,
             'matched' => $matched,
+            'primary_item_id' => $primaryItemId ?? null,
+            'primary_quantity' => $primaryQuantity ?? 1,
         ];
+    }
+
+    /**
+     * Handle Instagram/Store product-specific inquiries: quick replies, linked post/story lookups,
+     * out-of-stock alternatives, and Gemini Vision screenshot product matching.
+     */
+    protected function handleInstagramProductInquiryIfActive(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage,
+        string $channel,
+        ?array $mediaAttachment = null,
+        ?array $channelContext = null
+    ): ?array {
+        $rawTrim = trim($incomingMessage);
+        $normMsg = $this->normalizeArabic($rawTrim);
+        $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
+
+        // 1. Quick-reply: customer clicked "المقاسات والألوان"
+        if (preg_match('/^VARIANTS_ITEM:(\d+)$/', $rawTrim, $vm)) {
+            $item = CatalogItem::where('company_id', $company->id)->find((int) $vm[1]);
+            if ($item) {
+                return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, true);
+            }
+        }
+
+        // 2. Quick-reply: customer clicked "اطلب الآن" -> seed order_draft if orders enabled
+        if (preg_match('/^ORDER_ITEM:(\d+)$/', $rawTrim, $om)) {
+            $item = CatalogItem::where('company_id', $company->id)->find((int) $om[1]);
+            if ($item && $company->hasModule('orders')) {
+                if (!$item->isInStock()) {
+                    return $this->buildOutOfStockAlternativesReply($company, $item);
+                }
+
+                $contextData['active_catalog_item_id'] = $item->id;
+                $draft = [
+                    'name' => $this->resolveKnownCustomerName($conversation),
+                    'items' => $item->name,
+                    'catalog_item_id' => $item->id,
+                    'instagram_post_id' => $contextData['active_instagram_post_id'] ?? ($channelContext['instagram_post_id'] ?? null),
+                    'instagram_media_id' => $contextData['active_instagram_media_id'] ?? ($channelContext['instagram_media_id'] ?? null),
+                    'quantity' => 1,
+                    'variant_choice' => null,
+                    'address' => null,
+                    'last_asked' => null,
+                    'missed_turns' => 0,
+                    'updated_at' => Carbon::now()->toIso8601String(),
+                ];
+
+                $variants = is_array($item->variants) ? $item->variants : [];
+                $variantList = array_filter([
+                    !empty($variants['colors']) ? 'الألوان: ' . implode('، ', (array) $variants['colors']) : null,
+                    !empty($variants['sizes']) ? 'المقاسات: ' . implode('، ', (array) $variants['sizes']) : null,
+                ]);
+                if (!empty($variantList)) {
+                    $draft['last_asked'] = 'variant_choice';
+                    $contextData['order_draft'] = $draft;
+                    $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+                    return [
+                        'reply' => "رائع! اخترت **{$item->name}** 🛍️\n"
+                            . "• الخيارات المتوفرة — " . implode(' | ', $variantList) . "\n\n"
+                            . "يرجى إرسال **اللون / المقاس المطلوب** (أو اكتب أي خيار مع اسمك وعنوان التوصيل):",
+                        'conversation_state' => 'ordering',
+                        'intent' => 'order_selecting_variant',
+                    ];
+                }
+
+                $draft['last_asked'] = empty($draft['name']) ? 'name' : 'address';
+                $contextData['order_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+                $missingPrompt = empty($draft['name'])
+                    ? "• **الاسم الكامل**\n• **العنوان أو حي التوصيل**"
+                    : "• **العنوان أو حي التوصيل**";
+
+                return [
+                    'reply' => "تم اختيار **{$item->name}** في سلة طلبك! 🛒\nلإتمام الطلب يرجى تزويدي بـ:\n{$missingPrompt}",
+                    'conversation_state' => 'ordering',
+                    'intent' => 'order_collecting',
+                ];
+            }
+        }
+
+        // 3. Screenshot / Visual Product Search on Instagram or Stores
+        if ($mediaAttachment !== null && ($mediaAttachment['purpose'] ?? '') === 'product_inquiry') {
+            $visionItem = $this->matchCatalogItemFromImage($company, $mediaAttachment);
+            if ($visionItem) {
+                $contextData['active_catalog_item_id'] = $visionItem->id;
+                $conversation->update(['context_data' => $contextData]);
+                return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $visionItem, true, '📸 تعرّفنا على هذا المنتج من الصورة:');
+            }
+        }
+
+        // 4. Linked Post Comment, Story Reply, Share, or follow-up inquiry referencing active catalog item
+        $activeItemId = $channelContext['catalog_item_id'] ?? $contextData['active_catalog_item_id'] ?? null;
+        $isDirectSource = in_array(($channelContext['source'] ?? ''), ['instagram_comment', 'instagram_story_reply', 'instagram_share'], true);
+        $isPriceOrStockQuery = (bool) preg_match('/(بكم|كم\s*(?:ال)?سعر|السعر|سعر|تفاصيل|متوفر|باقي|كم\s*باقي|الوان|ألوان|مقاس|مقاسات|عرض|معلومات|هذا\s*المنتج|هذا\s*الصنف)/u', $normMsg);
+
+        if ($activeItemId && ($isDirectSource || ($isPriceOrStockQuery && !$this->isOrderTriggerMessage($normMsg)))) {
+            $item = CatalogItem::where('company_id', $company->id)->find((int) $activeItemId);
+            if ($item) {
+                return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, $channel === 'instagram');
+            }
+        }
+
+        // 5. Explicit product name mention + price/availability/variants question without order intent
+        if ($isPriceOrStockQuery && !$this->isOrderTriggerMessage($normMsg)) {
+            $items = CatalogItem::where('company_id', $company->id)->get();
+            foreach ($items->sortByDesc(fn (CatalogItem $it) => mb_strlen($this->normalizeArabic($it->name))) as $item) {
+                $normName = $this->normalizeArabic($item->name);
+                if ($normName !== '' && mb_strpos($normMsg, $normName) !== false) {
+                    $contextData['active_catalog_item_id'] = $item->id;
+                    $conversation->update(['context_data' => $contextData]);
+                    return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, $channel === 'instagram');
+                }
+            }
+        }
+
+        return null;
+    }
+
+    protected function isOrderTriggerMessage(string $normMsg): bool
+    {
+        return (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|place order|i want to order)/ui', $normMsg);
+    }
+
+    protected function buildOutOfStockAlternativesReply(Company $company, CatalogItem $item): array
+    {
+        $alternatives = CatalogItem::where('company_id', $company->id)
+            ->where('id', '!=', $item->id)
+            ->where('is_available', true)
+            ->where(function ($q) {
+                $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0);
+            })
+            ->when($item->category, fn ($q) => $q->where('category', $item->category))
+            ->limit(3)
+            ->get();
+
+        $msg = "نعتذر منك، منتج **{$item->name}** نفدت كميته حالياً 😔.";
+        if ($alternatives->isNotEmpty()) {
+            $lines = $alternatives->map(function (CatalogItem $alt) {
+                $p = rtrim(rtrim(number_format((float) $alt->price, 2, '.', ''), '0'), '.');
+                return "• **{$alt->name}** — {$p} {$alt->currency}";
+            })->implode("\n");
+            $msg .= "\n\n✨ إليك بدائل متوفرة حالياً قد تناسبك:\n{$lines}\n\nأرسل اسم المنتج الذي يناسبك أو اكتب «أبغى أطلب» وسنجهزه لك!";
+        }
+
+        return [
+            'reply' => $msg,
+            'conversation_state' => 'browsing',
+            'intent' => 'catalog_out_of_stock',
+        ];
+    }
+
+    protected function buildCatalogItemDetailsReply(
+        Company $company,
+        Conversation $conversation,
+        array $contextData,
+        CatalogItem $item,
+        bool $attachCard = false,
+        ?string $leadIn = null
+    ): array {
+        if (!$item->isInStock()) {
+            return $this->buildOutOfStockAlternativesReply($company, $item);
+        }
+
+        $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
+        $lines = [];
+        if ($leadIn) {
+            $lines[] = $leadIn;
+        }
+        $lines[] = "🛍️ **{$item->name}**";
+        $lines[] = "• السعر: **{$price} {$item->currency}**";
+        if ($item->stock_quantity !== null) {
+            $lines[] = "• المتوفر بالمخزون: **{$item->stock_quantity} قطعة**";
+        } else {
+            $lines[] = "• الحالة: **متوفر للطلب الآن ✅**";
+        }
+        if (is_array($item->variants)) {
+            if (!empty($item->variants['colors'])) {
+                $lines[] = '• الألوان المتاحة: ' . implode('، ', (array) $item->variants['colors']);
+            }
+            if (!empty($item->variants['sizes'])) {
+                $lines[] = '• المقاسات المتاحة: ' . implode('، ', (array) $item->variants['sizes']);
+            }
+        }
+        if (is_array($item->extra_fields) && !empty($item->extra_fields)) {
+            $customLabels = [];
+            foreach (\App\Support\CatalogSettings::customFields($company) as $cf) {
+                $customLabels[$cf['key']] = $cf['label'];
+            }
+            foreach ($item->extra_fields as $ek => $ev) {
+                if (trim((string) $ev) !== '') {
+                    $elbl = $customLabels[$ek] ?? $ek;
+                    $lines[] = "• {$elbl}: {$ev}";
+                }
+            }
+        }
+        if ($item->description) {
+            $lines[] = "• الوصف: {$item->description}";
+        }
+        $lines[] = "\nللشراء المباشر أرسل **أبغى أطلب {$item->name}** مع اسمك وعنوان التوصيل.";
+
+        $contextData['active_catalog_item_id'] = $item->id;
+        $conversation->update(['context_data' => $contextData]);
+
+        return [
+            'reply' => implode("\n", $lines),
+            'conversation_state' => 'browsing',
+            'intent' => 'catalog_product_info',
+            'instagram_product_card_item_id' => $attachCard ? $item->id : null,
+        ];
+    }
+
+    protected function matchCatalogItemFromImage(Company $company, array $mediaAttachment): ?CatalogItem
+    {
+        $items = CatalogItem::where('company_id', $company->id)->orderBy('sort_order')->limit(40)->get();
+        if ($items->isEmpty()) {
+            return null;
+        }
+
+        $geminiKey = trim((string) ($company->settings['gemini_api_key'] ?? env('GEMINI_API_KEY', '')));
+        if ($geminiKey === '') {
+            return null;
+        }
+
+        $base64 = $mediaAttachment['base64'] ?? null;
+        $mime = $mediaAttachment['mime'] ?? 'image/jpeg';
+        if (empty($base64) && !empty($mediaAttachment['path']) && Storage::disk('local')->exists($mediaAttachment['path'])) {
+            $base64 = base64_encode((string) Storage::disk('local')->get($mediaAttachment['path']));
+        }
+        if (empty($base64)) {
+            return null;
+        }
+
+        $catalogList = $items->map(fn (CatalogItem $it) => "ID={$it->id}: {$it->name} ({$it->category}) - {$it->description}")->implode("\n");
+        $prompt = "انظر إلى صورة المنتج المرفقة وطابقها مع أقرب منتج في قائمة المتجر التالية.\n"
+            . "أجب بـ JSON فقط بالشكل: {\"catalog_item_id\": <number|null>}\n\n"
+            . $catalogList;
+
+        try {
+            $resp = Http::timeout(15)->post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={$geminiKey}",
+                [
+                    'contents' => [[
+                        'parts' => [
+                            ['text' => $prompt],
+                            ['inline_data' => ['mime_type' => $mime, 'data' => $base64]],
+                        ],
+                    ]],
+                    'generationConfig' => ['temperature' => 0.1, 'maxOutputTokens' => 80],
+                ]
+            );
+            if ($resp->successful()) {
+                $rawText = (string) data_get($resp->json(), 'candidates.0.content.parts.0.text', '');
+                if (preg_match('/\{[^}]*\}/u', $rawText, $jm)) {
+                    $decoded = json_decode($jm[0], true);
+                    $id = (int) ($decoded['catalog_item_id'] ?? 0);
+                    if ($id > 0) {
+                        return $items->firstWhere('id', $id);
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Gemini product vision match failed: ' . $e->getMessage());
+        }
+
+        return null;
     }
 
     /**
@@ -2831,7 +3150,7 @@ class AiChatService
         // Single-field answer capture
         if (!$captured && $hasDraft && !empty($draft['last_asked'])) {
             $target = $draft['last_asked'];
-            if (in_array($target, ['name', 'items', 'address'], true) && !$isOrderTrigger) {
+            if (in_array($target, ['name', 'items', 'address', 'variant_choice'], true) && !$isOrderTrigger) {
                 $draft[$target] = $rawTrim;
                 $captured = true;
             }
@@ -2877,18 +3196,80 @@ class AiChatService
 
         $catalogEstimate = $this->estimateOrderTotalFromCatalog($company, (string) $draft['items']);
 
-        $order = Order::create([
-            'company_id' => $company->id,
-            'conversation_id' => $conversation->id,
-            'order_code' => Order::generateCode($company->id),
-            'channel' => $channel,
-            'customer_phone' => $conversation->customer_phone,
-            'customer_name' => $draft['name'],
-            'items_summary' => $draft['items'],
-            'delivery_address' => $draft['address'],
-            'estimated_total' => $catalogEstimate['total'],
-            'status' => 'new',
-        ]);
+        $resolvedItemId = !empty($draft['catalog_item_id'])
+            ? (int) $draft['catalog_item_id']
+            : (!empty($catalogEstimate['primary_item_id'])
+                ? (int) $catalogEstimate['primary_item_id']
+                : (!empty($contextData['active_catalog_item_id']) ? (int) $contextData['active_catalog_item_id'] : null));
+        $resolvedQty = max(1, (int) ($draft['quantity'] ?? ($catalogEstimate['primary_quantity'] ?? 1)));
+        $resolvedPostId = !empty($draft['instagram_post_id'])
+            ? (int) $draft['instagram_post_id']
+            : (!empty($contextData['active_instagram_post_id']) ? (int) $contextData['active_instagram_post_id'] : null);
+        $resolvedMediaId = !empty($draft['instagram_media_id'])
+            ? (string) $draft['instagram_media_id']
+            : (!empty($contextData['active_instagram_media_id']) ? (string) $contextData['active_instagram_media_id'] : null);
+
+        if ($resolvedItemId) {
+            $orderedItem = CatalogItem::where('company_id', $company->id)->find($resolvedItemId);
+            if ($orderedItem && !$orderedItem->isInStock()) {
+                unset($contextData['order_draft']);
+                $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+                return $this->buildOutOfStockAlternativesReply($company, $orderedItem);
+            }
+        }
+
+        $order = DB::transaction(function () use (
+            $company,
+            $conversation,
+            $channel,
+            $draft,
+            $catalogEstimate,
+            $resolvedItemId,
+            $resolvedQty,
+            $resolvedPostId,
+            $resolvedMediaId
+        ) {
+            $order = Order::create([
+                'company_id' => $company->id,
+                'catalog_item_id' => $resolvedItemId,
+                'instagram_post_id' => $resolvedPostId,
+                'instagram_media_id' => $resolvedMediaId,
+                'conversation_id' => $conversation->id,
+                'order_code' => Order::generateCode($company->id),
+                'channel' => $channel,
+                'customer_phone' => $conversation->customer_phone,
+                'customer_name' => $draft['name'],
+                'items_summary' => $draft['items'] . (!empty($draft['variant_choice']) ? " ({$draft['variant_choice']})" : ''),
+                'quantity' => $resolvedQty,
+                'variant_choice' => $draft['variant_choice'] ?? null,
+                'delivery_address' => $draft['address'],
+                'estimated_total' => $catalogEstimate['total'],
+                'status' => 'new',
+            ]);
+
+            if ($resolvedItemId) {
+                $catItem = CatalogItem::where('company_id', $company->id)->lockForUpdate()->find($resolvedItemId);
+                if ($catItem && $catItem->stock_quantity !== null) {
+                    $newQty = max(0, $catItem->stock_quantity - $resolvedQty);
+                    $catItem->update([
+                        'stock_quantity' => $newQty,
+                        'is_available' => $newQty > 0 ? $catItem->is_available : false,
+                    ]);
+                }
+            }
+
+            if ($resolvedPostId) {
+                $igPost = InstagramPost::where('company_id', $company->id)->lockForUpdate()->find($resolvedPostId);
+                if ($igPost) {
+                    $igPost->update([
+                        'orders_count' => $igPost->orders_count + 1,
+                        'orders_revenue' => round((float) $igPost->orders_revenue + (float) ($catalogEstimate['total'] ?? 0), 2),
+                    ]);
+                }
+            }
+
+            return $order;
+        });
 
         SystemNotification::create([
             'company_id' => $company->id,
@@ -3833,6 +4214,9 @@ class AiChatService
      */
     protected function detectHumanHandoffRequest(string $message): bool
     {
+        if (trim($message) === 'HUMAN_HANDOFF') {
+            return true;
+        }
         $norm = $this->normalizeArabic($message);
         $lower = mb_strtolower(trim($message));
 

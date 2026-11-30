@@ -2472,9 +2472,13 @@ class AiChatService
         ]);
 
         unset($contextData['complaint_draft']);
+        $isCleanCustomerName = $customerName !== 'عميل'
+            && mb_strlen($customerName) <= 45
+            && !preg_match('/(شكوى|شكوي|مشكلة|مشكله|تأخر|تاخر|المفروض|تردون|تذكير|حجز|موعد|\?|؟)/u', $customerName);
+
         $contextData['last_intent'] = 'complaint_created';
         $conversation->update([
-            'customer_name' => $customerName !== 'عميل' ? $customerName : $conversation->customer_name,
+            'customer_name' => $isCleanCustomerName ? $customerName : $conversation->customer_name,
             'conversation_state' => 'browsing',
             'context_data' => $contextData,
         ]);

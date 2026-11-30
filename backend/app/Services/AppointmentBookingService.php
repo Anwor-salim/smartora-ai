@@ -616,7 +616,16 @@ class AppointmentBookingService
             $approvalMode = (string) ($company->settings['booking_approval_mode'] ?? 'reception_approval');
             $initialStatus = ($hasDeposit || $approvalMode !== 'auto_confirm') ? 'pending' : 'approved';
 
-            $resolvedName = $customerName ?: $this->extractNameFromFormData($formData) ?: $conversation->customer_name;
+            $fallbackConvName = trim((string) $conversation->customer_name);
+            if (
+                $fallbackConvName === ''
+                || mb_strlen($fallbackConvName) > 50
+                || preg_match('/(شكوى|شكوي|مشكلة|مشكله|تأخر|تاخر|المفروض|تردون|تذكير|\?|؟)/u', $fallbackConvName)
+            ) {
+                $fallbackConvName = 'عميل ' . $conversation->customer_phone;
+            }
+
+            $resolvedName = $customerName ?: $this->extractNameFromFormData($formData) ?: $fallbackConvName;
             if ($resolvedName && $resolvedName !== $conversation->customer_name && str_starts_with((string) $conversation->customer_name, 'عميل ')) {
                 $conversation->update(['customer_name' => $resolvedName]);
             }

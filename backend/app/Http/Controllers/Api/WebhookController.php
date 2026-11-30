@@ -243,6 +243,12 @@ class WebhookController extends Controller
         }
 
         $payload = $request->all();
+        Log::info('Instagram webhook received', [
+            'company_param' => $company,
+            'object' => $payload['object'] ?? null,
+            'entries' => count($payload['entry'] ?? []),
+        ]);
+
         if (($payload['object'] ?? null) !== 'instagram') {
             return response()->json(['status' => 'ignored'], 200);
         }
@@ -480,21 +486,31 @@ class WebhookController extends Controller
      */
     protected function resolveInstagramCompany(?string $companyIdentifier, string $recipientId, string $entryId): ?Company
     {
+        $ids = array_values(array_unique(array_filter([$recipientId, $entryId])));
+
+        $byParam = null;
         if ($companyIdentifier) {
             $byParam = Company::where('id', $companyIdentifier)
                 ->orWhere('slug', $companyIdentifier)
                 ->first();
-            if ($byParam) {
-                return $byParam;
+
+            // Prefer the URL-specified company when it is actively connected and owns (or doesn't conflict with) this IG ID
+            if ($byParam && $byParam->isInstagramConnected()) {
+                if (empty($ids) || in_array((string) $byParam->instagram_account_id, $ids, true)) {
+                    return $byParam;
+                }
             }
         }
 
-        $ids = array_values(array_unique(array_filter([$recipientId, $entryId])));
+        // Otherwise match by the actual Instagram Account ID from Meta payload (handles moved accounts cleanly)
         if (!empty($ids)) {
-            return Company::whereIn('instagram_account_id', $ids)->first();
+            $byIgId = Company::whereIn('instagram_account_id', $ids)->first();
+            if ($byIgId) {
+                return $byIgId;
+            }
         }
 
-        return null;
+        return $byParam;
     }
 
     /**

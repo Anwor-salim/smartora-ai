@@ -1056,11 +1056,44 @@ class CompanyChannelsController extends Controller
 
         $file = $request->file('file');
         $ext  = strtolower($file->getClientOriginalExtension());
+        $mime = strtolower((string) $file->getMimeType());
+        $filename = Str::uuid();
+
+        // Meta Instagram Content Publishing API requires JPEG for images (rejects PNG/WebP with "The image format is not supported").
+        if (str_starts_with($mime, 'image/') && !in_array($ext, ['jpg', 'jpeg'], true) && function_exists('imagecreatefromstring')) {
+            $raw = file_get_contents($file->getRealPath());
+            $srcImg = $raw !== false ? @imagecreatefromstring($raw) : false;
+            if ($srcImg !== false) {
+                $w = imagesx($srcImg);
+                $h = imagesy($srcImg);
+                $dstImg = imagecreatetruecolor($w, $h);
+                $white = imagecolorallocate($dstImg, 255, 255, 255);
+                imagefill($dstImg, 0, 0, $white);
+                imagecopy($dstImg, $srcImg, 0, 0, 0, 0, $w, $h);
+                imagedestroy($srcImg);
+
+                ob_start();
+                imagejpeg($dstImg, null, 92);
+                $jpegBytes = ob_get_clean();
+                imagedestroy($dstImg);
+
+                if ($jpegBytes !== false && $jpegBytes !== '') {
+                    $relPath = "instagram-media/{$company->id}/{$filename}.jpg";
+                    \Illuminate\Support\Facades\Storage::disk('public')->put($relPath, $jpegBytes);
+                    $publicUrl = rtrim(config('app.url'), '/') . \Illuminate\Support\Facades\Storage::url($relPath);
+
+                    return response()->json([
+                        'message' => 'تم رفع الصورة وتحويلها إلى JPEG بنجاح',
+                        'url'     => $publicUrl,
+                    ]);
+                }
+            }
+        }
 
         // Store under company-scoped folder, publicly accessible
         $path = $file->storeAs(
             "instagram-media/{$company->id}",
-            Str::uuid() . '.' . $ext,
+            $filename . '.' . $ext,
             'public'
         );
 

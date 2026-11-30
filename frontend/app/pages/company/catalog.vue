@@ -508,15 +508,63 @@
           </button>
         </div>
 
+        <!-- Media URLs: upload from file, paste image, or type URL -->
         <div>
-          <label class="mb-1 block text-xs font-extrabold text-slate-700">روابط الصور (رابط في كل سطر)</label>
-          <textarea
-            v-model="publishForm.media_text"
-            rows="2"
-            dir="ltr"
-            placeholder="https://..."
-            class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
-          ></textarea>
+          <div class="mb-1 flex items-center justify-between gap-2">
+            <label class="text-xs font-extrabold text-slate-700">صور المنشور</label>
+            <label
+              class="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-black text-slate-700 hover:bg-slate-200"
+              :class="{ 'opacity-60 pointer-events-none': uploadingMediaFile }"
+            >
+              <ImagePlus class="h-3.5 w-3.5" />
+              <span>{{ uploadingMediaFile ? 'جاري الرفع...' : 'رفع من الملفات' }}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
+                multiple
+                class="hidden"
+                @change="onPublishMediaFilePick"
+              />
+            </label>
+          </div>
+
+          <!-- Paste zone + URL textarea -->
+          <div
+            class="relative w-full rounded-xl border-2 border-dashed border-gray-200 bg-gray-50 transition-colors"
+            :class="{ 'border-emerald-400 bg-emerald-50': mediaPasteHover }"
+            @dragover.prevent="mediaPasteHover = true"
+            @dragleave="mediaPasteHover = false"
+            @drop.prevent="onPublishMediaDrop"
+            @paste.capture="onPublishMediaPaste"
+          >
+            <textarea
+              v-model="publishForm.media_text"
+              rows="3"
+              dir="ltr"
+              placeholder="الصق رابطاً (https://...) أو اسحب صورة هنا أو استخدم زر الرفع أعلاه"
+              class="w-full rounded-xl bg-transparent px-3 py-2 text-xs focus:outline-none"
+              @paste.stop="onPublishMediaPaste"
+            ></textarea>
+            <div v-if="mediaPasteHover" class="pointer-events-none absolute inset-0 flex items-center justify-center rounded-xl text-xs font-black text-emerald-700">
+              أفلت الملف هنا لرفعه
+            </div>
+          </div>
+
+          <!-- Thumbnail strip -->
+          <div v-if="publishMediaPreviews.length" class="mt-2 flex flex-wrap gap-2">
+            <div
+              v-for="(thumb, i) in publishMediaPreviews"
+              :key="i"
+              class="group relative h-14 w-14 overflow-hidden rounded-lg border border-gray-200"
+            >
+              <img :src="thumb" class="h-full w-full object-cover" />
+              <button
+                type="button"
+                class="absolute inset-0 hidden items-center justify-center bg-black/40 text-white group-hover:flex"
+                @click="removePublishMediaPreview(i)"
+              >✕</button>
+            </div>
+          </div>
         </div>
 
         <div v-if="publishForm.post_type !== 'story'">
@@ -732,6 +780,9 @@ const publishModalOpen = ref(false)
 const publishTarget = ref<any>(null)
 const generatingCaption = ref(false)
 const publishingPost = ref(false)
+const uploadingMediaFile = ref(false)
+const mediaPasteHover = ref(false)
+const publishMediaPreviews = ref<string[]>([])
 const publishForm = ref({
   post_type: 'feed' as 'feed' | 'carousel' | 'story',
   caption: '',
@@ -927,7 +978,77 @@ const openPublishModal = (it: any) => {
     action: 'publish_now',
     scheduled_at: '',
   }
+  publishMediaPreviews.value = urls.filter(u => /\.(jpe?g|png|webp|gif)/i.test(u))
   publishModalOpen.value = true
+}
+
+/** Upload one or more picked files and append their URLs */
+const onPublishMediaFilePick = async (e: Event) => {
+  const input = e.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  if (!files.length) return
+  await uploadPublishMediaFiles(files)
+  input.value = ''
+}
+
+/** Handle drag-drop files onto the zone */
+const onPublishMediaDrop = async (e: DragEvent) => {
+  mediaPasteHover.value = false
+  const files = Array.from(e.dataTransfer?.files || [])
+  if (files.length) await uploadPublishMediaFiles(files)
+}
+
+/** Handle Ctrl+V / clipboard paste of image */
+const onPublishMediaPaste = async (e: ClipboardEvent) => {
+  const items = Array.from(e.clipboardData?.items || [])
+  const imageItems = items.filter(it => it.type.startsWith('image/'))
+  if (!imageItems.length) return // let normal text paste through
+  e.preventDefault()
+  const files = imageItems.map(it => it.getAsFile()).filter(Boolean) as File[]
+  await uploadPublishMediaFiles(files)
+}
+
+/** Core uploader — sends files one by one, appends URLs to media_text + previews */
+const uploadPublishMediaFiles = async (files: File[]) => {
+  uploadingMediaFile.value = true
+  try {
+    for (const file of files) {
+      const fd = new FormData()
+      fd.append('file', file)
+      const res = await request<any>('/company/channels/instagram/upload-media', { method: 'POST', body: fd })
+      const url: string = res.url || ''
+      if (!url) continue
+      // append to textarea
+      publishForm.value.media_text = [publishForm.value.media_text.trim(), url].filter(Boolean).join('\n')
+      // add preview thumbnail
+      publishMediaPreviews.value.push(url)
+      // auto-switch post type
+      const lines = publishForm.value.media_text.split('\n').filter(Boolean)
+      if (lines.length >= 2 && publishForm.value.post_type === 'feed') {
+        publishForm.value.post_type = 'carousel'
+      }
+    }
+    toast.success('تم رفع الصورة وإضافة رابطها')
+  } catch (err: any) {
+    toast.error('تعذر رفع الملف', extractErrorMessage(err))
+  } finally {
+    uploadingMediaFile.value = false
+  }
+}
+
+/** Remove a thumbnail and its corresponding URL line */
+const removePublishMediaPreview = (index: number) => {
+  const lines = publishForm.value.media_text.split('\n').filter(Boolean)
+  // find and remove the matching URL line
+  const url = publishMediaPreviews.value[index]
+  const lineIdx = lines.findIndex(l => l.trim() === url)
+  if (lineIdx !== -1) lines.splice(lineIdx, 1)
+  publishForm.value.media_text = lines.join('\n')
+  publishMediaPreviews.value.splice(index, 1)
+  // revert to feed if only 1 image left
+  if (lines.length <= 1 && publishForm.value.post_type === 'carousel') {
+    publishForm.value.post_type = 'feed'
+  }
 }
 
 const generateAiCaption = async () => {

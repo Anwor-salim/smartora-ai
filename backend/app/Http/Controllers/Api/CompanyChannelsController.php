@@ -1040,6 +1040,43 @@ class CompanyChannelsController extends Controller
         ));
     }
 
+    public function uploadInstagramMedia(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $request->validate([
+            'file' => 'required|file|mimes:jpeg,jpg,png,webp,mp4,mov|max:51200', // 50 MB
+        ]);
+
+        $file = $request->file('file');
+        $ext  = strtolower($file->getClientOriginalExtension());
+
+        // Store under company-scoped folder, publicly accessible
+        $path = $file->storeAs(
+            "instagram-media/{$company->id}",
+            Str::uuid() . '.' . $ext,
+            'public'
+        );
+
+        $publicUrl = \Illuminate\Support\Facades\Storage::url($path);
+
+        // Make absolute if not already
+        if (!str_starts_with($publicUrl, 'http')) {
+            $publicUrl = rtrim(config('app.url'), '/') . $publicUrl;
+        }
+
+        return response()->json([
+            'message' => 'تم رفع الملف بنجاح',
+            'url'     => $publicUrl,
+        ]);
+    }
+
     public function simulateMessengerReply(Request $request, AiChatService $aiService): JsonResponse
     {
         $company = $this->resolveCompany($request);

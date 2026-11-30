@@ -38,6 +38,9 @@ Route::post('/webhook/messenger/{company}', [WebhookController::class, 'handleMe
 // Public signed booking deposit receipt image viewer
 Route::get('/booking-receipts/{appointment}/{hash}', [CompanyController::class, 'serveBookingReceipt']);
 
+// Public media streamer (used for Instagram publishing & catalog images via /api/* proxy)
+Route::get('/public-media/{path}', [CompanyChannelsController::class, 'servePublicMedia'])->where('path', '.*');
+
 // Public read of active companies list for simulator / dropdown
 Route::get('/companies/public', function () {
     return response()->json([

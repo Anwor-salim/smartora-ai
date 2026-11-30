@@ -1073,29 +1073,69 @@ class CompanyChannelsController extends Controller
         }
 
         $request->validate([
-            'file' => 'required|file|mimes:jpeg,jpg,png,webp,mp4,mov|max:51200', // 50 MB
+            'file' => 'required|file|mimes:jpeg,jpg,png,webp,gif,mp4,mov|max:51200', // 50 MB
         ]);
 
         $file = $request->file('file');
-        $ext  = strtolower($file->getClientOriginalExtension());
+        $ext  = strtolower($file->getClientOriginalExtension() ?: 'jpg');
+        $disk = \Illuminate\Support\Facades\Storage::disk('public');
+        $dir  = "instagram-media/{$company->id}";
 
-        // Store under company-scoped folder, publicly accessible
-        $path = $file->storeAs(
-            "instagram-media/{$company->id}",
-            Str::uuid() . '.' . $ext,
-            'public'
-        );
+        // Meta Instagram Publishing API only accepts baseline JPEG for photos (PNG/WebP fail with "The image format is not supported").
+        $isImage = in_array($ext, ['jpeg', 'jpg', 'png', 'webp', 'gif'], true)
+            || str_starts_with((string) $file->getMimeType(), 'image/');
 
-        $publicUrl = \Illuminate\Support\Facades\Storage::url($path);
+        $path = null;
+        if ($isImage && function_exists('imagecreatefromstring') && function_exists('imagejpeg')) {
+            $raw = @file_get_contents($file->getRealPath());
+            $src = $raw !== false ? @imagecreatefromstring($raw) : false;
+            if ($src !== false) {
+                $w = imagesx($src);
+                $h = imagesy($src);
+                $canvas = imagecreatetruecolor($w, $h);
+                $white = imagecolorallocate($canvas, 255, 255, 255);
+                imagefill($canvas, 0, 0, $white);
+                imagecopy($canvas, $src, 0, 0, 0, 0, $w, $h);
+                ob_start();
+                imagejpeg($canvas, null, 92);
+                $jpegBytes = ob_get_clean();
+                imagedestroy($canvas);
+                imagedestroy($src);
 
-        // Make absolute if not already
-        if (!str_starts_with($publicUrl, 'http')) {
-            $publicUrl = rtrim(config('app.url'), '/') . $publicUrl;
+                if (is_string($jpegBytes) && $jpegBytes !== '') {
+                    $path = "{$dir}/" . Str::uuid() . '.jpg';
+                    $disk->put($path, $jpegBytes);
+                }
+            }
         }
+
+        if ($path === null) {
+            $path = $file->storeAs($dir, Str::uuid() . '.' . $ext, 'public');
+        }
+
+        $baseUrl = rtrim((string) (config('app.url') ?: $request->getSchemeAndHttpHost()), '/');
+        $publicUrl = "{$baseUrl}/api/public-media/{$path}";
 
         return response()->json([
             'message' => 'تم رفع الملف بنجاح',
             'url'     => $publicUrl,
+        ]);
+    }
+
+    public function servePublicMedia(string $path)
+    {
+        $clean = ltrim(str_replace('\\', '/', $path), '/');
+        if ($clean === '' || str_contains($clean, '..')) {
+            abort(404);
+        }
+
+        $disk = \Illuminate\Support\Facades\Storage::disk('public');
+        if (!$disk->exists($clean)) {
+            abort(404);
+        }
+
+        return response()->file($disk->path($clean), [
+            'Cache-Control' => 'public, max-age=86400',
         ]);
     }
 

@@ -1161,7 +1161,8 @@ class CompanyModulesController extends Controller
 
         $file = $request->file('image');
         $path = $file->store("catalog/{$company->id}", 'public');
-        $url = url(Storage::disk('public')->url($path));
+        $baseUrl = rtrim((string) (config('app.url') ?: $request->getSchemeAndHttpHost()), '/');
+        $url = "{$baseUrl}/api/public-media/{$path}";
 
         if ($request->boolean('as_gallery')) {
             $gallery = is_array($item->gallery_urls) ? $item->gallery_urls : [];

@@ -99,7 +99,10 @@ class InstagramPublishingService
             return ['ok' => false, 'error' => $msg];
         }
 
-        $mediaUrls = array_values(array_filter(array_map('trim', (array) ($post->media_urls ?? []))));
+        $mediaUrls = array_values(array_filter(array_map(
+            fn ($u) => $this->preparePublicMediaUrlForInstagram(trim((string) $u)),
+            (array) ($post->media_urls ?? [])
+        )));
         if (empty($mediaUrls)) {
             $msg = 'يجب إرفاق صورة واحدة على الأقل بصيغة رابط HTTPS صالح للنشر على انستقرام.';
             $post->update(['status' => 'failed', 'error_message' => $msg]);
@@ -214,5 +217,61 @@ class InstagramPublishingService
         }
 
         return ['ok' => true, 'imported' => $imported];
+    }
+
+    /**
+     * Rewrite local /storage/... URLs to /api/public-media/... (served by Laravel behind /api/*)
+     * and convert PNG/WebP local images to baseline JPEG for Meta Graph API compatibility.
+     */
+    protected function preparePublicMediaUrlForInstagram(string $url): string
+    {
+        if ($url === '') {
+            return '';
+        }
+
+        $parsedPath = (string) (parse_url($url, PHP_URL_PATH) ?? '');
+        $relPath = null;
+        if (str_starts_with($parsedPath, '/storage/')) {
+            $relPath = ltrim(substr($parsedPath, strlen('/storage/')), '/');
+        } elseif (str_starts_with($parsedPath, '/api/public-media/')) {
+            $relPath = ltrim(substr($parsedPath, strlen('/api/public-media/')), '/');
+        }
+
+        if ($relPath === null || $relPath === '' || str_contains($relPath, '..')) {
+            return $url;
+        }
+
+        $disk = \Illuminate\Support\Facades\Storage::disk('public');
+        if (!$disk->exists($relPath)) {
+            return $url;
+        }
+
+        $ext = strtolower(pathinfo($relPath, PATHINFO_EXTENSION));
+        if (in_array($ext, ['png', 'webp', 'gif'], true) && function_exists('imagecreatefromstring') && function_exists('imagejpeg')) {
+            $raw = $disk->get($relPath);
+            $src = @imagecreatefromstring($raw);
+            if ($src !== false) {
+                $w = imagesx($src);
+                $h = imagesy($src);
+                $canvas = imagecreatetruecolor($w, $h);
+                $white = imagecolorallocate($canvas, 255, 255, 255);
+                imagefill($canvas, 0, 0, $white);
+                imagecopy($canvas, $src, 0, 0, 0, 0, $w, $h);
+                ob_start();
+                imagejpeg($canvas, null, 92);
+                $jpegBytes = ob_get_clean();
+                imagedestroy($canvas);
+                imagedestroy($src);
+
+                if (is_string($jpegBytes) && $jpegBytes !== '') {
+                    $jpgRel = preg_replace('/\.(png|webp|gif)$/i', '.jpg', $relPath);
+                    $disk->put($jpgRel, $jpegBytes);
+                    $relPath = $jpgRel;
+                }
+            }
+        }
+
+        $baseUrl = rtrim((string) config('app.url'), '/');
+        return $baseUrl !== '' ? "{$baseUrl}/api/public-media/{$relPath}" : $url;
     }
 }

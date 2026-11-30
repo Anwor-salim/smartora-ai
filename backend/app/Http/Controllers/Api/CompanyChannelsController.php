@@ -85,8 +85,8 @@ class CompanyChannelsController extends Controller
 
                     $numberBelongsToAnother = $connectedPhone
                         && Company::where('id', '!=', $company->id)
-                            ->where('whatsapp_number', $connectedPhone)
-                            ->exists();
+                        ->where('whatsapp_number', $connectedPhone)
+                        ->exists();
 
                     if ($connectedPhone && !$numberBelongsToAnother) {
                         $updateData['whatsapp_number'] = $connectedPhone;
@@ -644,9 +644,9 @@ class CompanyChannelsController extends Controller
 
         $catalogItems = $company->hasModule('catalog')
             ? CatalogItem::where('company_id', $company->id)
-                ->orderBy('sort_order')
-                ->orderBy('id')
-                ->get(['id', 'name', 'category', 'price', 'currency', 'image_url', 'gallery_urls', 'is_available', 'stock_quantity'])
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get(['id', 'name', 'category', 'price', 'currency', 'image_url', 'gallery_urls', 'is_available', 'stock_quantity'])
             : collect();
 
         return response()->json([
@@ -853,7 +853,7 @@ class CompanyChannelsController extends Controller
         $totalRevenue = round((float) $posts->sum('orders_revenue'), 2);
         $totalEngagements = $totalComments + $totalDm;
 
-        $topPosts = $posts->sortByDesc(fn (InstagramPost $p) => ($p->orders_revenue * 1000) + $p->comments_count + $p->dm_inquiries_count)
+        $topPosts = $posts->sortByDesc(fn(InstagramPost $p) => ($p->orders_revenue * 1000) + $p->comments_count + $p->dm_inquiries_count)
             ->take(20)
             ->values()
             ->map(function (InstagramPost $p) {
@@ -1040,6 +1040,28 @@ class CompanyChannelsController extends Controller
         ));
     }
 
+    public function resubscribeInstagramWebhook(Request $request, InstagramService $igService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        if (!$company->isInstagramConnected()) {
+            return response()->json(['message' => 'الحساب غير متصل. يرجى إتمام الربط أولاً.'], 422);
+        }
+
+        $result = $igService->resubscribeWebhook($company);
+
+        return response()->json(array_merge(
+            ['message' => $result['success'] ? '✅ تم تجديد اشتراك Webhook — البوت سيرد الآن على الرسائل' : ('⚠️ فشل الاشتراك: ' . ($result['error'] ?? 'خطأ غير معروف'))],
+            $this->buildInstagramPayload($company->fresh(), $igService)
+        ), $result['success'] ? 200 : 422);
+    }
+
     public function uploadInstagramMedia(Request $request): JsonResponse
     {
         $company = $this->resolveCompany($request);
@@ -1056,44 +1078,11 @@ class CompanyChannelsController extends Controller
 
         $file = $request->file('file');
         $ext  = strtolower($file->getClientOriginalExtension());
-        $mime = strtolower((string) $file->getMimeType());
-        $filename = Str::uuid();
-
-        // Meta Instagram Content Publishing API requires JPEG for images (rejects PNG/WebP with "The image format is not supported").
-        if (str_starts_with($mime, 'image/') && !in_array($ext, ['jpg', 'jpeg'], true) && function_exists('imagecreatefromstring')) {
-            $raw = file_get_contents($file->getRealPath());
-            $srcImg = $raw !== false ? @imagecreatefromstring($raw) : false;
-            if ($srcImg !== false) {
-                $w = imagesx($srcImg);
-                $h = imagesy($srcImg);
-                $dstImg = imagecreatetruecolor($w, $h);
-                $white = imagecolorallocate($dstImg, 255, 255, 255);
-                imagefill($dstImg, 0, 0, $white);
-                imagecopy($dstImg, $srcImg, 0, 0, 0, 0, $w, $h);
-                imagedestroy($srcImg);
-
-                ob_start();
-                imagejpeg($dstImg, null, 92);
-                $jpegBytes = ob_get_clean();
-                imagedestroy($dstImg);
-
-                if ($jpegBytes !== false && $jpegBytes !== '') {
-                    $relPath = "instagram-media/{$company->id}/{$filename}.jpg";
-                    \Illuminate\Support\Facades\Storage::disk('public')->put($relPath, $jpegBytes);
-                    $publicUrl = rtrim(config('app.url'), '/') . \Illuminate\Support\Facades\Storage::url($relPath);
-
-                    return response()->json([
-                        'message' => 'تم رفع الصورة وتحويلها إلى JPEG بنجاح',
-                        'url'     => $publicUrl,
-                    ]);
-                }
-            }
-        }
 
         // Store under company-scoped folder, publicly accessible
         $path = $file->storeAs(
             "instagram-media/{$company->id}",
-            $filename . '.' . $ext,
+            Str::uuid() . '.' . $ext,
             'public'
         );
 
@@ -1137,5 +1126,4 @@ class CompanyChannelsController extends Controller
             'engine' => $res['engine'] ?? null,
         ]);
     }
-
 }

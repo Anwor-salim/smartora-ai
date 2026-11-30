@@ -486,7 +486,7 @@ class InstagramService
                 Http::timeout(10)
                     ->withToken($accessToken)
                     ->post("https://graph.facebook.com/{$this->apiVersion}/{$accountId}/subscribed_apps", [
-                        'subscribed_fields' => 'messages,comments',
+                        'subscribed_fields' => 'messages,messaging_postbacks,messaging_seen,message_reactions,comments',
                     ]);
             } catch (\Throwable $e) {
                 Log::warning("Instagram subscribed_apps best-effort skipped for {$accountId}: " . $e->getMessage());
@@ -499,6 +499,40 @@ class InstagramService
                 'username' => $username,
                 'name' => $name,
             ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Re-subscribe webhook fields for an already-connected Instagram account.
+     * Call this after OAuth to ensure messages/comments events are routed.
+     */
+    public function resubscribeWebhook(Company $company): array
+    {
+        $accountId   = trim((string) $company->instagram_account_id);
+        $accessToken = trim((string) $company->instagram_access_token);
+
+        if ($accountId === '' || $accessToken === '') {
+            return ['success' => false, 'error' => 'بيانات الربط غير مكتملة'];
+        }
+
+        try {
+            $resp = Http::timeout(15)
+                ->withToken($accessToken)
+                ->post("https://graph.facebook.com/{$this->apiVersion}/{$accountId}/subscribed_apps", [
+                    'subscribed_fields' => 'messages,messaging_postbacks,messaging_seen,message_reactions,comments',
+                ]);
+
+            $body = $resp->json();
+            Log::info("Instagram resubscribeWebhook for company {$company->id}: ", $body);
+
+            if ($resp->successful() && !empty($body['success'])) {
+                return ['success' => true, 'message' => 'تم تجديد اشتراك Webhook بنجاح ✅'];
+            }
+
+            $errMsg = $body['error']['message'] ?? $resp->body();
+            return ['success' => false, 'error' => $errMsg];
         } catch (\Throwable $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }

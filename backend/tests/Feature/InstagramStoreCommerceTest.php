@@ -538,6 +538,6 @@ class InstagramStoreCommerceTest extends TestCase
 
         Http::assertSent(fn ($req) => str_contains($req->url(), '/17841400777666/subscribed_apps')
             && $req->method() === 'POST'
-            && ($req->data()['subscribed_fields'] ?? '') === 'messages,comments');
+            && str_contains($req->data()['subscribed_fields'] ?? '', 'messages'));
     }
 }

@@ -213,6 +213,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/instagram/posts', [CompanyChannelsController::class, 'createInstagramPost']);
             Route::post('/instagram/posts/import', [CompanyChannelsController::class, 'importInstagramPosts']);
             Route::post('/instagram/upload-media', [CompanyChannelsController::class, 'uploadInstagramMedia']);
+            Route::post('/instagram/resubscribe', [CompanyChannelsController::class, 'resubscribeInstagramWebhook']);
             Route::post('/instagram/posts/{id}/publish', [CompanyChannelsController::class, 'publishInstagramPostNow']);
             Route::put('/instagram/posts/{id}/link-product', [CompanyChannelsController::class, 'linkInstagramPostProduct']);
             Route::delete('/instagram/posts/{id}', [CompanyChannelsController::class, 'deleteInstagramPost']);

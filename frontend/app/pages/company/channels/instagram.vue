@@ -97,6 +97,15 @@
           <button v-if="state.connection_status === 'connected'" type="button" class="rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-600" @click="disconnect">
             فصل الحساب
           </button>
+          <button
+            v-if="state.connection_status === 'connected'"
+            type="button"
+            :disabled="resubscribing"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-60"
+            @click="resubscribeWebhook"
+          >
+            <span>{{ resubscribing ? 'جاري التجديد...' : '🔁 تجديد اشتراك Webhook' }}</span>
+          </button>
         </div>
       </div>
 
@@ -408,6 +417,7 @@ const toast = useToast()
 
 const activeTab = ref<'connect' | 'posts' | 'analytics'>('connect')
 const loading = ref(true)
+const resubscribing = ref(false)
 const state = ref<any>({})
 const credForm = ref({ instagram_account_id: '', instagram_username: '', instagram_access_token: '', instagram_verify_token: '' })
 const commentForm = ref({ comment_reply_enabled: false, comment_keywords: '', comment_public_reply: '' })
@@ -496,6 +506,19 @@ const disconnect = async () => {
     toast.warning(res.message)
   } catch (err: any) {
     toast.error('تعذر الفصل', extractErrorMessage(err))
+  }
+}
+
+const resubscribeWebhook = async () => {
+  resubscribing.value = true
+  try {
+    const res = await request<any>('/company/channels/instagram/resubscribe', { method: 'POST' })
+    applyPayload(res)
+    toast.success(res.message)
+  } catch (err: any) {
+    toast.error('فشل تجديد الاشتراك', extractErrorMessage(err))
+  } finally {
+    resubscribing.value = false
   }
 }
 

@@ -109,7 +109,7 @@ class AiChatService
         // Determine if this is a fresh session before persisting the new incoming message
         $hasPriorBotReply = $conversation->messages()
             ->where('sender', 'bot')
-            ->when($knowledgeCutoffMsgId > 0, fn ($q) => $q->where('id', '>', $knowledgeCutoffMsgId))
+            ->when($knowledgeCutoffMsgId > 0, fn($q) => $q->where('id', '>', $knowledgeCutoffMsgId))
             ->exists();
         $isSessionStart = $isNewCustomer
             || !$hasPriorBotReply
@@ -592,6 +592,23 @@ class AiChatService
             ];
         }
 
+        // Registration open/closed time window gate
+        $windowStatus = $bookingService->getRegistrationWindowStatus($company);
+        if (!$windowStatus['open'] && (!$hasActiveDraft || ($windowStatus['reason'] ?? '') === 'force_closed')) {
+            unset($contextData['booking_draft']);
+            $contextData['last_intent'] = 'booking_window_closed';
+            $conversation->update([
+                'conversation_state' => 'browsing',
+                'context_data' => $contextData,
+            ]);
+
+            return [
+                'reply' => (string) $windowStatus['message'],
+                'conversation_state' => 'browsing',
+                'intent' => 'booking_window_closed',
+            ];
+        }
+
         // Load dynamic columns from Google Sheet (or structured BookingSettings)
         $bookingCfg = BookingSettings::forCompany($company);
         $depositCfg = $bookingCfg['deposit'];
@@ -605,6 +622,10 @@ class AiChatService
                 'parsed_date' => null,
                 'parsed_time' => null,
                 'suggested_date' => null,
+                'doctor_name' => null,
+                'clinic_specialty' => null,
+                'shift' => null,
+                'doctor_slot_capacity' => null,
                 'last_asked_field' => null,
                 'awaiting_deposit' => false,
                 'missed_turns' => 0,
@@ -735,6 +756,27 @@ class AiChatService
             $newlyParsedDate = null;
             $handledSuggestedDate = false;
 
+            if ($bookingService->isDoctorScheduleEnabled($company)) {
+                $docHandled = $this->handleWeeklyDoctorSlotStep(
+                    $company,
+                    $conversation,
+                    $bookingService,
+                    $incomingMessage,
+                    $rawTrim,
+                    $normMsg,
+                    $customerFields,
+                    $draft,
+                    $contextData,
+                    $tz,
+                    $hasActiveDraft
+                );
+                if ($docHandled['reply'] !== null) {
+                    return $docHandled['reply'];
+                }
+                $draft = $docHandled['draft'];
+                $contextData = $docHandled['context_data'];
+            }
+
             // Handle affirmative/negative reply to a suggested rollover date
             if (!empty($draft['suggested_date'])) {
                 if (preg_match('/^(نعم|ايوه|ايه|اي|تمام|موافق|طيب|سجلني|سجل|اوكي|اوك|مناسب|yes|ok|sure)$/ui', $normMsg)) {
@@ -795,16 +837,19 @@ class AiChatService
             // Validate date capacity & auto-rollover if a date was provided in this message
             if ($newlyParsedDate !== null) {
                 $remaining = $bookingService->getRemainingSlots($company, $newlyParsedDate);
+                $horizonRange = $bookingService->getAllowedBookingDateRange($company);
+                $isOutsideHorizon = ($horizonRange['mode'] ?? 'unlimited') !== 'unlimited'
+                    && !$bookingService->isDateWithinHorizon($company, $newlyParsedDate);
                 $requestedDay = $bookingService->arabicDayName($newlyParsedDate);
                 $requestedDateStr = $newlyParsedDate->toDateString();
 
-                if ($remaining <= 0) {
+                if ($remaining <= 0 || $isOutsideHorizon) {
                     $isPastDate = $bookingService->isPastDate($company, $newlyParsedDate);
                     $isSameDayBlocked = $bookingService->isSameDayBlocked($company, $newlyParsedDate);
-                    $isBeyondCurrentWeek = $bookingService->isDateBeyondCurrentWeek($company, $newlyParsedDate);
+                    $isBeyondCurrentWeek = $isOutsideHorizon || $bookingService->isDateBeyondCurrentWeek($company, $newlyParsedDate);
                     $isWorking = $bookingService->isWorkingDay($company, $newlyParsedDate);
                     $next = ($isPastDate || $isSameDayBlocked || $isBeyondCurrentWeek)
-                        ? $bookingService->findNextAvailableDate($company, Carbon::now($tz)->startOfDay())
+                        ? $bookingService->findNextAvailableDate($company, $horizonRange['min_date'] ?? Carbon::now($tz)->startOfDay())
                         : $bookingService->findNextAvailableDate($company, $newlyParsedDate->copy()->addDay());
 
                     $draft['parsed_date'] = null;
@@ -891,10 +936,10 @@ class AiChatService
                         $skippedFullNote = '';
                         $fullSkipped = array_values(array_filter(
                             $next['skipped_days'] ?? [],
-                            fn ($d) => ($d['reason'] ?? '') === 'full'
+                            fn($d) => ($d['reason'] ?? '') === 'full'
                         ));
                         if (!empty($fullSkipped)) {
-                            $names = array_map(fn ($d) => "{$d['day']} ({$d['date']})", array_slice($fullSkipped, 0, 3));
+                            $names = array_map(fn($d) => "{$d['day']} ({$d['date']})", array_slice($fullSkipped, 0, 3));
                             $skippedFullNote = ' (وكذلك ' . implode(' و ', $names) . ' مكتمل)';
                         }
 
@@ -1000,7 +1045,7 @@ class AiChatService
 
                     return "• **{$f['label']}**{$hint}";
                 }, $missingFields);
-                if ($needsDate && empty(array_filter($missingFields, fn ($f) => $f['type'] === 'date'))) {
+                if ($needsDate && empty(array_filter($missingFields, fn($f) => $f['type'] === 'date'))) {
                     $missingLabels[] = '• **اليوم أو التاريخ المناسب**';
                 }
 
@@ -1086,6 +1131,13 @@ class AiChatService
             }
         }
 
+        $doctorSlotPayload = (!empty($draft['doctor_name']) && !empty($draft['shift'])) ? [
+            'doctor_name' => $draft['doctor_name'],
+            'clinic_specialty' => $draft['clinic_specialty'] ?? '',
+            'shift' => $draft['shift'],
+            'capacity' => $draft['doctor_slot_capacity'] ?? null,
+        ] : null;
+
         $createRes = $bookingService->createAppointment(
             $company,
             $conversation,
@@ -1093,10 +1145,45 @@ class AiChatService
             $targetDate,
             $timeVal,
             $nameVal,
-            $depositPayload
+            $depositPayload,
+            $doctorSlotPayload
         );
 
         if (!$createRes['ok']) {
+            if (($createRes['reason'] ?? '') === 'doctor_slot_full') {
+                $draft['parsed_date'] = null;
+                $draft['shift'] = null;
+                $draft['parsed_time'] = null;
+                $draft['doctor_slot_capacity'] = null;
+                $contextData['booking_draft'] = $draft;
+                $conversation->update([
+                    'conversation_state' => 'booking',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => "نعتذر، اكتمل العدد في فترة **{$draft['doctor_name']}** المختارة للتو. يرجى إرسال اسم الطبيب أو رقم موعد آخر متاح.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_doctor_slot_full',
+                ];
+            }
+
+            if (($createRes['reason'] ?? '') === 'outside_horizon') {
+                $maxStr = isset($createRes['max_date']) ? $createRes['max_date']->toDateString() : '';
+                $draft['parsed_date'] = null;
+                $contextData['booking_draft'] = $draft;
+                $conversation->update([
+                    'conversation_state' => 'booking',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => 'نعتذر، الحجز متاح فقط ضمن نطاق الأسبوع الحالي المسموح به' . ($maxStr ? " (حتى {$maxStr})" : '') . '. يرجى اختيار موعد ضمن الفترة المتاحة.',
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_outside_horizon',
+                ];
+            }
+
             if (($createRes['reason'] ?? '') === 'day_full') {
                 $next = $createRes['next_available'] ?? null;
                 $draft['parsed_date'] = null;
@@ -1144,9 +1231,16 @@ class AiChatService
         $dayName = $bookingService->arabicDayName($targetDate);
         $summaryLines = [
             "• رقم الطلب: **{$appointment->booking_code}**",
-            "• اليوم والتاريخ: **{$dayName} ({$targetDate->toDateString()})**",
-            "• رقم الدور: **#{$appointment->queue_number}**",
         ];
+        if ($appointment->doctor_name) {
+            $summaryLines[] = "• الطبيب / العيادة: **{$appointment->doctor_name}**"
+                . ($appointment->clinic_specialty ? " ({$appointment->clinic_specialty})" : '');
+        }
+        if ($appointment->shiftLabelArabic()) {
+            $summaryLines[] = "• الفترة: **{$appointment->shiftLabelArabic()}**";
+        }
+        $summaryLines[] = "• اليوم والتاريخ: **{$dayName} ({$targetDate->toDateString()})**";
+        $summaryLines[] = "• رقم الدور: **#{$appointment->queue_number}**";
         foreach ($draft['collected'] as $k => $v) {
             if (!preg_match('/(تاريخ|يوم|date|day)/u', $this->normalizeArabic((string) $k))) {
                 $summaryLines[] = "• {$k}: **{$v}**";
@@ -1169,6 +1263,300 @@ class AiChatService
     }
 
     /**
+     * Guide customer through doctor & weekly morning/evening shift selection when schedule mode is active.
+     */
+    protected function handleWeeklyDoctorSlotStep(
+        Company $company,
+        Conversation $conversation,
+        AppointmentBookingService $bookingService,
+        string $incomingMessage,
+        string $rawTrim,
+        string $normMsg,
+        array $customerFields,
+        array $draft,
+        array $contextData,
+        string $tz,
+        bool $hasActiveDraft
+    ): array {
+        if (!empty($draft['doctor_name']) && !empty($draft['parsed_date']) && !empty($draft['shift'])) {
+            if (preg_match('/(تغيير|غير|تبديل)\s+(?:الدكتور|الطبيب|الموعد|الفتر[ةه]|العياد[ةه])/u', $normMsg)) {
+                $draft['doctor_name'] = null;
+                $draft['clinic_specialty'] = null;
+                $draft['parsed_date'] = null;
+                $draft['shift'] = null;
+                $draft['parsed_time'] = null;
+                $draft['doctor_slot_capacity'] = null;
+            } else {
+                return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+            }
+        }
+
+        $doctors = $bookingService->getActiveDoctors($company);
+        $justSelectedDoctorByNumber = false;
+        $trimmedDigits = strtr($rawTrim, [
+            '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+            '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+        ]);
+        $isPureNumber = (bool) preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', trim($trimmedDigits));
+
+        // Phase A: select doctor if not selected yet
+        if (empty($draft['doctor_name'])) {
+            $matchedDoc = $bookingService->matchDoctorFromMessage($company, $incomingMessage);
+            if (!$matchedDoc) {
+                $docLines = [];
+                foreach ($doctors as $idx => $doc) {
+                    $num = $idx + 1;
+                    $spec = !empty($doc['specialty']) ? " — _{$doc['specialty']}_" : '';
+                    $docLines[] = "{$num}. **{$doc['name']}**{$spec}";
+                }
+
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+                $contextData['last_intent'] = 'booking_select_doctor';
+                $conversation->update([
+                    'conversation_state' => 'booking',
+                    'context_data' => $contextData,
+                ]);
+
+                $range = $bookingService->getAllowedBookingDateRange($company);
+                $horizonNote = ($range['mode'] ?? '') === 'current_week_sat_thu' && !empty($range['week_end'])
+                    ? "\n🗓️ *(الحجز متاح لأسبوع العيادات الحالي فقط حتى {$bookingService->arabicDayName($range['week_end'])} {$range['week_end']->toDateString()})*\n"
+                    : "\n";
+
+                return [
+                    'reply' => [
+                        'reply' => "أهلاً بك في خدمة حجز العيادات في **{$company->name}**!{$horizonNote}\n"
+                            . "يرجى اختيار الطبيب المطلوب بإرسال **رقمه أو اسمه**:\n"
+                            . implode("\n", $docLines),
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_select_doctor',
+                    ],
+                    'draft' => $draft,
+                    'context_data' => $contextData,
+                ];
+            }
+
+            $draft['doctor_name'] = $matchedDoc['name'];
+            $draft['clinic_specialty'] = $matchedDoc['specialty'] ?? '';
+            $justSelectedDoctorByNumber = $isPureNumber;
+        } elseif (!$isPureNumber) {
+            // Allow switching doctor if customer explicitly names a different active doctor
+            $switchedDoc = $bookingService->matchDoctorFromMessage($company, $incomingMessage);
+            if ($switchedDoc && $switchedDoc['name'] !== $draft['doctor_name']) {
+                $draft['doctor_name'] = $switchedDoc['name'];
+                $draft['clinic_specialty'] = $switchedDoc['specialty'] ?? '';
+                $draft['parsed_date'] = null;
+                $draft['shift'] = null;
+                $draft['parsed_time'] = null;
+                $draft['doctor_slot_capacity'] = null;
+            }
+        }
+
+        // Phase B: resolve doctor object & pick available weekly shift slot
+        $selectedDoc = null;
+        foreach ($doctors as $doc) {
+            if ($doc['name'] === $draft['doctor_name']) {
+                $selectedDoc = $doc;
+                break;
+            }
+        }
+        if (!$selectedDoc) {
+            $draft['doctor_name'] = null;
+            return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+        }
+
+        $availableSlots = $bookingService->getAvailableSlotsForDoctor($company, $selectedDoc, null, true);
+        $allSlots = $bookingService->getAvailableSlotsForDoctor($company, $selectedDoc, null, false);
+
+        if (empty($availableSlots)) {
+            $docName = $selectedDoc['name'];
+            $draft['doctor_name'] = null;
+            $draft['clinic_specialty'] = null;
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['booking_draft'] = $draft;
+            $conversation->update([
+                'conversation_state' => 'booking',
+                'context_data' => $contextData,
+            ]);
+
+            return [
+                'reply' => [
+                    'reply' => "نعتذر، اكتملت جميع المواعيد المتاحة للطبيب **{$docName}** خلال الأسبوع الحالي.\nيمكنك إرسال اسم طبيب آخر لحجز موعد بديل أو إلغاء الحجز.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_doctor_full',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
+        }
+
+        $matchedSlot = null;
+
+        // 1. Numeric slot choice (only if number was NOT just used to select the doctor in this same turn)
+        if (!$justSelectedDoctorByNumber && preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', trim($trimmedDigits), $sm)) {
+            $slotIdx = (int) $sm[1] - 1;
+            if ($slotIdx >= 0 && isset($availableSlots[$slotIdx])) {
+                $matchedSlot = $availableSlots[$slotIdx];
+            }
+        }
+
+        // 2. Date/weekday + shift matching
+        $parsedDt = $bookingService->parseArabicDate($rawTrim, $tz);
+        $parsedShift = $bookingService->parseShiftFromMessage($incomingMessage);
+        $dayKeyWordMap = [
+            'السبت' => 'sat', 'سبت' => 'sat',
+            'الاحد' => 'sun', 'احد' => 'sun',
+            'الاثنين' => 'mon', 'اثنين' => 'mon',
+            'الثلاثاء' => 'tue', 'ثلاثاء' => 'tue',
+            'الاربعاء' => 'wed', 'اربعاء' => 'wed',
+            'الخميس' => 'thu', 'خميس' => 'thu',
+            'الجمعه' => 'fri', 'جمعه' => 'fri',
+        ];
+        $matchedDayKey = null;
+        foreach ($dayKeyWordMap as $arWord => $dk) {
+            if (preg_match('/(?:^|\s)' . preg_quote($arWord, '/') . '(?:\s|$)/u', $normMsg)) {
+                $matchedDayKey = $dk;
+                break;
+            }
+        }
+
+        if (!$matchedSlot && $parsedDt !== null && !$bookingService->isDateWithinHorizon($company, $parsedDt)) {
+            $slotLines = $this->formatDoctorSlotsList($availableSlots);
+            $range = $bookingService->getAllowedBookingDateRange($company);
+            $maxStr = !empty($range['max_date']) ? $range['max_date']->toDateString() : '';
+
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['booking_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+            return [
+                'reply' => [
+                    'reply' => "نعتذر، التسجيل متاح لأسبوع العيادات الحالي فقط"
+                        . ($maxStr ? " (حتى **{$maxStr}**)" : '')
+                        . " ولا يمكن الحجز لتاريخ خارج هذا الأسبوع.\n\n"
+                        . "📅 المواعيد المتاحة للطبيب **{$selectedDoc['name']}** هذا الأسبوع:\n"
+                        . implode("\n", $slotLines)
+                        . "\n\nيرجى إرسال رقم الموعد المناسب:",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_outside_horizon',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
+        }
+
+        if (!$matchedSlot && ($parsedDt !== null || $matchedDayKey !== null || $parsedShift !== null)) {
+            $candidates = array_values(array_filter($availableSlots, function (array $s) use ($parsedDt, $matchedDayKey, $parsedShift) {
+                if ($parsedDt !== null && $s['date_string'] !== $parsedDt->toDateString()) {
+                    return false;
+                }
+                if ($parsedDt === null && $matchedDayKey !== null && $s['day_key'] !== $matchedDayKey) {
+                    return false;
+                }
+                if ($parsedShift !== null && $s['shift'] !== $parsedShift) {
+                    return false;
+                }
+                return true;
+            }));
+
+            if (count($candidates) === 1 && ($parsedDt !== null || $matchedDayKey !== null || count($availableSlots) === 1)) {
+                $matchedSlot = $candidates[0];
+            } elseif (count($candidates) > 1 && ($parsedDt !== null || $matchedDayKey !== null) && $parsedShift === null) {
+                $slotLines = $this->formatDoctorSlotsList($candidates);
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+                return [
+                    'reply' => [
+                        'reply' => "يتوفر للطبيب **{$selectedDoc['name']}** فترتان في هذا اليوم، أيهما تفضل؟\n"
+                            . implode("\n", $slotLines)
+                            . "\n\nيرجى إرسال **الصباحية** أو **المسائية** (أو رقم الموعد):",
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_select_shift',
+                    ],
+                    'draft' => $draft,
+                    'context_data' => $contextData,
+                ];
+            }
+        }
+
+        if ($matchedSlot !== null) {
+            $draft['parsed_date'] = $matchedSlot['date_string'];
+            $draft['shift'] = $matchedSlot['shift'];
+            $draft['parsed_time'] = $matchedSlot['default_time'];
+            $draft['doctor_slot_capacity'] = $matchedSlot['capacity'];
+
+            $formattedDate = "{$matchedSlot['arabic_day']} {$matchedSlot['date_string']}";
+            $formattedTime = "{$matchedSlot['shift_label']} ({$matchedSlot['default_time']})";
+            foreach ($customerFields as $f) {
+                if ($f['type'] === 'date') {
+                    $draft['collected'][$f['label']] = $formattedDate;
+                } elseif ($f['type'] === 'time') {
+                    $draft['collected'][$f['label']] = $formattedTime;
+                }
+            }
+
+            return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+        }
+
+        // Did customer mention a full/closed day for this doctor?
+        $fullNotice = '';
+        if ($parsedDt !== null || $matchedDayKey !== null) {
+            $matchingClosed = array_values(array_filter($allSlots, function (array $s) use ($parsedDt, $matchedDayKey, $parsedShift) {
+                if ($parsedDt !== null && $s['date_string'] !== $parsedDt->toDateString()) {
+                    return false;
+                }
+                if ($parsedDt === null && $matchedDayKey !== null && $s['day_key'] !== $matchedDayKey) {
+                    return false;
+                }
+                if ($parsedShift !== null && $s['shift'] !== $parsedShift) {
+                    return false;
+                }
+                return $s['remaining'] <= 0;
+            }));
+            $fullNotice = !empty($matchingClosed)
+                ? "⚠️ نعتذر، اكتمل العدد في هذا الموعد للطبيب **{$selectedDoc['name']}**.\n\n"
+                : "⚠️ الطبيب **{$selectedDoc['name']}** غير مناوب في اليوم/الفترة المطلوبة.\n\n";
+        }
+
+        $slotLines = $this->formatDoctorSlotsList($availableSlots);
+        $draft['updated_at'] = Carbon::now()->toIso8601String();
+        $contextData['booking_draft'] = $draft;
+        $contextData['last_intent'] = 'booking_select_slot';
+        $conversation->update([
+            'conversation_state' => 'booking',
+            'context_data' => $contextData,
+        ]);
+
+        $specNote = !empty($selectedDoc['specialty']) ? " ({$selectedDoc['specialty']})" : '';
+        return [
+            'reply' => [
+                'reply' => "{$fullNotice}👨‍⚕️ مواعيد **{$selectedDoc['name']}**{$specNote} المتاحة هذا الأسبوع:\n"
+                    . implode("\n", $slotLines)
+                    . "\n\nيرجى اختيار رقم الموعد المناسب (أو كتابة اليوم والفترة):",
+                'conversation_state' => 'booking',
+                'intent' => 'booking_select_slot',
+            ],
+            'draft' => $draft,
+            'context_data' => $contextData,
+        ];
+    }
+
+    /**
+     * Format weekly doctor slots for WhatsApp/simulator selection prompt.
+     */
+    protected function formatDoctorSlotsList(array $slots): array
+    {
+        $lines = [];
+        foreach ($slots as $idx => $s) {
+            $num = $idx + 1;
+            $lines[] = "{$num}. **{$s['arabic_day']} ({$s['date_string']})** — {$s['shift_label']} (متبقي {$s['remaining']} مقعد)";
+        }
+        return $lines;
+    }
+
+    /**
      * Build a formatted list of upcoming available booking days without disturbing an active booking draft.
      */
     protected function buildAvailableDaysReply(
@@ -1180,10 +1568,15 @@ class AiChatService
     ): array {
         $available = $bookingService->getAvailableDatesSummary($company, 7);
         $dayLabelsMap = [
-            'sat' => 'السبت', 'sun' => 'الأحد', 'mon' => 'الإثنين',
-            'tue' => 'الثلاثاء', 'wed' => 'الأربعاء', 'thu' => 'الخميس', 'fri' => 'الجمعة',
+            'sat' => 'السبت',
+            'sun' => 'الأحد',
+            'mon' => 'الإثنين',
+            'tue' => 'الثلاثاء',
+            'wed' => 'الأربعاء',
+            'thu' => 'الخميس',
+            'fri' => 'الجمعة',
         ];
-        $workingLabels = array_map(fn ($d) => $dayLabelsMap[$d] ?? $d, $bookingService->getWorkingDays($company));
+        $workingLabels = array_map(fn($d) => $dayLabelsMap[$d] ?? $d, $bookingService->getWorkingDays($company));
         $scopeNote = $bookingService->isNextWeekAllowed($company) ? 'الأسبوع الحالي والقادم' : 'الأسبوع الحالي فقط';
         $sameDayNote = $bookingService->isSameDayAllowed($company) ? '' : ' • حجز نفس اليوم مغلق';
 
@@ -1224,7 +1617,7 @@ class AiChatService
             return '';
         }
 
-        $labels = array_map(fn ($d) => "{$d['arabic_day']} ({$d['date_string']})", $days);
+        $labels = array_map(fn($d) => "{$d['arabic_day']} ({$d['date_string']})", $days);
 
         return "\n📅 الأيام المتاحة: " . implode('، ', $labels) . '.';
     }
@@ -1689,7 +2082,8 @@ class AiChatService
      */
     protected function isBookingInterruptMessage(string $rawMsg, string $normMsg): bool
     {
-        if (preg_match('/(?:الاسم|اسمي|العمر|عمري|التاريخ|اليوم|الوقت|الطلب|تفاصيل\s+الطلب|العنوان|الموضوع|التفاصيل|الاهتمام)\s*:/ui', $rawMsg)
+        if (
+            preg_match('/(?:الاسم|اسمي|العمر|عمري|التاريخ|اليوم|الوقت|الطلب|تفاصيل\s+الطلب|العنوان|الموضوع|التفاصيل|الاهتمام)\s*:/ui', $rawMsg)
             || preg_match('/(?:^|\s)(?:اسمي|عمري)\s+[^\s]/u', $normMsg)
         ) {
             return false;
@@ -1784,7 +2178,7 @@ class AiChatService
         }
 
         $rawTrim = trim($incomingMessage);
-        $asciiTrim = strtr($rawTrim, ['٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']);
+        $asciiTrim = strtr($rawTrim, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9']);
         $normMsg = $this->normalizeArabic($asciiTrim);
 
         $rating = null;
@@ -1944,10 +2338,10 @@ class AiChatService
             return ['total' => null, 'currency' => 'ر.س', 'matched' => []];
         }
 
-        $ascii = strtr($itemsText, ['٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']);
+        $ascii = strtr($itemsText, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9']);
         $normText = $this->normalizeArabic($ascii);
 
-        $sorted = $items->sortByDesc(fn (CatalogItem $it) => mb_strlen($this->normalizeArabic($it->name)));
+        $sorted = $items->sortByDesc(fn(CatalogItem $it) => mb_strlen($this->normalizeArabic($it->name)));
 
         $total = 0.0;
         $currency = (string) ($items->first()?->currency ?: 'ر.س');
@@ -2145,7 +2539,7 @@ class AiChatService
             $contextData['order_draft'] = $draft;
             $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
 
-            $bullets = implode("\n", array_map(fn ($lbl) => "• **{$lbl}**", array_values($missing)));
+            $bullets = implode("\n", array_map(fn($lbl) => "• **{$lbl}**", array_values($missing)));
             $prefix = !$hasDraft
                 ? "بكل سرور! لتسجيل طلبك لدى **{$company->name}** يرجى تزويدي بالبيانات التالية:"
                 : 'شكراً لك! يرجى تزويدي بالبيانات المتبقية لإتمام الطلب:';
@@ -2306,7 +2700,7 @@ class AiChatService
         }
 
         // Only auto-fill customer name when using default (non-customized) complaint fields
-        $hasNameField = collect($fields)->contains(fn ($f) => $f['key'] === 'customer_name');
+        $hasNameField = collect($fields)->contains(fn($f) => $f['key'] === 'customer_name');
         if (!($cfg['is_customized'] ?? false) && $hasNameField && empty($draft['values']['customer_name'])) {
             $knownName = $this->resolveKnownCustomerName($conversation);
             if ($knownName) {
@@ -2323,7 +2717,7 @@ class AiChatService
 
         $missingBefore = array_values(array_filter(
             $fields,
-            fn ($f) => trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+            fn($f) => trim((string) ($draft['values'][$f['key']] ?? '')) === ''
         ));
 
         $textToParse = ($isComplaintTrigger && $strippedTrigger !== '') ? $strippedTrigger : $rawTrim;
@@ -2340,8 +2734,8 @@ class AiChatService
                 && !$isBareTrigger
                 && mb_strlen($strippedTrigger) >= 12
             ) {
-                $hasDetailsField = collect($fields)->contains(fn ($f) => $f['key'] === 'details');
-                $hasSubjectField = collect($fields)->contains(fn ($f) => $f['key'] === 'subject');
+                $hasDetailsField = collect($fields)->contains(fn($f) => $f['key'] === 'details');
+                $hasSubjectField = collect($fields)->contains(fn($f) => $f['key'] === 'subject');
 
                 if ($hasDetailsField && empty($draft['values']['details'])) {
                     $draft['values']['details'] = $rawTrim;
@@ -2373,7 +2767,7 @@ class AiChatService
 
         $missingRequired = array_values(array_filter(
             $fields,
-            fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+            fn($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
         ));
 
         if (!empty($missingRequired)) {
@@ -2386,7 +2780,7 @@ class AiChatService
             if ($isFreshStart && $collectionMode === 'all_at_once') {
                 $draft['asked_overview'] = true;
                 $listLines = array_map(
-                    fn ($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
+                    fn($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
                     $missingRequired
                 );
                 $reply = $welcome . "\nلفتح تذكرة الشكوى، يرجى تزويدي بالمعلومات التالية:\n"
@@ -2442,7 +2836,7 @@ class AiChatService
 
         $subjectText = trim((string) ($draft['values']['subject'] ?? ''));
         if ($subjectText === '') {
-            $firstNonName = collect($customFieldsList)->first(fn ($x) => $x['key'] !== 'customer_name');
+            $firstNonName = collect($customFieldsList)->first(fn($x) => $x['key'] !== 'customer_name');
             $subjectText = mb_substr((string) ($firstNonName['value'] ?? $detailsText), 0, 80);
         }
 
@@ -2501,12 +2895,63 @@ class AiChatService
     protected function isBareComplaintIntent(string $normMsg): bool
     {
         $filler = [
-            'السلام', 'عليكم', 'مرحبا', 'اهلا', 'لو', 'سمحت', 'من', 'فضلك',
-            'كيف', 'ممكن', 'ابي', 'ابغي', 'ابغا', 'اريد', 'ودي', 'بدي', 'محتاج', 'احتاج', 'عندي',
-            'اقدم', 'تقديم', 'ارفع', 'رفع', 'اسجل', 'تسجيل', 'افتح', 'فتح', 'اعمل', 'اسوي',
-            'اشتكي', 'بشتكي', 'شكوي', 'الشكوي', 'تذكره', 'تفاصيل', 'مشكله',
-            'علي', 'الي', 'في', 'عن', 'لكم', 'عندكم', 'يا', 'هلا',
-            'complaint', 'report', 'issue', 'submit', 'open', 'ticket', 'how', 'can', 'i', 'want', 'to', 'a', 'an',
+            'السلام',
+            'عليكم',
+            'مرحبا',
+            'اهلا',
+            'لو',
+            'سمحت',
+            'من',
+            'فضلك',
+            'كيف',
+            'ممكن',
+            'ابي',
+            'ابغي',
+            'ابغا',
+            'اريد',
+            'ودي',
+            'بدي',
+            'محتاج',
+            'احتاج',
+            'عندي',
+            'اقدم',
+            'تقديم',
+            'ارفع',
+            'رفع',
+            'اسجل',
+            'تسجيل',
+            'افتح',
+            'فتح',
+            'اعمل',
+            'اسوي',
+            'اشتكي',
+            'بشتكي',
+            'شكوي',
+            'الشكوي',
+            'تذكره',
+            'تفاصيل',
+            'مشكله',
+            'علي',
+            'الي',
+            'في',
+            'عن',
+            'لكم',
+            'عندكم',
+            'يا',
+            'هلا',
+            'complaint',
+            'report',
+            'issue',
+            'submit',
+            'open',
+            'ticket',
+            'how',
+            'can',
+            'i',
+            'want',
+            'to',
+            'a',
+            'an',
         ];
 
         $tokens = preg_split('/\s+/u', trim($normMsg), -1, PREG_SPLIT_NO_EMPTY) ?: [];
@@ -2527,7 +2972,7 @@ class AiChatService
     ): array {
         $extracted = [];
         $lines = preg_split('/\r?\n/u', trim($rawMsg)) ?: [];
-        $lines = array_values(array_filter(array_map('trim', $lines), fn ($l) => $l !== ''));
+        $lines = array_values(array_filter(array_map('trim', $lines), fn($l) => $l !== ''));
 
         $synonyms = [
             'subject' => ['عنوان المشكله', 'عنوان الشكوي', 'العنوان', 'الموضوع', 'سبب الشكوي'],
@@ -2966,7 +3411,7 @@ class AiChatService
             return [];
         }
 
-        $fieldLabels = array_map(fn ($f) => $f['label'], $missingFields);
+        $fieldLabels = array_map(fn($f) => $f['label'], $missingFields);
         $prompt = "استخرج فقط القيم المصرح بها بوضوح من رسالة العميل التالية للحقول المطلوبة.\n"
             . "الحقول المطلوبة: " . json_encode($fieldLabels, JSON_UNESCAPED_UNICODE) . "\n"
             . "أعد كائن JSON فقط مفاتيحه هي أسماء الحقول الموجودة في القائمة أعلاه، واترك أي حقل غير مذكور في الرسالة غير موجود أو فارغاً بدون تخمين.\n"
@@ -3142,7 +3587,7 @@ class AiChatService
                     foreach (array_slice($matchedRows, 0, 25) as $row) {
                         unset($row['_score'], $row['_num_price']);
                         $line = '- ' . implode(' | ', array_map(
-                            fn ($k, $v) => "{$k}: {$v}",
+                            fn($k, $v) => "{$k}: {$v}",
                             array_keys($row),
                             array_values($row)
                         ));
@@ -3168,6 +3613,40 @@ class AiChatService
                     }
                 }
             }
+        }
+
+        $bookingCfg = BookingSettings::forCompany($company);
+        if (!empty($bookingCfg['schedule']['enabled']) && !empty($bookingCfg['schedule']['doctors'])) {
+            $dayLabels = BookingSettings::dayLabelsArabic();
+            $shiftLabels = BookingSettings::shiftLabelsArabic();
+            $schedLines = ['### جدول العيادات والأطباء الأسبوعي:'];
+            $win = $bookingCfg['registration_window'];
+            if (!empty($win['enabled'])) {
+                $winDays = implode('، ', array_map(fn ($d) => $dayLabels[$d] ?? $d, (array) $win['days']));
+                $schedLines[] = "- أوقات فتح التسجيل: {$winDays} من {$win['start_time']} إلى {$win['end_time']}.";
+            }
+            if (($bookingCfg['horizon']['mode'] ?? '') === 'current_week_sat_thu') {
+                $schedLines[] = '- نطاق الحجز: متاح لأسبوع العيادات الحالي فقط (السبت - الخميس).';
+            }
+            foreach ($bookingCfg['schedule']['doctors'] as $doc) {
+                if (empty($doc['active']) || empty($doc['slots'])) {
+                    continue;
+                }
+                $slotParts = [];
+                foreach ($doc['slots'] as $dayKey => $dayShifts) {
+                    foreach (['morning', 'evening'] as $sk) {
+                        if (!empty($dayShifts[$sk]['enabled'])) {
+                            $capNote = !empty($dayShifts[$sk]['capacity']) ? " (سعة {$dayShifts[$sk]['capacity']})" : '';
+                            $slotParts[] = ($dayLabels[$dayKey] ?? $dayKey) . ' ' . ($shiftLabels[$sk] ?? $sk) . $capNote;
+                        }
+                    }
+                }
+                if (!empty($slotParts)) {
+                    $spec = !empty($doc['specialty']) ? " ({$doc['specialty']})" : '';
+                    $schedLines[] = "- {$doc['name']}{$spec}: " . implode('، ', $slotParts);
+                }
+            }
+            $contextParts[] = implode("\n", $schedLines);
         }
 
         return implode("\n", $contextParts);
@@ -3247,7 +3726,7 @@ class AiChatService
         if ($bookingEnabled && !empty($conversation->customer_phone)) {
             $bookingSvcPrompt = app(AppointmentBookingService::class);
             $dayLabelsMap = ['sat' => 'السبت', 'sun' => 'الأحد', 'mon' => 'الإثنين', 'tue' => 'الثلاثاء', 'wed' => 'الأربعاء', 'thu' => 'الخميس', 'fri' => 'الجمعة'];
-            $allowedDayNames = array_map(fn ($d) => $dayLabelsMap[$d] ?? $d, $bookingSvcPrompt->getWorkingDays($company));
+            $allowedDayNames = array_map(fn($d) => $dayLabelsMap[$d] ?? $d, $bookingSvcPrompt->getWorkingDays($company));
             $weekPolicyNote = $bookingSvcPrompt->isNextWeekAllowed($company)
                 ? 'مسموح للأسبوع الحالي والأسابيع القادمة'
                 : ('الأسبوع الحالي فقط حتى ' . $bookingSvcPrompt->getCurrentWeekBounds($company)['end']->toDateString() . ' (الحجز للأسبوع القادم ممنوع)');
@@ -3774,7 +4253,7 @@ class AiChatService
                 $altRows = $this->searchDynamicDocumentRows($documents, $altQuery);
                 $filteredAlt = array_values(array_filter(
                     $altRows,
-                    fn ($r) => $this->extractRowTitle($r) !== $rememberedTitle
+                    fn($r) => $this->extractRowTitle($r) !== $rememberedTitle
                 ));
                 if (!empty($filteredAlt)) {
                     return [
@@ -4235,7 +4714,7 @@ class AiChatService
             $contextData['last_topic'] = $matchedTitle;
 
             $recentTopics = is_array($contextData['recent_topics'] ?? null) ? $contextData['recent_topics'] : [];
-            $recentTopics = array_values(array_filter($recentTopics, fn ($t) => $t !== $matchedTitle));
+            $recentTopics = array_values(array_filter($recentTopics, fn($t) => $t !== $matchedTitle));
             $recentTopics[] = $matchedTitle;
             $contextData['recent_topics'] = array_slice($recentTopics, -5);
         }
@@ -4309,16 +4788,104 @@ class AiChatService
 
         // Filter out stop words that don't indicate a product, clinic, or feature
         $stopWords = [
-            'في', 'من', 'ما', 'هي', 'هو', 'هم', 'شو', 'ايش', 'وش', 'هل', 'عن', 'عندكم', 'لديكم',
-            'عندك', 'موجود', 'موجوده', 'متوفر', 'متوفره', 'المتوفره', 'الموجوده', 'انا', 'اريد', 'ابغى',
-            'ابغا', 'ابغي', 'ابي', 'احتاج', 'كم', 'سعر', 'السعر', 'سعره', 'سعرها', 'اسعار', 'بكم', 'الكشف',
-            'تكلفه', 'التكلفه', 'فقط', 'معي', 'عندي', 'ممكن', 'احصل',
-            'علا', 'على', 'الي', 'اللي', 'التي', 'الذي', 'التفاصيل', 'تفاصيل', 'تفاصيله', 'تفاصيلها',
-            'مواصفاته', 'مواصفاتها', 'معلومات', 'بخصوص', 'اكثر',
-            'وين', 'اين', 'فين', 'وينه', 'وينها', 'مكان', 'مكانه', 'مكانها', 'موقع', 'موقعه', 'موقعها',
-            'رقم', 'رقمه', 'رقمها', 'واتساب', 'واتس', 'واتسابه', 'واتسابها', 'تواصل',
-            'دكتور', 'الدكتور', 'دكتوره', 'الدكتوره', 'دكتورها', 'طبيب', 'الطبيب', 'اسم', 'مين', 'منو',
-            'دوامه', 'دوامهم', 'اوقاته', 'اوقاتها', 'مواعيده', 'احجز', 'حجز', 'موعد', 'غيره', 'غيرها', 'بديل', 'ثاني'
+            'في',
+            'من',
+            'ما',
+            'هي',
+            'هو',
+            'هم',
+            'شو',
+            'ايش',
+            'وش',
+            'هل',
+            'عن',
+            'عندكم',
+            'لديكم',
+            'عندك',
+            'موجود',
+            'موجوده',
+            'متوفر',
+            'متوفره',
+            'المتوفره',
+            'الموجوده',
+            'انا',
+            'اريد',
+            'ابغى',
+            'ابغا',
+            'ابغي',
+            'ابي',
+            'احتاج',
+            'كم',
+            'سعر',
+            'السعر',
+            'سعره',
+            'سعرها',
+            'اسعار',
+            'بكم',
+            'الكشف',
+            'تكلفه',
+            'التكلفه',
+            'فقط',
+            'معي',
+            'عندي',
+            'ممكن',
+            'احصل',
+            'علا',
+            'على',
+            'الي',
+            'اللي',
+            'التي',
+            'الذي',
+            'التفاصيل',
+            'تفاصيل',
+            'تفاصيله',
+            'تفاصيلها',
+            'مواصفاته',
+            'مواصفاتها',
+            'معلومات',
+            'بخصوص',
+            'اكثر',
+            'وين',
+            'اين',
+            'فين',
+            'وينه',
+            'وينها',
+            'مكان',
+            'مكانه',
+            'مكانها',
+            'موقع',
+            'موقعه',
+            'موقعها',
+            'رقم',
+            'رقمه',
+            'رقمها',
+            'واتساب',
+            'واتس',
+            'واتسابه',
+            'واتسابها',
+            'تواصل',
+            'دكتور',
+            'الدكتور',
+            'دكتوره',
+            'الدكتوره',
+            'دكتورها',
+            'طبيب',
+            'الطبيب',
+            'اسم',
+            'مين',
+            'منو',
+            'دوامه',
+            'دوامهم',
+            'اوقاته',
+            'اوقاتها',
+            'مواعيده',
+            'احجز',
+            'حجز',
+            'موعد',
+            'غيره',
+            'غيرها',
+            'بديل',
+            'ثاني'
         ];
         $filteredWords = array_values(array_diff($words, $stopWords));
 
@@ -4857,8 +5424,8 @@ class AiChatService
         $text = mb_strtolower($text);
 
         // Convert Eastern Arabic-Indic numerals (٠-٩) to standard (0-9)
-        $easternNumerals = ['٠','١','٢','٣','٤','٥','٦','٧','٨','٩'];
-        $westernNumerals = ['0','1','2','3','4','5','6','7','8','9'];
+        $easternNumerals = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+        $westernNumerals = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
         $text = str_replace($easternNumerals, $westernNumerals, $text);
 
         // Replace alef variants (أ, إ, آ -> ا)

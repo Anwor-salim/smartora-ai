@@ -107,10 +107,29 @@
 
       <!-- Filters & Status Tabs Card -->
       <div class="rounded-2xl border border-gray-100 bg-white p-4 sm:p-5 space-y-4">
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <select
+            v-model="filters.doctor"
+            class="rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
+            @change="loadAppointments"
+          >
+            <option value="all">جميع الأطباء</option>
+            <option v-for="doc in doctorsList" :key="doc" :value="doc">{{ doc }}</option>
+          </select>
+
+          <select
+            v-model="filters.shift"
+            class="rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
+            @change="loadAppointments"
+          >
+            <option value="all">كل الفترات</option>
+            <option value="morning">الفترة الصباحية</option>
+            <option value="evening">الفترة المسائية</option>
+          </select>
+
           <select
             v-model="filters.channel"
-            class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
+            class="rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
             @change="loadAppointments"
           >
             <option value="all">جميع القنوات</option>
@@ -121,7 +140,7 @@
 
           <select
             v-model="filters.deposit_status"
-            class="rounded-xl border border-gray-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
+            class="rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none sm:text-sm"
             @change="loadAppointments"
           >
             <option value="all">جميع حالات العربون</option>
@@ -131,18 +150,18 @@
             <option value="none">بدون عربون</option>
           </select>
 
-          <div class="flex items-center gap-2 lg:col-span-2">
+          <div class="flex items-center gap-2 sm:col-span-2 lg:col-span-2">
             <input
               v-model="filters.date_from"
               type="date"
-              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
+              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-2.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
               @change="loadAppointments"
             />
             <span class="text-xs font-bold text-slate-400">إلى</span>
             <input
               v-model="filters.date_to"
               type="date"
-              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
+              class="w-full rounded-xl border border-gray-200 bg-slate-50/50 px-2.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:bg-white focus:outline-none"
               @change="loadAppointments"
             />
             <button
@@ -152,6 +171,29 @@
               @click="resetFilters"
             >
               مسح
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
+          <p class="text-[11px] font-bold text-slate-500">تصدير أو طباعة الكشف حسب التصفية الحالية</p>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              :disabled="exportingCsv"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-1.5 text-xs font-extrabold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-60"
+              @click="exportCsv"
+            >
+              <Download class="h-3.5 w-3.5" />
+              <span>{{ exportingCsv ? 'جاري التصدير...' : 'تصدير كشف CSV' }}</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-700 transition hover:bg-slate-50"
+              @click="printRoster"
+            >
+              <Printer class="h-3.5 w-3.5" />
+              <span>طباعة الكشف</span>
             </button>
           </div>
         </div>
@@ -275,6 +317,20 @@
                       {{ a.appointment_date }}
                       <span v-if="a.appointment_time" class="mr-1.5 text-xs font-bold text-emerald-700">{{ a.appointment_time }}</span>
                     </p>
+                    <div v-if="a.doctor_name || a.shift_label" class="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span v-if="a.doctor_name" class="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-black text-emerald-800">
+                        <Stethoscope class="h-3 w-3" />
+                        {{ a.doctor_name }}
+                        <span v-if="a.clinic_specialty" class="font-bold text-emerald-600">({{ a.clinic_specialty }})</span>
+                      </span>
+                      <span
+                        v-if="a.shift_label"
+                        class="rounded-md px-2 py-0.5 text-[11px] font-extrabold"
+                        :class="a.shift === 'morning' ? 'bg-sky-50 text-sky-700' : 'bg-indigo-50 text-indigo-700'"
+                      >
+                        {{ a.shift_label }}
+                      </span>
+                    </div>
                     <div v-if="displayFormFields(a).length" class="mt-1.5 flex flex-wrap gap-1">
                       <span
                         v-for="(cf, idx) in displayFormFields(a)"
@@ -375,6 +431,12 @@
               <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
                 <span>📅 {{ a.appointment_date }}</span>
                 <span v-if="a.appointment_time">⏰ {{ a.appointment_time }}</span>
+                <span v-if="a.doctor_name" class="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-black text-emerald-800">
+                  🩺 {{ a.doctor_name }}
+                </span>
+                <span v-if="a.shift_label" class="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700">
+                  {{ a.shift_label }}
+                </span>
                 <UiStatusBadge :label="channelLabel(a.channel)" :tone="channelTone(a.channel)" />
                 <UiStatusBadge
                   v-if="a.deposit_required"
@@ -777,6 +839,249 @@
             </div>
           </div>
 
+          <!-- Card 3B: Booking Horizon & Registration Window -->
+          <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2">
+                <Clock class="h-5 w-5 text-emerald-600" />
+                <div>
+                  <h2 class="text-base font-black text-[#181A1F]">نطاق الحجز وأوقات فتح التسجيل</h2>
+                  <p class="text-xs text-slate-400">حصر الحجوزات بأسبوع التسجيل الحالي فقط والتحكم بساعات استقبال التسجيل (مثل السبت 9ص–12ظ)</p>
+                </div>
+              </div>
+              <span
+                class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-black"
+                :class="registrationWindowOpen ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'"
+              >
+                <span class="h-2 w-2 rounded-full" :class="registrationWindowOpen ? 'bg-emerald-500' : 'bg-rose-500'" />
+                {{ registrationWindowOpen ? 'التسجيل مفتوح حالياً' : 'التسجيل مغلق حالياً' }}
+              </span>
+            </div>
+
+            <div class="space-y-2">
+              <label class="block text-xs font-extrabold text-slate-700">نطاق التواريخ المسموح بحجزها</label>
+              <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <label
+                  v-for="hm in horizonModes"
+                  :key="hm.key"
+                  class="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition"
+                  :class="settingsForm.horizon.mode === hm.key ? 'border-[#10B981] bg-emerald-50/40' : 'border-gray-200'"
+                >
+                  <input v-model="settingsForm.horizon.mode" :value="hm.key" type="radio" class="mt-0.5 h-4 w-4 accent-[#10B981]" />
+                  <div>
+                    <p class="text-xs font-black text-[#181A1F]">{{ hm.label }}</p>
+                    <p class="mt-0.5 text-[11px] text-slate-500">{{ hm.desc }}</p>
+                  </div>
+                </label>
+              </div>
+              <div v-if="settingsForm.horizon.mode === 'rolling_days'" class="mt-2 flex items-center gap-2">
+                <label class="text-xs font-bold text-slate-600">عدد الأيام للأمام:</label>
+                <input v-model.number="settingsForm.horizon.max_days" type="number" min="1" max="90" class="w-24 rounded-xl border border-gray-200 px-3 py-1.5 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+              </div>
+            </div>
+
+            <div class="border-t border-gray-100 pt-4 space-y-4">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <p class="text-xs font-black text-[#181A1F]">تقييد أوقات فتح التسجيل عبر البوت</p>
+                  <p class="text-[11px] text-slate-400">عند الإغلاق يرد البوت تلقائياً بموعد فتح التسجيل بدلاً من قبول طلبات جديدة</p>
+                </div>
+                <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 text-xs font-extrabold">
+                  <input v-model="settingsForm.registration_window.enabled" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+                  <span>{{ settingsForm.registration_window.enabled ? 'مفعّل' : 'مفتوح دائماً' }}</span>
+                </label>
+              </div>
+
+              <div v-if="settingsForm.registration_window.enabled" class="space-y-4 rounded-xl bg-slate-50/70 p-4">
+                <div>
+                  <label class="mb-2 block text-xs font-extrabold text-slate-700">أيام فتح التسجيل</label>
+                  <div class="flex flex-wrap gap-1.5">
+                    <button
+                      v-for="d in weekDays"
+                      :key="d.key"
+                      type="button"
+                      class="rounded-xl border px-3 py-1.5 text-xs font-extrabold transition"
+                      :class="settingsForm.registration_window.days.includes(d.key)
+                        ? 'border-[#10B981] bg-emerald-600 text-white'
+                        : 'border-gray-200 bg-white text-slate-500 hover:bg-slate-50'"
+                      @click="toggleWindowDay(d.key)"
+                    >
+                      {{ d.label }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label class="mb-1 block text-xs font-extrabold text-slate-700">يبدأ الساعة</label>
+                    <input v-model="settingsForm.registration_window.start_time" type="time" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-extrabold text-slate-700">ينتهي الساعة</label>
+                    <input v-model="settingsForm.registration_window.end_time" type="time" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-extrabold text-slate-700">المنطقة الزمنية</label>
+                    <select v-model="settingsForm.registration_window.timezone" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none">
+                      <option value="Asia/Aden">Asia/Aden (عدن / اليمن)</option>
+                      <option value="Asia/Riyadh">Asia/Riyadh (الرياض)</option>
+                      <option value="Asia/Dubai">Asia/Dubai (دبي)</option>
+                      <option value="Africa/Cairo">Africa/Cairo (القاهرة)</option>
+                      <option value="Asia/Amman">Asia/Amman (عمّان)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="mb-2 block text-xs font-extrabold text-slate-700">التحكم اليدوي الفوري</label>
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <button
+                      v-for="ov in overrideModes"
+                      :key="ov.key"
+                      type="button"
+                      class="rounded-xl border px-3 py-2 text-xs font-extrabold transition"
+                      :class="settingsForm.registration_window.manual_override === ov.key
+                        ? 'border-[#10B981] bg-emerald-600 text-white'
+                        : 'border-gray-200 bg-white text-slate-600 hover:bg-slate-50'"
+                      @click="settingsForm.registration_window.manual_override = ov.key"
+                    >
+                      {{ ov.label }}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="mb-1 block text-xs font-extrabold text-slate-700">رسالة الرد عند إغلاق التسجيل</label>
+                  <textarea v-model="settingsForm.registration_window.closed_message" rows="2" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-medium focus:border-[#10B981] focus:outline-none" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 3C: Weekly Doctors & Shifts Schedule -->
+          <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2">
+                <Stethoscope class="h-5 w-5 text-emerald-600" />
+                <div>
+                  <h2 class="text-base font-black text-[#181A1F]">جدول العيادات والأطباء الأسبوعي (صباح / مساء)</h2>
+                  <p class="text-xs text-slate-400">عند التفعيل يختار المراجع الطبيب ثم الفترة المتاحة لهذا الأسبوع مع عداد أدوار وسعة مستقلة لكل طبيب وفترة</p>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-black text-emerald-800 transition hover:bg-emerald-100"
+                  @click="applyHeartCenterTemplate"
+                >
+                  <Sparkles class="h-3.5 w-3.5" />
+                  <span>تطبيق قالب مؤسسة القلب (11 طبيب)</span>
+                </button>
+                <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 text-xs font-extrabold">
+                  <input v-model="settingsForm.schedule.enabled" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+                  <span>{{ settingsForm.schedule.enabled ? 'مفعّل' : 'معطّل' }}</span>
+                </label>
+              </div>
+            </div>
+
+            <div v-if="settingsForm.schedule.enabled" class="space-y-4 border-t border-gray-100 pt-4">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label class="mb-1 block text-xs font-extrabold text-slate-700">السعة الافتراضية لكل فترة</label>
+                  <input v-model.number="settingsForm.schedule.default_slot_capacity" type="number" min="1" max="500" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+                </div>
+                <div>
+                  <label class="mb-1 block text-xs font-extrabold text-slate-700">بداية الفترة الصباحية</label>
+                  <input v-model="settingsForm.schedule.shifts.morning.default_time" type="time" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+                </div>
+                <div>
+                  <label class="mb-1 block text-xs font-extrabold text-slate-700">بداية الفترة المسائية</label>
+                  <input v-model="settingsForm.schedule.shifts.evening.default_time" type="time" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-xs font-black text-slate-700">الأطباء المناوبون ({{ settingsForm.schedule.doctors.length }})</p>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-xl border border-gray-200 px-3 py-1.5 text-xs font-extrabold text-slate-700 hover:bg-slate-50"
+                  @click="addScheduleDoctor"
+                >
+                  <Plus class="h-3.5 w-3.5" />
+                  <span>إضافة طبيب</span>
+                </button>
+              </div>
+
+              <div class="space-y-3">
+                <div
+                  v-for="(doc, dIdx) in settingsForm.schedule.doctors"
+                  :key="doc.id || dIdx"
+                  class="rounded-2xl border border-gray-200 bg-slate-50/40 p-3.5 space-y-3"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input
+                      v-model="doc.name"
+                      type="text"
+                      placeholder="اسم الطبيب (مثال: د. سعيد وحدين)"
+                      class="flex-1 min-w-[180px] rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-black text-[#181A1F] focus:border-[#10B981] focus:outline-none"
+                    />
+                    <input
+                      v-model="doc.specialty"
+                      type="text"
+                      placeholder="العيادة / التخصص"
+                      class="w-40 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+                    />
+                    <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-2.5 py-2 text-[11px] font-extrabold text-slate-600">
+                      <input v-model="doc.active" type="checkbox" class="h-3.5 w-3.5 accent-[#10B981]" />
+                      <span>نشط</span>
+                    </label>
+                    <button
+                      type="button"
+                      class="rounded-xl p-2 text-rose-600 hover:bg-rose-50"
+                      title="حذف الطبيب"
+                      @click="removeScheduleDoctor(dIdx)"
+                    >
+                      <Trash2 class="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                    <div
+                      v-for="day in scheduleDays"
+                      :key="day.key"
+                      class="rounded-xl border border-gray-200 bg-white p-2 space-y-1.5"
+                    >
+                      <p class="text-center text-[11px] font-black text-slate-700">{{ day.label }}</p>
+                      <div v-for="sh in (['morning', 'evening'] as const)" :key="sh" class="flex items-center gap-1">
+                        <button
+                          type="button"
+                          class="flex-1 rounded-lg px-1.5 py-1 text-[10px] font-black transition"
+                          :class="isDoctorSlotEnabled(doc, day.key, sh)
+                            ? (sh === 'morning' ? 'bg-sky-600 text-white' : 'bg-indigo-600 text-white')
+                            : 'bg-slate-100 text-slate-400 hover:bg-slate-200'"
+                          @click="toggleDoctorSlot(doc, day.key, sh)"
+                        >
+                          {{ sh === 'morning' ? 'صباح' : 'مساء' }}
+                        </button>
+                        <input
+                          v-if="isDoctorSlotEnabled(doc, day.key, sh)"
+                          :value="getDoctorSlotCapacity(doc, day.key, sh)"
+                          type="number"
+                          min="1"
+                          max="500"
+                          :placeholder="String(settingsForm.schedule.default_slot_capacity || 15)"
+                          class="w-11 rounded-lg border border-gray-200 px-1 py-0.5 text-center text-[10px] font-black text-slate-700 focus:border-[#10B981] focus:outline-none"
+                          title="سعة الفترة"
+                          @input="setDoctorSlotCapacity(doc, day.key, sh, ($event.target as HTMLInputElement).value)"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Card 4: Optional Google Sheets Link -->
           <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-4">
             <div class="flex items-center gap-2">
@@ -890,6 +1195,17 @@
           <div>
             <p class="text-slate-400">تاريخ الموعد</p>
             <p class="mt-0.5 font-extrabold text-[#181A1F]">{{ selectedAppt.appointment_date }}</p>
+          </div>
+          <div v-if="selectedAppt.doctor_name">
+            <p class="text-slate-400">الطبيب / العيادة</p>
+            <p class="mt-0.5 font-extrabold text-emerald-800">
+              {{ selectedAppt.doctor_name }}
+              <span v-if="selectedAppt.clinic_specialty" class="text-slate-500">({{ selectedAppt.clinic_specialty }})</span>
+            </p>
+          </div>
+          <div v-if="selectedAppt.shift_label">
+            <p class="text-slate-400">الفترة</p>
+            <p class="mt-0.5 font-extrabold text-[#181A1F]">{{ selectedAppt.shift_label }}</p>
           </div>
           <div>
             <p class="text-slate-400">الوقت</p>
@@ -1036,15 +1352,20 @@ import {
   CalendarCheck,
   CalendarX2,
   CheckCircle2,
+  Clock,
+  Download,
   ExternalLink,
   Eye,
   FileImage,
   FileSpreadsheet,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   Search,
   Settings2,
+  Sparkles,
+  Stethoscope,
   Trash2,
   Wallet,
   XCircle,
@@ -1065,15 +1386,19 @@ const activeView = ref<'appointments' | 'settings'>('appointments')
 
 // ==================== APPOINTMENTS LIST STATE ====================
 const loading = ref(true)
+const exportingCsv = ref(false)
 const syncing = ref(false)
 const deciding = ref(false)
 const appointments = ref<any[]>([])
+const doctorsList = ref<string[]>([])
 const counts = ref<any>({ all: 0, pending: 0, approved: 0, completed: 0, rejected: 0, cancelled: 0, with_deposit: 0, awaiting_receipt: 0 })
 
 const workingDaysList = ref<string[]>(['sat', 'sun', 'mon', 'tue', 'wed', 'thu'])
 
 const filters = ref({
   status: 'all',
+  doctor: 'all',
+  shift: 'all',
   channel: 'all',
   deposit_status: 'all',
   date_from: '',
@@ -1108,6 +1433,8 @@ const statusTabs = [
 ]
 
 const hasActiveFilters = computed(() =>
+  filters.value.doctor !== 'all' ||
+  filters.value.shift !== 'all' ||
   filters.value.channel !== 'all' ||
   filters.value.deposit_status !== 'all' ||
   filters.value.date_from !== '' ||
@@ -1141,21 +1468,28 @@ const displayFormFields = (a: any) => {
     .map(([label, val]) => ({ label, value: String(val) }))
 }
 
+const buildFilterParams = () => {
+  const params = new URLSearchParams()
+  if (filters.value.status) params.set('status', filters.value.status)
+  if (filters.value.doctor && filters.value.doctor !== 'all') params.set('doctor', filters.value.doctor)
+  if (filters.value.shift && filters.value.shift !== 'all') params.set('shift', filters.value.shift)
+  if (filters.value.channel) params.set('channel', filters.value.channel)
+  if (filters.value.deposit_status) params.set('deposit_status', filters.value.deposit_status)
+  if (filters.value.date_from) params.set('date_from', filters.value.date_from)
+  if (filters.value.date_to) params.set('date_to', filters.value.date_to)
+  if (filters.value.weekdays.length) params.set('weekdays', filters.value.weekdays.join(','))
+  if (filters.value.search.trim()) params.set('search', filters.value.search.trim())
+  return params
+}
+
 const loadAppointments = async () => {
   loading.value = true
   try {
-    const params = new URLSearchParams()
-    if (filters.value.status) params.set('status', filters.value.status)
-    if (filters.value.channel) params.set('channel', filters.value.channel)
-    if (filters.value.deposit_status) params.set('deposit_status', filters.value.deposit_status)
-    if (filters.value.date_from) params.set('date_from', filters.value.date_from)
-    if (filters.value.date_to) params.set('date_to', filters.value.date_to)
-    if (filters.value.weekdays.length) params.set('weekdays', filters.value.weekdays.join(','))
-    if (filters.value.search.trim()) params.set('search', filters.value.search.trim())
-
+    const params = buildFilterParams()
     const res = await request<any>(`/company/appointments?${params.toString()}`)
     appointments.value = res.appointments || []
     counts.value = res.counts || {}
+    doctorsList.value = Array.isArray(res.doctors_list) ? res.doctors_list : []
     if (Array.isArray(res.booking_working_days)) {
       workingDaysList.value = res.booking_working_days
     }
@@ -1167,8 +1501,41 @@ const loadAppointments = async () => {
   }
 }
 
+const exportCsv = async () => {
+  exportingCsv.value = true
+  try {
+    const token = useState<string | null>('auth_token', () => null).value || (process.client ? localStorage.getItem('auth_token') : null)
+    const apiBase = String(useRuntimeConfig().public.apiBase || 'http://127.0.0.1:8088/api').replace(/\/+$/, '')
+    const params = buildFilterParams()
+    const res = await fetch(`${apiBase}/company/appointments/export-csv?${params.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    if (!res.ok) throw new Error('تعذر تصدير الكشف')
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `appointments-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    toast.success('تم تنزيل ملف الكشف بنجاح')
+  } catch (err: any) {
+    toast.error('تعذر تصدير الكشف', extractErrorMessage(err))
+  } finally {
+    exportingCsv.value = false
+  }
+}
+
+const printRoster = () => {
+  if (process.client) {
+    window.print()
+  }
+}
+
 const resetFilters = () => {
-  filters.value = { status: 'all', channel: 'all', deposit_status: 'all', date_from: '', date_to: '', weekdays: [], search: '' }
+  filters.value = { status: 'all', doctor: 'all', shift: 'all', channel: 'all', deposit_status: 'all', date_from: '', date_to: '', weekdays: [], search: '' }
   loadAppointments()
 }
 
@@ -1255,6 +1622,8 @@ const serviceAccountEmail = ref('')
 const serviceAccountConfigured = ref(false)
 const sheetHeaders = ref<string[]>([])
 const overridesList = ref<Array<{ date: string; limit: number }>>([])
+const registrationWindowOpen = ref(true)
+const heartCenterTemplate = ref<any>(null)
 
 const weekDays = [
   { key: 'sat', label: 'السبت' },
@@ -1264,6 +1633,20 @@ const weekDays = [
   { key: 'wed', label: 'الأربعاء' },
   { key: 'thu', label: 'الخميس' },
   { key: 'fri', label: 'الجمعة' },
+]
+
+const scheduleDays = weekDays.slice(0, 6)
+
+const horizonModes = [
+  { key: 'current_week_sat_thu', label: 'الأسبوع الحالي فقط', desc: 'السبت إلى الخميس لنفس أسبوع التسجيل' },
+  { key: 'rolling_days', label: 'أيام محددة للأمام', desc: 'يسمح بالحجز لعدد أيام محدد فقط' },
+  { key: 'unlimited', label: 'مفتوح بدون تقييد', desc: 'يخضع لإعداد السماح بالأسبوع القادم' },
+]
+
+const overrideModes = [
+  { key: 'auto', label: 'تلقائي حسب الجدول' },
+  { key: 'force_open', label: 'فتح التسجيل الآن يدوياً' },
+  { key: 'force_closed', label: 'إغلاق التسجيل الآن يدوياً' },
 ]
 
 const settingsForm = ref({
@@ -1286,6 +1669,34 @@ const settingsForm = ref({
     currency: 'ر.س',
     instructions: '',
     prompt: '',
+  },
+  horizon: {
+    mode: 'unlimited' as 'unlimited' | 'current_week_sat_thu' | 'rolling_days',
+    max_days: 7,
+  },
+  registration_window: {
+    enabled: false,
+    days: ['sat'] as string[],
+    start_time: '09:00',
+    end_time: '12:00',
+    timezone: 'Asia/Aden',
+    manual_override: 'auto' as 'auto' | 'force_open' | 'force_closed',
+    closed_message: '',
+  },
+  schedule: {
+    enabled: false,
+    default_slot_capacity: 15,
+    shifts: {
+      morning: { label: 'الفترة الصباحية', default_time: '08:00' },
+      evening: { label: 'الفترة المسائية', default_time: '16:00' },
+    },
+    doctors: [] as Array<{
+      id: string
+      name: string
+      specialty: string
+      active: boolean
+      slots: Record<string, Record<string, { enabled: boolean; capacity: number | null }>>
+    }>,
   },
 })
 
@@ -1319,6 +1730,42 @@ const loadBookingSettings = async () => {
       instructions: res.deposit?.instructions || '',
       prompt: res.deposit?.prompt || '',
     }
+
+    settingsForm.value.horizon = {
+      mode: res.horizon?.mode || 'unlimited',
+      max_days: Number(res.horizon?.max_days || 7),
+    }
+
+    settingsForm.value.registration_window = {
+      enabled: Boolean(res.registration_window?.enabled),
+      days: Array.isArray(res.registration_window?.days) ? [...res.registration_window.days] : ['sat'],
+      start_time: res.registration_window?.start_time || '09:00',
+      end_time: res.registration_window?.end_time || '12:00',
+      timezone: res.registration_window?.timezone || 'Asia/Aden',
+      manual_override: res.registration_window?.manual_override || 'auto',
+      closed_message: res.registration_window?.closed_message || '',
+    }
+
+    settingsForm.value.schedule = {
+      enabled: Boolean(res.schedule?.enabled),
+      default_slot_capacity: Number(res.schedule?.default_slot_capacity || 15),
+      shifts: {
+        morning: {
+          label: res.schedule?.shifts?.morning?.label || 'الفترة الصباحية',
+          default_time: res.schedule?.shifts?.morning?.default_time || '08:00',
+        },
+        evening: {
+          label: res.schedule?.shifts?.evening?.label || 'الفترة المسائية',
+          default_time: res.schedule?.shifts?.evening?.default_time || '16:00',
+        },
+      },
+      doctors: Array.isArray(res.schedule?.doctors)
+        ? JSON.parse(JSON.stringify(res.schedule.doctors))
+        : [],
+    }
+
+    registrationWindowOpen.value = res.registration_window_status?.open !== false
+    heartCenterTemplate.value = res.heart_center_template || null
 
     presets.value = res.presets || []
     depositTypes.value = res.deposit_types || []
@@ -1409,10 +1856,17 @@ const saveBookingSettings = async () => {
         collection_mode: settingsForm.value.collection_mode,
         welcome_message: settingsForm.value.welcome_message,
         deposit: settingsForm.value.deposit,
+        horizon: settingsForm.value.horizon,
+        registration_window: settingsForm.value.registration_window,
+        schedule: settingsForm.value.schedule,
       },
     })
+    if (res.registration_window_status) {
+      registrationWindowOpen.value = res.registration_window_status.open !== false
+    }
     toast.success(res.message)
     await loadBookingSettings()
+    await loadAppointments()
   } catch (err: any) {
     toast.error('تعذر حفظ الإعدادات', extractErrorMessage(err))
   } finally {
@@ -1448,7 +1902,79 @@ const copyEmail = async () => {
   }
 }
 
+const toggleWindowDay = (dayKey: string) => {
+  const days = settingsForm.value.registration_window.days
+  const idx = days.indexOf(dayKey)
+  if (idx >= 0) {
+    if (days.length > 1) days.splice(idx, 1)
+  } else {
+    days.push(dayKey)
+  }
+}
+
+const applyHeartCenterTemplate = () => {
+  if (!heartCenterTemplate.value) return
+  const tpl = JSON.parse(JSON.stringify(heartCenterTemplate.value))
+  settingsForm.value.booking_enabled = true
+  settingsForm.value.horizon = tpl.horizon
+  settingsForm.value.registration_window = tpl.registration_window
+  settingsForm.value.schedule = tpl.schedule
+  toast.success('تم تعبئة قالب جدول مؤسسة القلب بنجاح — اضغط حفظ لتطبيق الإعدادات')
+}
+
+const addScheduleDoctor = () => {
+  settingsForm.value.schedule.doctors.push({
+    id: `doc_${Date.now()}`,
+    name: '',
+    specialty: 'عيادة قلب',
+    active: true,
+    slots: {},
+  })
+}
+
+const removeScheduleDoctor = (idx: number) => {
+  settingsForm.value.schedule.doctors.splice(idx, 1)
+}
+
+const isDoctorSlotEnabled = (doc: any, dayKey: string, shift: 'morning' | 'evening'): boolean => {
+  return Boolean(doc?.slots?.[dayKey]?.[shift]?.enabled)
+}
+
+const toggleDoctorSlot = (doc: any, dayKey: string, shift: 'morning' | 'evening') => {
+  if (!doc.slots) doc.slots = {}
+  if (!doc.slots[dayKey]) doc.slots[dayKey] = {}
+  if (doc.slots[dayKey][shift]?.enabled) {
+    delete doc.slots[dayKey][shift]
+  } else {
+    doc.slots[dayKey][shift] = { enabled: true, capacity: null }
+  }
+}
+
+const getDoctorSlotCapacity = (doc: any, dayKey: string, shift: 'morning' | 'evening'): string => {
+  const cap = doc?.slots?.[dayKey]?.[shift]?.capacity
+  return cap ? String(cap) : ''
+}
+
+const setDoctorSlotCapacity = (doc: any, dayKey: string, shift: 'morning' | 'evening', raw: string) => {
+  if (!doc.slots?.[dayKey]?.[shift]) return
+  const n = Number(raw)
+  doc.slots[dayKey][shift].capacity = Number.isFinite(n) && n > 0 ? Math.min(500, Math.round(n)) : null
+}
+
 const previewBookingReply = computed(() => {
+  if (settingsForm.value.registration_window.enabled && settingsForm.value.registration_window.manual_override === 'force_closed') {
+    return settingsForm.value.registration_window.closed_message || 'عذراً، التسجيل في العيادات مغلق حالياً.'
+  }
+
+  if (settingsForm.value.schedule.enabled && settingsForm.value.schedule.doctors.length) {
+    const activeDocs = settingsForm.value.schedule.doctors.filter(d => d.active && d.name.trim() !== '').slice(0, 5)
+    if (activeDocs.length) {
+      const list = activeDocs.map((d, i) => `${i + 1}. ${d.name}` + (d.specialty ? ` (${d.specialty})` : ''))
+      const more = settingsForm.value.schedule.doctors.length > 5 ? `\n... (${settingsForm.value.schedule.doctors.length} طبيباً إجمالاً)` : ''
+      return `أهلاً بك في خدمة حجز العيادات!\nيرجى اختيار الطبيب المطلوب بإرسال رقمه أو اسمه:\n${list.join('\n')}${more}`
+    }
+  }
+
   const fields = settingsForm.value.fields.filter(f => f.label.trim() !== '')
   const reqFields = fields.filter(f => f.required)
   const list = reqFields.length ? reqFields : fields

@@ -18,6 +18,9 @@ class Appointment extends Model
         'booking_code',
         'channel',
         'customer_phone',
+        'doctor_name',
+        'clinic_specialty',
+        'shift',
         'customer_name',
         'appointment_date',
         'appointment_time',
@@ -80,6 +83,15 @@ class Appointment extends Model
             'cancelled' => 'ملغي',
             'completed' => 'مكتمل',
             default => 'قيد المراجعة',
+        };
+    }
+
+    public function shiftLabelArabic(): ?string
+    {
+        return match ($this->shift) {
+            'morning' => 'الفترة الصباحية',
+            'evening' => 'الفترة المسائية',
+            default => null,
         };
     }
 

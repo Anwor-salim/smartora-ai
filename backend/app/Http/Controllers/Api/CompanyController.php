@@ -730,6 +730,16 @@ class CompanyController extends Controller
             $query->where('channel', $channel);
         }
 
+        $doctor = trim((string) $request->query('doctor', 'all'));
+        if ($doctor !== '' && $doctor !== 'all') {
+            $query->where('doctor_name', $doctor);
+        }
+
+        $shift = trim((string) $request->query('shift', 'all'));
+        if (in_array($shift, ['morning', 'evening'], true)) {
+            $query->where('shift', $shift);
+        }
+
         $dateFrom = trim((string) $request->query('date_from', ''));
         if ($dateFrom !== '') {
             $query->whereDate('appointment_date', '>=', $dateFrom);
@@ -745,7 +755,8 @@ class CompanyController extends Controller
             $query->where(function ($q) use ($search) {
                 $q->where('booking_code', 'like', "%{$search}%")
                     ->orWhere('customer_name', 'like', "%{$search}%")
-                    ->orWhere('customer_phone', 'like', "%{$search}%");
+                    ->orWhere('customer_phone', 'like', "%{$search}%")
+                    ->orWhere('doctor_name', 'like', "%{$search}%");
             });
         }
 
@@ -796,6 +807,10 @@ class CompanyController extends Controller
                 'channel' => $a->channel ?: 'whatsapp',
                 'customer_name' => $a->customer_name,
                 'customer_phone' => $a->customer_phone,
+                'doctor_name' => $a->doctor_name,
+                'clinic_specialty' => $a->clinic_specialty,
+                'shift' => $a->shift,
+                'shift_label' => $a->shiftLabelArabic(),
                 'appointment_date' => $a->appointment_date?->format('Y-m-d'),
                 'weekday' => $dayCode,
                 'weekday_label' => $dayCode ? ($dayArabicMap[$dayCode] ?? null) : null,
@@ -821,14 +836,131 @@ class CompanyController extends Controller
         });
 
         $companySettings = is_array($company->settings) ? $company->settings : [];
+        $bookingCfg = BookingSettings::forCompany($company);
+        $bookedDoctors = Appointment::where('company_id', $company->id)
+            ->whereNotNull('doctor_name')
+            ->distinct()
+            ->pluck('doctor_name')
+            ->toArray();
+        $scheduleDoctors = array_values(array_filter(array_map(
+            fn ($d) => trim((string) ($d['name'] ?? '')),
+            (array) ($bookingCfg['schedule']['doctors'] ?? [])
+        )));
+        $doctorsList = array_values(array_unique(array_merge($scheduleDoctors, $bookedDoctors)));
 
         return response()->json([
             'appointments' => $appointments,
             'counts' => $counts,
+            'doctors_list' => $doctorsList,
             'booking_working_days' => $companySettings['booking_working_days'] ?? ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'],
             'booking_allow_next_week' => array_key_exists('booking_allow_next_week', $companySettings)
                 ? (bool) $companySettings['booking_allow_next_week']
                 : true,
+        ]);
+    }
+
+    public function exportAppointmentsCsv(Request $request)
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'غير مصرح'], 403);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
+
+        $query = Appointment::where('company_id', $company->id)
+            ->orderBy('appointment_date')
+            ->orderBy('doctor_name')
+            ->orderBy('shift')
+            ->orderBy('queue_number');
+
+        $status = trim((string) $request->query('status', 'all'));
+        if ($status !== '' && $status !== 'all') {
+            $query->where('status', $status);
+        }
+        $depositStatus = trim((string) $request->query('deposit_status', 'all'));
+        if ($depositStatus !== '' && $depositStatus !== 'all') {
+            $query->where('deposit_status', $depositStatus);
+        }
+        $channel = trim((string) $request->query('channel', 'all'));
+        if ($channel !== '' && $channel !== 'all') {
+            $query->where('channel', $channel);
+        }
+        $doctor = trim((string) $request->query('doctor', 'all'));
+        if ($doctor !== '' && $doctor !== 'all') {
+            $query->where('doctor_name', $doctor);
+        }
+        $shift = trim((string) $request->query('shift', 'all'));
+        if (in_array($shift, ['morning', 'evening'], true)) {
+            $query->where('shift', $shift);
+        }
+        $dateFrom = trim((string) $request->query('date_from', ''));
+        if ($dateFrom !== '') {
+            $query->whereDate('appointment_date', '>=', $dateFrom);
+        }
+        $dateTo = trim((string) $request->query('date_to', ''));
+        if ($dateTo !== '') {
+            $query->whereDate('appointment_date', '<=', $dateTo);
+        }
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('booking_code', 'like', "%{$search}%")
+                    ->orWhere('customer_name', 'like', "%{$search}%")
+                    ->orWhere('customer_phone', 'like', "%{$search}%")
+                    ->orWhere('doctor_name', 'like', "%{$search}%");
+            });
+        }
+
+        $dayMap = [0 => 'sun', 1 => 'mon', 2 => 'tue', 3 => 'wed', 4 => 'thu', 5 => 'fri', 6 => 'sat'];
+        $dayArabicMap = [
+            'sat' => 'السبت', 'sun' => 'الأحد', 'mon' => 'الإثنين',
+            'tue' => 'الثلاثاء', 'wed' => 'الأربعاء', 'thu' => 'الخميس', 'fri' => 'الجمعة',
+        ];
+        $weekdaysRaw = trim((string) ($request->query('weekdays') ?? $request->query('weekday', '')));
+        $selectedWeekdays = array_values(array_filter(
+            array_map('strtolower', array_map('trim', explode(',', $weekdaysRaw))),
+            fn (string $d) => array_key_exists($d, $dayArabicMap)
+        ));
+
+        $rows = $query->get();
+        if (!empty($selectedWeekdays)) {
+            $rows = $rows->filter(function (Appointment $a) use ($dayMap, $selectedWeekdays) {
+                $code = $a->appointment_date ? ($dayMap[(int) $a->appointment_date->dayOfWeek] ?? null) : null;
+                return $code !== null && in_array($code, $selectedWeekdays, true);
+            })->values();
+        }
+
+        $escapeCsv = fn (?string $val): string => '"' . str_replace('"', '""', (string) ($val ?? '')) . '"';
+        $headers = ['رقم الحجز', 'الاسم', 'الهاتف', 'الطبيب', 'العيادة/التخصص', 'اليوم', 'التاريخ', 'الفترة', 'الدور', 'الحالة', 'حالة العربون', 'بيانات إضافية'];
+        $lines = [implode(',', array_map($escapeCsv, $headers))];
+
+        foreach ($rows as $a) {
+            $dayCode = $a->appointment_date ? ($dayMap[(int) $a->appointment_date->dayOfWeek] ?? null) : null;
+            $dayAr = $dayCode ? ($dayArabicMap[$dayCode] ?? '') : '';
+            $extra = collect($a->form_data ?? [])->map(fn ($v, $k) => "{$k}: {$v}")->implode(' | ');
+            $lines[] = implode(',', array_map($escapeCsv, [
+                $a->booking_code,
+                $a->customer_name,
+                $a->customer_phone,
+                $a->doctor_name ?: '-',
+                $a->clinic_specialty ?: '-',
+                $dayAr,
+                $a->appointment_date?->format('Y-m-d') ?? '',
+                $a->shiftLabelArabic() ?: ($a->appointment_time ?: '-'),
+                '#' . $a->queue_number,
+                $a->statusLabelArabic(),
+                $a->depositStatusLabelArabic(),
+                $extra,
+            ]));
+        }
+
+        $csvContent = "\xEF\xBB\xBF" . implode("\r\n", $lines);
+
+        return response($csvContent, 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="appointments-' . date('Y-m-d') . '.csv"',
         ]);
     }
 
@@ -852,6 +984,10 @@ class CompanyController extends Controller
                 'channel' => $appt->channel ?: 'whatsapp',
                 'customer_name' => $appt->customer_name,
                 'customer_phone' => $appt->customer_phone,
+                'doctor_name' => $appt->doctor_name,
+                'clinic_specialty' => $appt->clinic_specialty,
+                'shift' => $appt->shift,
+                'shift_label' => $appt->shiftLabelArabic(),
                 'appointment_date' => $appt->appointment_date?->format('Y-m-d'),
                 'appointment_time' => $appt->appointment_time,
                 'status' => $appt->status,
@@ -1031,7 +1167,7 @@ class CompanyController extends Controller
     /**
      * Booking & Google Sheets Settings.
      */
-    public function bookingSettings(Request $request, GoogleSheetsService $sheets): JsonResponse
+    public function bookingSettings(Request $request, GoogleSheetsService $sheets, AppointmentBookingService $bookingService): JsonResponse
     {
         $company = $this->resolveCompany($request);
         if (!$company) {
@@ -1070,12 +1206,17 @@ class CompanyController extends Controller
             'collection_mode' => $bookingCfg['collection_mode'],
             'welcome_message' => $bookingCfg['welcome_message'],
             'deposit' => $bookingCfg['deposit'],
+            'horizon' => $bookingCfg['horizon'],
+            'registration_window' => $bookingCfg['registration_window'],
+            'registration_window_status' => $bookingService->getRegistrationWindowStatus($company),
+            'schedule' => $bookingCfg['schedule'],
+            'heart_center_template' => BookingSettings::heartCenterTemplate(),
             'service_account_configured' => $sheets->isConfigured(),
             'service_account_email' => $sheets->getServiceAccountEmail() ?: 'لم يتم تهيئة ملف Google Service Account على السيرفر بعد',
         ]);
     }
 
-    public function updateBookingSettings(Request $request, GoogleSheetsService $sheets): JsonResponse
+    public function updateBookingSettings(Request $request, GoogleSheetsService $sheets, AppointmentBookingService $bookingService): JsonResponse
     {
         $company = $this->resolveCompany($request);
         if (!$company) {
@@ -1113,6 +1254,22 @@ class CompanyController extends Controller
             'deposit.currency' => 'nullable|string|max:20',
             'deposit.instructions' => 'nullable|string|max:1500',
             'deposit.prompt' => 'nullable|string|max:1000',
+            'horizon' => 'nullable|array',
+            'horizon.mode' => 'nullable|in:unlimited,current_week_sat_thu,rolling_days',
+            'horizon.max_days' => 'nullable|integer|min:1|max:90',
+            'registration_window' => 'nullable|array',
+            'registration_window.enabled' => 'nullable|boolean',
+            'registration_window.days' => 'nullable|array',
+            'registration_window.start_time' => 'nullable|string|max:10',
+            'registration_window.end_time' => 'nullable|string|max:10',
+            'registration_window.timezone' => 'nullable|string|max:64',
+            'registration_window.manual_override' => 'nullable|in:auto,force_open,force_closed',
+            'registration_window.closed_message' => 'nullable|string|max:1000',
+            'schedule' => 'nullable|array',
+            'schedule.enabled' => 'nullable|boolean',
+            'schedule.default_slot_capacity' => 'nullable|integer|min:1|max:500',
+            'schedule.shifts' => 'nullable|array',
+            'schedule.doctors' => 'nullable|array|max:60',
         ]);
 
         $settings = is_array($company->settings) ? $company->settings : [];
@@ -1167,13 +1324,23 @@ class CompanyController extends Controller
         if (array_key_exists('deposit', $validated) && is_array($validated['deposit'])) {
             $settings['booking_deposit'] = BookingSettings::sanitizeDeposit($validated['deposit']);
         }
+        if (array_key_exists('horizon', $validated) && is_array($validated['horizon'])) {
+            $settings['booking_horizon'] = BookingSettings::sanitizeHorizon($validated['horizon']);
+        }
+        if (array_key_exists('registration_window', $validated) && is_array($validated['registration_window'])) {
+            $settings['booking_registration_window'] = BookingSettings::sanitizeRegistrationWindow($validated['registration_window']);
+        }
+        if (array_key_exists('schedule', $validated) && is_array($validated['schedule'])) {
+            $settings['booking_schedule'] = BookingSettings::sanitizeSchedule($validated['schedule']);
+        }
 
         $company->update(['settings' => $settings]);
 
-        $freshCfg = BookingSettings::forCompany($company->fresh());
+        $freshCompany = $company->fresh();
+        $freshCfg = BookingSettings::forCompany($freshCompany);
 
         return response()->json([
-            'message' => 'تم حفظ إعدادات الحجز والعربون بنجاح!',
+            'message' => 'تم حفظ إعدادات الحجز بنجاح!',
             'booking_sheet_id' => $sheetId,
             'booking_allow_next_week' => array_key_exists('booking_allow_next_week', $settings)
                 ? (bool) $settings['booking_allow_next_week']
@@ -1183,6 +1350,10 @@ class CompanyController extends Controller
                 : true,
             'fields' => $freshCfg['fields'],
             'deposit' => $freshCfg['deposit'],
+            'horizon' => $freshCfg['horizon'],
+            'registration_window' => $freshCfg['registration_window'],
+            'registration_window_status' => $bookingService->getRegistrationWindowStatus($freshCompany),
+            'schedule' => $freshCfg['schedule'],
         ]);
     }
 

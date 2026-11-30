@@ -258,10 +258,354 @@ class BookingSettings
             'collection_mode' => $mode,
             'welcome_message' => trim((string) ($settings['booking_welcome_message'] ?? '')),
             'deposit' => self::sanitizeDeposit($rawDeposit),
+            'horizon' => self::sanitizeHorizon(is_array($settings['booking_horizon'] ?? null) ? $settings['booking_horizon'] : []),
+            'registration_window' => self::sanitizeRegistrationWindow(is_array($settings['booking_registration_window'] ?? null) ? $settings['booking_registration_window'] : []),
+            'schedule' => self::sanitizeSchedule(is_array($settings['booking_schedule'] ?? null) ? $settings['booking_schedule'] : []),
             'is_customized' => $isCustomized,
             'presets' => self::suggestedPresets(),
             'deposit_types' => self::depositTypes(),
         ];
+    }
+
+    public static function dayLabelsArabic(): array
+    {
+        return [
+            'sat' => 'السبت',
+            'sun' => 'الأحد',
+            'mon' => 'الاثنين',
+            'tue' => 'الثلاثاء',
+            'wed' => 'الأربعاء',
+            'thu' => 'الخميس',
+            'fri' => 'الجمعة',
+        ];
+    }
+
+    public static function shiftLabelsArabic(): array
+    {
+        return [
+            'morning' => 'الفترة الصباحية',
+            'evening' => 'الفترة المسائية',
+        ];
+    }
+
+    public static function sanitizeHorizon(?array $raw): array
+    {
+        $raw = $raw ?? [];
+        $mode = (string) ($raw['mode'] ?? 'unlimited');
+        if (!in_array($mode, ['unlimited', 'current_week_sat_thu', 'rolling_days'], true)) {
+            $mode = 'unlimited';
+        }
+
+        $maxDays = (int) ($raw['max_days'] ?? 7);
+        if ($maxDays < 1) {
+            $maxDays = 1;
+        } elseif ($maxDays > 90) {
+            $maxDays = 90;
+        }
+
+        return [
+            'mode' => $mode,
+            'max_days' => $maxDays,
+        ];
+    }
+
+    public static function sanitizeRegistrationWindow(?array $raw): array
+    {
+        $raw = $raw ?? [];
+        $validDays = array_keys(self::dayLabelsArabic());
+        $days = array_values(array_unique(array_filter(
+            array_map(fn ($d) => strtolower(trim((string) $d)), (array) ($raw['days'] ?? ['sat'])),
+            fn ($d) => in_array($d, $validDays, true)
+        )));
+        if (empty($days)) {
+            $days = ['sat'];
+        }
+
+        $startTime = self::sanitizeTimeString((string) ($raw['start_time'] ?? '09:00'), '09:00');
+        $endTime = self::sanitizeTimeString((string) ($raw['end_time'] ?? '12:00'), '12:00');
+
+        $tz = trim((string) ($raw['timezone'] ?? 'Asia/Aden'));
+        if ($tz === '' || !in_array($tz, timezone_identifiers_list(), true)) {
+            $tz = 'Asia/Aden';
+        }
+
+        $override = (string) ($raw['manual_override'] ?? 'auto');
+        if (!in_array($override, ['auto', 'force_open', 'force_closed'], true)) {
+            $override = 'auto';
+        }
+
+        $defaultClosed = "عذراً، التسجيل في العيادات مغلق حالياً.\nيُفتح التسجيل أسبوعياً يوم السبت من الساعة 9:00 صباحاً حتى 12:00 ظهراً لحجز مواعيد الأسبوع الحالي فقط.";
+        $closedMsg = mb_substr(trim((string) ($raw['closed_message'] ?? '')), 0, 1000);
+
+        return [
+            'enabled' => (bool) ($raw['enabled'] ?? false),
+            'days' => $days,
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+            'timezone' => $tz,
+            'manual_override' => $override,
+            'closed_message' => $closedMsg !== '' ? $closedMsg : $defaultClosed,
+        ];
+    }
+
+    public static function sanitizeSchedule(?array $raw): array
+    {
+        $raw = $raw ?? [];
+        $validDays = ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri'];
+        $rawShifts = is_array($raw['shifts'] ?? null) ? $raw['shifts'] : [];
+
+        $shifts = [
+            'morning' => [
+                'label' => mb_substr(trim((string) ($rawShifts['morning']['label'] ?? 'الفترة الصباحية')), 0, 60) ?: 'الفترة الصباحية',
+                'default_time' => self::sanitizeTimeString((string) ($rawShifts['morning']['default_time'] ?? '08:00'), '08:00'),
+            ],
+            'evening' => [
+                'label' => mb_substr(trim((string) ($rawShifts['evening']['label'] ?? 'الفترة المسائية')), 0, 60) ?: 'الفترة المسائية',
+                'default_time' => self::sanitizeTimeString((string) ($rawShifts['evening']['default_time'] ?? '16:00'), '16:00'),
+            ],
+        ];
+
+        $defaultCap = (int) ($raw['default_slot_capacity'] ?? 15);
+        if ($defaultCap < 1) {
+            $defaultCap = 1;
+        } elseif ($defaultCap > 500) {
+            $defaultCap = 500;
+        }
+
+        $doctors = [];
+        $seenIds = [];
+        foreach ((array) ($raw['doctors'] ?? []) as $index => $doc) {
+            if (!is_array($doc)) {
+                continue;
+            }
+            $name = mb_substr(trim((string) ($doc['name'] ?? '')), 0, 120);
+            if ($name === '') {
+                continue;
+            }
+
+            $baseId = trim((string) ($doc['id'] ?? ''));
+            if ($baseId === '') {
+                $baseId = 'doc_' . ($index + 1);
+            }
+            $id = $baseId;
+            $suffix = 2;
+            while (in_array($id, $seenIds, true)) {
+                $id = $baseId . '_' . $suffix++;
+            }
+            $seenIds[] = $id;
+
+            $slots = [];
+            $rawSlots = is_array($doc['slots'] ?? null) ? $doc['slots'] : [];
+            foreach ($validDays as $dayKey) {
+                $daySlots = $rawSlots[$dayKey] ?? null;
+                if (!is_array($daySlots)) {
+                    continue;
+                }
+                foreach (['morning', 'evening'] as $shiftKey) {
+                    if (!array_key_exists($shiftKey, $daySlots)) {
+                        continue;
+                    }
+                    $val = $daySlots[$shiftKey];
+                    $slotEnabled = false;
+                    $slotCap = null;
+
+                    if (is_array($val)) {
+                        $slotEnabled = (bool) ($val['enabled'] ?? false);
+                        if ($slotEnabled && isset($val['capacity']) && $val['capacity'] !== '' && is_numeric($val['capacity']) && (int) $val['capacity'] > 0) {
+                            $slotCap = min(500, (int) $val['capacity']);
+                        }
+                    } elseif (is_bool($val)) {
+                        $slotEnabled = $val;
+                    } elseif (is_numeric($val) && (int) $val > 0) {
+                        $slotEnabled = true;
+                        $slotCap = min(500, (int) $val);
+                    } elseif ($val === 0 || $val === '0') {
+                        $slotEnabled = true;
+                    }
+
+                    if ($slotEnabled) {
+                        $slots[$dayKey][$shiftKey] = [
+                            'enabled' => true,
+                            'capacity' => $slotCap,
+                        ];
+                    }
+                }
+            }
+
+            $doctors[] = [
+                'id' => $id,
+                'name' => $name,
+                'specialty' => mb_substr(trim((string) ($doc['specialty'] ?? '')), 0, 120),
+                'active' => array_key_exists('active', $doc) ? (bool) $doc['active'] : true,
+                'slots' => $slots,
+            ];
+        }
+
+        return [
+            'enabled' => (bool) ($raw['enabled'] ?? false),
+            'default_slot_capacity' => $defaultCap,
+            'shifts' => $shifts,
+            'doctors' => $doctors,
+        ];
+    }
+
+    public static function heartCenterTemplate(): array
+    {
+        $slot = fn (?int $cap = null) => ['enabled' => true, 'capacity' => $cap];
+
+        return [
+            'horizon' => [
+                'mode' => 'current_week_sat_thu',
+                'max_days' => 7,
+            ],
+            'registration_window' => [
+                'enabled' => true,
+                'days' => ['sat'],
+                'start_time' => '09:00',
+                'end_time' => '12:00',
+                'timezone' => 'Asia/Aden',
+                'manual_override' => 'auto',
+                'closed_message' => "عذراً، التسجيل في عيادات مؤسسة القلب مغلق حالياً.\nيُفتح التسجيل أسبوعياً يوم السبت من الساعة 9:00 صباحاً حتى 12:00 ظهراً لحجز مواعيد الأسبوع الحالي (السبت - الخميس) فقط.",
+            ],
+            'schedule' => [
+                'enabled' => true,
+                'default_slot_capacity' => 15,
+                'shifts' => [
+                    'morning' => ['label' => 'الفترة الصباحية', 'default_time' => '08:00'],
+                    'evening' => ['label' => 'الفترة المسائية', 'default_time' => '16:00'],
+                ],
+                'doctors' => [
+                    [
+                        'id' => 'doc_saeed_wahdeen',
+                        'name' => 'د. سعيد وحدين',
+                        'specialty' => 'أطفال',
+                        'active' => true,
+                        'slots' => [
+                            'sat' => ['morning' => $slot(10), 'evening' => $slot(7)],
+                            'sun' => ['evening' => $slot(10)],
+                            'mon' => ['morning' => $slot(7), 'evening' => $slot(10)],
+                            'tue' => ['morning' => $slot(10), 'evening' => $slot(7)],
+                            'wed' => ['morning' => $slot(7), 'evening' => $slot(10)],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_amna_sorour',
+                        'name' => 'د. آمنة سرور',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sat' => ['morning' => $slot(), 'evening' => $slot()],
+                            'tue' => ['morning' => $slot()],
+                            'wed' => ['evening' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_ajlan_alajili',
+                        'name' => 'د. عجلان العجيلي',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sat' => ['morning' => $slot(), 'evening' => $slot()],
+                            'tue' => ['evening' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_afnan_amara',
+                        'name' => 'د. أفنان عمارة',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sat' => ['morning' => $slot()],
+                            'mon' => ['morning' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_shifa_baashan',
+                        'name' => 'د. شفاء باعشن',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sat' => ['evening' => $slot()],
+                            'wed' => ['morning' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_abdullah_alaidarous',
+                        'name' => 'د. عبدالله العيدروس',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sun' => ['morning' => $slot()],
+                            'mon' => ['evening' => $slot()],
+                            'wed' => ['morning' => $slot(), 'evening' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_amani_qandous',
+                        'name' => 'د. أماني قندوس',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sun' => ['morning' => $slot()],
+                            'thu' => ['morning' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_waseem_aljabri',
+                        'name' => 'د. وسيم الجابري',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sun' => ['evening' => $slot()],
+                            'tue' => ['morning' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_sharif_aldhamad',
+                        'name' => 'د. شريف حمدي الضماد',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sun' => ['evening' => $slot()],
+                            'tue' => ['morning' => $slot()],
+                            'wed' => ['morning' => $slot()],
+                            'thu' => ['morning' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_tayeb_bafadl',
+                        'name' => 'د. طيب بافضل',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'sun' => ['evening' => $slot()],
+                            'mon' => ['evening' => $slot()],
+                            'tue' => ['evening' => $slot()],
+                        ],
+                    ],
+                    [
+                        'id' => 'doc_suhair_salem',
+                        'name' => 'د. سهير سالم',
+                        'specialty' => 'عيادة قلب',
+                        'active' => true,
+                        'slots' => [
+                            'mon' => ['morning' => $slot(), 'evening' => $slot()],
+                            'tue' => ['evening' => $slot()],
+                            'thu' => ['morning' => $slot()],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    private static function sanitizeTimeString(string $value, string $fallback): string
+    {
+        $clean = trim($value);
+        if (preg_match('/^([01]?\d|2[0-3]):([0-5]\d)$/', $clean, $m)) {
+            return str_pad($m[1], 2, '0', STR_PAD_LEFT) . ':' . $m[2];
+        }
+        return $fallback;
     }
 
     public static function formatDepositPrompt(Company $company): string

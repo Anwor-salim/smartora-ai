@@ -1,0 +1,227 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Appointment;
+use App\Models\Company;
+use App\Models\Message;
+use App\Models\User;
+use App\Services\AiChatService;
+use App\Support\BookingSettings;
+use Carbon\Carbon;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Tests\TestCase;
+
+class WeeklyDoctorScheduleBookingTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        putenv('GEMINI_API_KEY=');
+        putenv('OPENAI_API_KEY=');
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
+    private function lastBotIntent(array $reply): ?string
+    {
+        $msg = Message::where('conversation_id', $reply['conversation_id'] ?? 0)
+            ->where('sender', 'bot')
+            ->latest('id')
+            ->first();
+
+        return is_array($msg?->metadata) ? ($msg->metadata['intent'] ?? null) : null;
+    }
+
+    private function createHeartCenterCompanyAndManager(array $settingsOverrides = []): array
+    {
+        $tpl = BookingSettings::heartCenterTemplate();
+
+        $company = Company::create([
+            'name' => 'مؤسسة القلب',
+            'slug' => 'heart-center-' . uniqid(),
+            'industry_type' => 'clinic',
+            'enabled_channels' => ['whatsapp'],
+            'enabled_modules' => ['appointments'],
+            'status' => 'active',
+            'subscription_plan' => '3_months',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonths(3),
+            'settings' => array_merge([
+                'timezone' => 'Asia/Aden',
+                'booking_enabled' => true,
+                'booking_approval_mode' => 'auto_confirm',
+                'booking_notify_reception_whatsapp' => false,
+                'booking_daily_limit' => 50,
+                'booking_working_days' => ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'],
+                'booking_allow_next_week' => false,
+                'booking_allow_same_day' => true,
+                'booking_horizon' => $tpl['horizon'],
+                'booking_registration_window' => $tpl['registration_window'],
+                'booking_schedule' => $tpl['schedule'],
+                'booking_fields' => [
+                    ['key' => 'customer_name', 'label' => 'الاسم', 'type' => 'name', 'required' => true, 'prompt' => ''],
+                    ['key' => 'appointment_date', 'label' => 'التاريخ', 'type' => 'date', 'required' => true, 'prompt' => ''],
+                    ['key' => 'appointment_time', 'label' => 'الوقت', 'type' => 'time', 'required' => true, 'prompt' => ''],
+                ],
+            ], $settingsOverrides),
+        ]);
+
+        $manager = User::create([
+            'company_id' => $company->id,
+            'name' => 'مدير مؤسسة القلب',
+            'email' => 'heart-' . uniqid() . '@smartora.test',
+            'password' => Hash::make('secret123'),
+            'role' => 'company_admin',
+            'status' => 'active',
+        ]);
+
+        return [$company, $manager];
+    }
+
+    public function test_company_can_save_and_load_horizon_window_and_weekly_doctor_schedule(): void
+    {
+        [$company, $manager] = $this->createHeartCenterCompanyAndManager();
+        $tpl = BookingSettings::heartCenterTemplate();
+
+        $res = $this->actingAs($manager)->putJson('/api/company/booking-settings', [
+            'booking_enabled' => true,
+            'booking_approval_mode' => 'reception_approval',
+            'booking_notify_reception_whatsapp' => false,
+            'booking_daily_limit' => 30,
+            'booking_working_days' => ['sat', 'sun', 'mon', 'tue', 'wed', 'thu'],
+            'horizon' => $tpl['horizon'],
+            'registration_window' => $tpl['registration_window'],
+            'schedule' => $tpl['schedule'],
+        ]);
+
+        $res->assertOk()
+            ->assertJsonPath('horizon.mode', 'current_week_sat_thu')
+            ->assertJsonPath('registration_window.enabled', true)
+            ->assertJsonPath('registration_window.start_time', '09:00')
+            ->assertJsonPath('registration_window.end_time', '12:00')
+            ->assertJsonPath('schedule.enabled', true)
+            ->assertJsonCount(11, 'schedule.doctors')
+            ->assertJsonPath('schedule.doctors.0.name', 'د. سعيد وحدين')
+            ->assertJsonPath('schedule.doctors.0.slots.sat.morning.capacity', 10)
+            ->assertJsonPath('schedule.doctors.0.slots.sat.evening.capacity', 7);
+
+        $getRes = $this->actingAs($manager)->getJson('/api/company/booking-settings');
+        $getRes->assertOk()
+            ->assertJsonCount(11, 'heart_center_template.schedule.doctors')
+            ->assertJsonPath('schedule.doctors.1.name', 'د. آمنة سرور');
+    }
+
+    public function test_registration_window_blocks_outside_hours_and_honors_manual_force_open(): void
+    {
+        [$company] = $this->createHeartCenterCompanyAndManager();
+        $ai = app(AiChatService::class);
+
+        // Monday at 10:00 Aden time (window is only Saturday 09:00-12:00)
+        Carbon::setTestNow(Carbon::create(2026, 12, 7, 10, 0, 0, 'Asia/Aden'));
+        $closedReply = $ai->handleCustomerMessage($company, '967700000111', 'أبغى أحجز موعد', 'whatsapp', 'أحمد');
+        $this->assertEquals('booking_window_closed', $this->lastBotIntent($closedReply));
+        $this->assertStringContainsString('مغلق', $closedReply['reply']);
+
+        // Enable manual force_open while still Monday -> booking starts and lists doctors!
+        $settings = $company->settings;
+        $settings['booking_registration_window']['manual_override'] = 'force_open';
+        $company->update(['settings' => $settings]);
+
+        $openReply = $ai->handleCustomerMessage($company->fresh(), '967700000111', 'أبغى أحجز موعد', 'whatsapp', 'أحمد');
+        $this->assertEquals('booking_select_doctor', $this->lastBotIntent($openReply));
+        $this->assertStringContainsString('د. سعيد وحدين', $openReply['reply']);
+
+        // Back to auto mode, on Saturday 10:15 Aden time -> open automatically!
+        $settings['booking_registration_window']['manual_override'] = 'auto';
+        $company->update(['settings' => $settings]);
+        Carbon::setTestNow(Carbon::create(2026, 12, 5, 10, 15, 0, 'Asia/Aden'));
+
+        $satOpenReply = $ai->handleCustomerMessage($company->fresh(), '967700000222', 'احجز لي', 'whatsapp', 'خالد');
+        $this->assertEquals('booking_select_doctor', $this->lastBotIntent($satOpenReply));
+    }
+
+    public function test_weekly_doctor_shift_booking_independent_queues_horizon_and_csv_export(): void
+    {
+        // Set time to Saturday 2026-12-05 10:00 Asia/Aden (inside registration window)
+        Carbon::setTestNow(Carbon::create(2026, 12, 5, 10, 0, 0, 'Asia/Aden'));
+
+        $tpl = BookingSettings::heartCenterTemplate();
+        // Set Dr. Saeed Wahdeen Saturday morning capacity = 1 so we test capacity exhaustion easily
+        $tpl['schedule']['doctors'][0]['slots']['sat']['morning']['capacity'] = 1;
+
+        [$company, $manager] = $this->createHeartCenterCompanyAndManager([
+            'booking_schedule' => $tpl['schedule'],
+        ]);
+
+        $ai = app(AiChatService::class);
+
+        // Customer 1 picks Doctor 1 -> Slot 1 (Sat morning) -> Name -> Booking created with queue #1
+        $r1 = $ai->handleCustomerMessage($company, '967711111111', 'احجز موعد', 'whatsapp');
+        $this->assertEquals('booking_select_doctor', $this->lastBotIntent($r1));
+
+        $r2 = $ai->handleCustomerMessage($company, '967711111111', '1', 'whatsapp');
+        $this->assertEquals('booking_select_slot', $this->lastBotIntent($r2));
+        $this->assertStringContainsString('د. سعيد وحدين', $r2['reply']);
+        $this->assertStringContainsString('الفترة الصباحية', $r2['reply']);
+
+        $r3 = $ai->handleCustomerMessage($company, '967711111111', '1', 'whatsapp');
+        $this->assertEquals('booking_collecting', $this->lastBotIntent($r3));
+
+        $r4 = $ai->handleCustomerMessage($company, '967711111111', 'اسمي سالم محسن', 'whatsapp');
+        $this->assertEquals('appointment_created', $this->lastBotIntent($r4));
+
+        $appt1 = Appointment::where('company_id', $company->id)->where('customer_phone', '967711111111')->first();
+        $this->assertNotNull($appt1);
+        $this->assertEquals('د. سعيد وحدين', $appt1->doctor_name);
+        $this->assertEquals('morning', $appt1->shift);
+        $this->assertEquals('2026-12-05', $appt1->appointment_date->toDateString());
+        $this->assertEquals(1, $appt1->queue_number);
+
+        // Customer 2 picks Doctor 1 EVENING on the SAME Saturday -> must get independent queue #1!
+        $b1 = $ai->handleCustomerMessage($company, '967722222222', 'احجز مع د. سعيد وحدين', 'whatsapp');
+        $this->assertEquals('booking_select_slot', $this->lastBotIntent($b1));
+        // Saturday morning (cap 1) is full so it should NOT be offered as available anymore!
+        $this->assertStringNotContainsString('السبت (2026-12-05)* — الفترة الصباحية', $b1['reply']);
+
+        // Customer 2 tries booking next week Saturday (2026-12-12) -> blocked by 1-week horizon!
+        $bOut = $ai->handleCustomerMessage($company, '967722222222', '2026-12-12 المساء', 'whatsapp');
+        $this->assertEquals('booking_outside_horizon', $this->lastBotIntent($bOut));
+
+        // Customer 2 picks 2026-12-05 المساء (slot 1 now) and gives name
+        $b2 = $ai->handleCustomerMessage($company, '967722222222', '2026-12-05 المساء', 'whatsapp');
+        $this->assertEquals('booking_collecting', $this->lastBotIntent($b2));
+
+        $b3 = $ai->handleCustomerMessage($company, '967722222222', 'اسمي فاطمة سالم', 'whatsapp');
+        $this->assertEquals('appointment_created', $this->lastBotIntent($b3));
+
+        $appt2 = Appointment::where('company_id', $company->id)->where('customer_phone', '967722222222')->first();
+        $this->assertNotNull($appt2);
+        $this->assertEquals('د. سعيد وحدين', $appt2->doctor_name);
+        $this->assertEquals('evening', $appt2->shift);
+        $this->assertEquals('2026-12-05', $appt2->appointment_date->toDateString());
+        $this->assertEquals(1, $appt2->queue_number);
+
+        // Verify Company API filtering by doctor & shift
+        $listRes = $this->actingAs($manager)->getJson('/api/company/appointments?doctor=' . urlencode('د. سعيد وحدين') . '&shift=morning');
+        $listRes->assertOk()
+            ->assertJsonCount(1, 'appointments')
+            ->assertJsonPath('appointments.0.customer_name', 'سالم محسن')
+            ->assertJsonPath('appointments.0.shift', 'morning');
+
+        // Verify CSV export endpoint works cleanly (must not hit /appointments/{id})
+        $csvRes = $this->actingAs($manager)->get('/api/company/appointments/export-csv?shift=evening');
+        $csvRes->assertOk();
+        $this->assertStringContainsString('text/csv', (string) $csvRes->headers->get('Content-Type'));
+        $csvBody = $csvRes->getContent();
+        $this->assertStringContainsString('فاطمة سالم', $csvBody);
+        $this->assertStringNotContainsString('سالم محسن', $csvBody);
+    }
+}

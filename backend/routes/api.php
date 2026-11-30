@@ -122,6 +122,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::delete('/documents/{id}', [CompanyController::class, 'deleteDocument']);
 
         Route::get('/appointments', [CompanyController::class, 'appointments']);
+        Route::get('/appointments/export-csv', [CompanyController::class, 'exportAppointmentsCsv']);
         Route::get('/appointments/{id}', [CompanyController::class, 'appointmentDetail']);
         Route::post('/appointments/{id}/approve', [CompanyController::class, 'approveAppointment']);
         Route::post('/appointments/{id}/reject', [CompanyController::class, 'rejectAppointment']);

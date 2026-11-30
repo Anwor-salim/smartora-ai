@@ -78,7 +78,7 @@ class AppointmentBookingService
         // Fallback to structured booking fields (or legacy booking_custom_fields)
         $bookingCfg = BookingSettings::forCompany($company);
         $structuredFields = $bookingCfg['fields'] ?? [];
-        $customFields = array_values(array_filter(array_map(fn ($f) => trim((string) ($f['label'] ?? '')), $structuredFields)));
+        $customFields = array_values(array_filter(array_map(fn($f) => trim((string) ($f['label'] ?? '')), $structuredFields)));
 
         if (empty($customFields)) {
             $customFields = ['الاسم', 'التاريخ', 'الوقت'];
@@ -282,9 +282,14 @@ class AppointmentBookingService
     {
         $skipped = [];
         $cursor = $fromDate->copy()->startOfDay();
+        $horizonRange = $this->getAllowedBookingDateRange($company, $fromDate);
+        $horizonMax = $horizonRange['max_date'] ?? null;
         $weekEnd = !$this->isNextWeekAllowed($company)
             ? $this->getCurrentWeekBounds($company)['end']
             : null;
+        if ($horizonMax !== null && ($weekEnd === null || $horizonMax->lt($weekEnd))) {
+            $weekEnd = $horizonMax;
+        }
 
         for ($i = 0; $i < $maxLookaheadDays; $i++) {
             if ($weekEnd !== null && $cursor->gt($weekEnd)) {
@@ -314,6 +319,298 @@ class AppointmentBookingService
         }
 
         return null;
+    }
+
+    public function getRegistrationWindowStatus(Company $company, ?Carbon $now = null): array
+    {
+        $cfg = BookingSettings::forCompany($company);
+        $win = $cfg['registration_window'];
+        $tz = $win['timezone'] ?: $this->getCompanyTimezone($company);
+        $localNow = ($now ? $now->copy() : Carbon::now())->setTimezone($tz);
+
+        if (empty($win['enabled'])) {
+            return [
+                'open' => true,
+                'reason' => 'unrestricted',
+                'message' => '',
+                'window' => $win,
+                'local_time' => $localNow->format('Y-m-d H:i'),
+            ];
+        }
+
+        if (($win['manual_override'] ?? 'auto') === 'force_open') {
+            return [
+                'open' => true,
+                'reason' => 'force_open',
+                'message' => '',
+                'window' => $win,
+                'local_time' => $localNow->format('Y-m-d H:i'),
+            ];
+        }
+
+        if (($win['manual_override'] ?? 'auto') === 'force_closed') {
+            return [
+                'open' => false,
+                'reason' => 'force_closed',
+                'message' => $win['closed_message'],
+                'window' => $win,
+                'local_time' => $localNow->format('Y-m-d H:i'),
+            ];
+        }
+
+        $dayKey = strtolower($localNow->format('D'));
+        $currentHm = $localNow->format('H:i');
+        $inDay = in_array($dayKey, (array) ($win['days'] ?? ['sat']), true);
+        $inHours = $currentHm >= (string) $win['start_time'] && $currentHm <= (string) $win['end_time'];
+        $isOpen = $inDay && $inHours;
+
+        return [
+            'open' => $isOpen,
+            'reason' => $isOpen ? 'within_window' : 'outside_window',
+            'message' => $isOpen ? '' : $win['closed_message'],
+            'window' => $win,
+            'local_time' => $localNow->format('Y-m-d H:i'),
+        ];
+    }
+
+    public function getAllowedBookingDateRange(Company $company, ?Carbon $now = null): array
+    {
+        $cfg = BookingSettings::forCompany($company);
+        $horizon = $cfg['horizon'];
+        $tz = $cfg['registration_window']['timezone'] ?: $this->getCompanyTimezone($company);
+        $today = ($now ? $now->copy() : Carbon::now())->setTimezone($tz)->startOfDay();
+        $mode = (string) ($horizon['mode'] ?? 'unlimited');
+
+        if ($mode === 'current_week_sat_thu') {
+            if ($today->dayOfWeek === Carbon::FRIDAY) {
+                $weekSat = $today->copy()->addDay();
+                $weekThu = $weekSat->copy()->addDays(5);
+                return [
+                    'mode' => $mode,
+                    'min_date' => $weekSat->copy(),
+                    'max_date' => $weekThu->copy(),
+                    'week_start' => $weekSat->copy(),
+                    'week_end' => $weekThu->copy(),
+                ];
+            }
+
+            $daysSinceSat = ($today->dayOfWeek - Carbon::SATURDAY + 7) % 7;
+            $weekSat = $today->copy()->subDays($daysSinceSat);
+            $weekThu = $weekSat->copy()->addDays(5);
+            $minDate = $today->gt($weekSat) ? $today->copy() : $weekSat->copy();
+
+            return [
+                'mode' => $mode,
+                'min_date' => $minDate,
+                'max_date' => $weekThu->copy(),
+                'week_start' => $weekSat->copy(),
+                'week_end' => $weekThu->copy(),
+            ];
+        }
+
+        if ($mode === 'rolling_days') {
+            $maxDays = max(1, (int) ($horizon['max_days'] ?? 7));
+            return [
+                'mode' => $mode,
+                'min_date' => $today->copy(),
+                'max_date' => $today->copy()->addDays($maxDays - 1),
+            ];
+        }
+
+        return [
+            'mode' => 'unlimited',
+            'min_date' => $today->copy(),
+            'max_date' => null,
+        ];
+    }
+
+    public function isDateWithinHorizon(Company $company, Carbon $date, ?Carbon $now = null): bool
+    {
+        $range = $this->getAllowedBookingDateRange($company, $now);
+        $tz = $range['min_date']->timezoneName;
+        $targetStr = $date->copy()->setTimezone($tz)->toDateString();
+
+        if ($targetStr < $range['min_date']->toDateString()) {
+            return false;
+        }
+        if ($range['max_date'] !== null && $targetStr > $range['max_date']->toDateString()) {
+            return false;
+        }
+
+        return true;
+    }
+
+    public function isDoctorScheduleEnabled(Company $company): bool
+    {
+        $cfg = BookingSettings::forCompany($company);
+        return !empty($cfg['schedule']['enabled']) && !empty($this->getActiveDoctors($company));
+    }
+
+    public function getActiveDoctors(Company $company): array
+    {
+        $cfg = BookingSettings::forCompany($company);
+        return array_values(array_filter(
+            (array) ($cfg['schedule']['doctors'] ?? []),
+            fn ($doc) => !empty($doc['active']) && !empty($doc['name']) && !empty($doc['slots'])
+        ));
+    }
+
+    public function getDoctorSlotCapacity(Company $company, array $doctor, string $dayKey, string $shift): int
+    {
+        $cfg = BookingSettings::forCompany($company);
+        $defaultCap = (int) ($cfg['schedule']['default_slot_capacity'] ?? 15);
+        $slot = $doctor['slots'][$dayKey][$shift] ?? null;
+
+        if (is_array($slot) && !empty($slot['capacity']) && (int) $slot['capacity'] > 0) {
+            return (int) $slot['capacity'];
+        }
+
+        return max(1, $defaultCap);
+    }
+
+    public function countBookedForDoctorSlot(Company $company, string $doctorName, Carbon $date, string $shift): int
+    {
+        return Appointment::where('company_id', $company->id)
+            ->whereDate('appointment_date', $date->toDateString())
+            ->where('doctor_name', $doctorName)
+            ->where('shift', $shift)
+            ->whereIn('status', Appointment::ACTIVE_STATUSES)
+            ->count();
+    }
+
+    public function getAvailableSlotsForDoctor(Company $company, array $doctor, ?Carbon $fromDate = null, bool $onlyAvailable = true): array
+    {
+        $cfg = BookingSettings::forCompany($company);
+        $schedule = $cfg['schedule'];
+        $shiftsCfg = $schedule['shifts'] ?? [];
+        $range = $this->getAllowedBookingDateRange($company, $fromDate);
+        $cursor = $range['min_date']->copy();
+        $end = $range['max_date'] ? $range['max_date']->copy() : $cursor->copy()->addDays(13);
+
+        $slots = [];
+        $guard = 0;
+        while ($cursor->lte($end) && $guard < 45) {
+            $guard++;
+            $dayKey = strtolower($cursor->format('D'));
+            $docDaySlots = $doctor['slots'][$dayKey] ?? [];
+
+            foreach (['morning', 'evening'] as $shiftKey) {
+                $slotEntry = $docDaySlots[$shiftKey] ?? null;
+                if (empty($slotEntry['enabled'])) {
+                    continue;
+                }
+
+                $cap = $this->getDoctorSlotCapacity($company, $doctor, $dayKey, $shiftKey);
+                $booked = $this->countBookedForDoctorSlot($company, $doctor['name'], $cursor, $shiftKey);
+                $remaining = max(0, $cap - $booked);
+
+                if ($onlyAvailable && $remaining <= 0) {
+                    continue;
+                }
+
+                $slots[] = [
+                    'date' => $cursor->copy(),
+                    'date_string' => $cursor->toDateString(),
+                    'day_key' => $dayKey,
+                    'arabic_day' => $this->arabicDayName($cursor),
+                    'shift' => $shiftKey,
+                    'shift_label' => (string) ($shiftsCfg[$shiftKey]['label'] ?? ($shiftKey === 'morning' ? 'الفترة الصباحية' : 'الفترة المسائية')),
+                    'default_time' => (string) ($shiftsCfg[$shiftKey]['default_time'] ?? ($shiftKey === 'morning' ? '08:00' : '16:00')),
+                    'capacity' => $cap,
+                    'booked' => $booked,
+                    'remaining' => $remaining,
+                    'doctor_name' => $doctor['name'],
+                    'clinic_specialty' => (string) ($doctor['specialty'] ?? ''),
+                ];
+            }
+
+            $cursor->addDay();
+        }
+
+        return $slots;
+    }
+
+    public function matchDoctorFromMessage(Company $company, string $message): ?array
+    {
+        $doctors = $this->getActiveDoctors($company);
+        if (empty($doctors)) {
+            return null;
+        }
+
+        $trimmed = strtr(trim($message), [
+            '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+            '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+        ]);
+
+        if (preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', $trimmed, $numMatch)) {
+            $idx = (int) $numMatch[1] - 1;
+            if ($idx >= 0 && isset($doctors[$idx])) {
+                return $doctors[$idx];
+            }
+        }
+
+        $normMsg = $this->normalizeDoctorSearchText($trimmed);
+        if ($normMsg === '') {
+            return null;
+        }
+
+        $bestMatch = null;
+        $bestScore = 0;
+
+        foreach ($doctors as $doc) {
+            $normDoc = $this->normalizeDoctorSearchText($doc['name']);
+            if ($normDoc === '') {
+                continue;
+            }
+
+            if (mb_strpos($normMsg, $normDoc) !== false) {
+                return $doc;
+            }
+
+            $tokens = array_values(array_filter(
+                preg_split('/\s+/u', $normDoc) ?: [],
+                fn (string $t) => mb_strlen($t) >= 3
+            ));
+            $hits = 0;
+            foreach ($tokens as $tok) {
+                if (preg_match('/(?:^|\s)(?:ال)?' . preg_quote(preg_replace('/^ال/u', '', $tok), '/') . '(?:\s|$)/u', $normMsg)) {
+                    $hits += mb_strlen($tok);
+                } elseif (mb_strpos($normMsg, $tok) !== false) {
+                    $hits += mb_strlen($tok);
+                }
+            }
+
+            if ($hits > $bestScore) {
+                $bestScore = $hits;
+                $bestMatch = $doc;
+            }
+        }
+
+        return $bestScore >= 4 ? $bestMatch : null;
+    }
+
+    public function parseShiftFromMessage(string $message): ?string
+    {
+        $norm = $this->normalizeArabicText($message);
+        $hasMorning = (bool) preg_match('/(صباح|صباحي|صباحيه|صباحا|\bam\b)/ui', $norm);
+        $hasEvening = (bool) preg_match('/(مساء|مسائي|مسائيه|مساءا|عصر|\bpm\b)/ui', $norm);
+
+        if ($hasMorning && !$hasEvening) {
+            return 'morning';
+        }
+        if ($hasEvening && !$hasMorning) {
+            return 'evening';
+        }
+
+        return null;
+    }
+
+    protected function normalizeDoctorSearchText(string $text): string
+    {
+        $norm = $this->normalizeArabicText($text);
+        $norm = preg_replace('/(?:د\.?|دكتور(?:ة|ه)?|الدكتور(?:ة|ه)?|أ\.?|ا\.?)\s+/u', ' ', $norm);
+        $norm = preg_replace('/[.\-_،,؛:!?؟\/()\[\]]+/u', ' ', $norm);
+        return trim(preg_replace('/\s+/u', ' ', (string) $norm));
     }
 
     /**
@@ -445,18 +742,50 @@ class AppointmentBookingService
 
         // 4. Explicit Arabic/English month-name dates (e.g., "28 نوفمبر", "28 نوفمبر 2026", "28 Nov")
         $monthMap = [
-            'يناير' => 1, 'جانفي' => 1, 'january' => 1, 'jan' => 1,
-            'فبراير' => 2, 'فيفري' => 2, 'february' => 2, 'feb' => 2,
-            'مارس' => 3, 'march' => 3, 'mar' => 3,
-            'ابريل' => 4, 'افريل' => 4, 'april' => 4, 'apr' => 4,
-            'مايو' => 5, 'ماي' => 5, 'may' => 5,
-            'يونيو' => 6, 'جوان' => 6, 'june' => 6, 'jun' => 6,
-            'يوليو' => 7, 'جويلية' => 7, 'جويليه' => 7, 'july' => 7, 'jul' => 7,
-            'اغسطس' => 8, 'اوت' => 8, 'august' => 8, 'aug' => 8,
-            'سبتمبر' => 9, 'september' => 9, 'sept' => 9, 'sep' => 9,
-            'اكتوبر' => 10, 'october' => 10, 'oct' => 10,
-            'نوفمبر' => 11, 'november' => 11, 'nov' => 11,
-            'ديسمبر' => 12, 'december' => 12, 'dec' => 12,
+            'يناير' => 1,
+            'جانفي' => 1,
+            'january' => 1,
+            'jan' => 1,
+            'فبراير' => 2,
+            'فيفري' => 2,
+            'february' => 2,
+            'feb' => 2,
+            'مارس' => 3,
+            'march' => 3,
+            'mar' => 3,
+            'ابريل' => 4,
+            'افريل' => 4,
+            'april' => 4,
+            'apr' => 4,
+            'مايو' => 5,
+            'ماي' => 5,
+            'may' => 5,
+            'يونيو' => 6,
+            'جوان' => 6,
+            'june' => 6,
+            'jun' => 6,
+            'يوليو' => 7,
+            'جويلية' => 7,
+            'جويليه' => 7,
+            'july' => 7,
+            'jul' => 7,
+            'اغسطس' => 8,
+            'اوت' => 8,
+            'august' => 8,
+            'aug' => 8,
+            'سبتمبر' => 9,
+            'september' => 9,
+            'sept' => 9,
+            'sep' => 9,
+            'اكتوبر' => 10,
+            'october' => 10,
+            'oct' => 10,
+            'نوفمبر' => 11,
+            'november' => 11,
+            'nov' => 11,
+            'ديسمبر' => 12,
+            'december' => 12,
+            'dec' => 12,
         ];
         $monthPattern = implode('|', array_keys($monthMap));
         if (preg_match('/\b(\d{1,2})\s+(?:من\s+)?(' . $monthPattern . ')(?:\s+(20\d{2}))?\b/ui', $norm, $mm)) {
@@ -549,13 +878,14 @@ class AppointmentBookingService
         Carbon $date,
         ?string $time = null,
         ?string $customerName = null,
-        ?array $depositData = null
+        ?array $depositData = null,
+        ?array $doctorSlot = null
     ): array {
         $tz = $this->getCompanyTimezone($company);
         $targetDate = $date->copy()->setTimezone($tz)->startOfDay();
         $dateString = $targetDate->toDateString();
 
-        $txResult = DB::transaction(function () use ($company, $conversation, $formData, $targetDate, $dateString, $time, $customerName, $depositData) {
+        $txResult = DB::transaction(function () use ($company, $conversation, $formData, $targetDate, $dateString, $time, $customerName, $depositData, $doctorSlot) {
             $existing = $this->findActiveAppointment($company, $conversation->customer_phone);
             if ($existing) {
                 return [
@@ -583,7 +913,18 @@ class AppointmentBookingService
                 ];
             }
 
-            if ($this->isDateBeyondCurrentWeek($company, $targetDate)) {
+            $horizonRange = $this->getAllowedBookingDateRange($company);
+            if (($horizonRange['mode'] ?? 'unlimited') !== 'unlimited' && !$this->isDateWithinHorizon($company, $targetDate)) {
+                return [
+                    'ok' => false,
+                    'reason' => 'outside_horizon',
+                    'requested_date' => $targetDate,
+                    'max_date' => $horizonRange['max_date'],
+                    'next_available' => $this->findNextAvailableDate($company, $horizonRange['min_date']),
+                ];
+            }
+
+            if (($horizonRange['mode'] ?? 'unlimited') === 'unlimited' && $this->isDateBeyondCurrentWeek($company, $targetDate)) {
                 return [
                     'ok' => false,
                     'reason' => 'next_week_blocked',
@@ -593,19 +934,50 @@ class AppointmentBookingService
                 ];
             }
 
-            if ($this->getRemainingSlots($company, $targetDate) <= 0) {
-                return [
-                    'ok' => false,
-                    'reason' => 'day_full',
-                    'requested_date' => $targetDate,
-                    'next_available' => $this->findNextAvailableDate($company, $targetDate->copy()->addDay()),
-                ];
-            }
+            $doctorName = $doctorSlot['doctor_name'] ?? null;
+            $clinicSpecialty = $doctorSlot['clinic_specialty'] ?? null;
+            $shift = $doctorSlot['shift'] ?? null;
 
-            $maxQueue = (int) Appointment::where('company_id', $company->id)
-                ->whereDate('appointment_date', $dateString)
-                ->max('queue_number');
-            $queueNumber = $maxQueue + 1;
+            if ($doctorName && $shift) {
+                $bookedForSlot = Appointment::where('company_id', $company->id)
+                    ->whereDate('appointment_date', $dateString)
+                    ->where('doctor_name', $doctorName)
+                    ->where('shift', $shift)
+                    ->whereIn('status', Appointment::ACTIVE_STATUSES)
+                    ->lockForUpdate()
+                    ->count();
+                $slotCapacity = max(1, (int) ($doctorSlot['capacity'] ?? 15));
+                if ($bookedForSlot >= $slotCapacity) {
+                    return [
+                        'ok' => false,
+                        'reason' => 'doctor_slot_full',
+                        'requested_date' => $targetDate,
+                        'doctor_name' => $doctorName,
+                        'shift' => $shift,
+                    ];
+                }
+
+                $maxQueue = (int) Appointment::where('company_id', $company->id)
+                    ->whereDate('appointment_date', $dateString)
+                    ->where('doctor_name', $doctorName)
+                    ->where('shift', $shift)
+                    ->max('queue_number');
+                $queueNumber = $maxQueue + 1;
+            } else {
+                if ($this->getRemainingSlots($company, $targetDate) <= 0) {
+                    return [
+                        'ok' => false,
+                        'reason' => 'day_full',
+                        'requested_date' => $targetDate,
+                        'next_available' => $this->findNextAvailableDate($company, $targetDate->copy()->addDay()),
+                    ];
+                }
+
+                $maxQueue = (int) Appointment::where('company_id', $company->id)
+                    ->whereDate('appointment_date', $dateString)
+                    ->max('queue_number');
+                $queueNumber = $maxQueue + 1;
+            }
 
             $bookingCode = 'BK-' . $company->id . '-' . $targetDate->format('md') . '-' . str_pad((string) $queueNumber, 2, '0', STR_PAD_LEFT);
             if (Appointment::where('booking_code', $bookingCode)->exists()) {
@@ -636,6 +1008,9 @@ class AppointmentBookingService
                 'booking_code' => $bookingCode,
                 'channel' => $conversation->channel ?: 'whatsapp',
                 'customer_phone' => $conversation->customer_phone,
+                'doctor_name' => $doctorName,
+                'clinic_specialty' => $clinicSpecialty ?: null,
+                'shift' => $shift,
                 'customer_name' => $resolvedName,
                 'appointment_date' => $dateString,
                 'appointment_time' => $time,
@@ -662,7 +1037,11 @@ class AppointmentBookingService
                 : ($initialStatus === 'approved'
                     ? "حجز مؤكد جديد ({$bookingCode})"
                     : "طلب حجز جديد بانتظار المراجعة ({$bookingCode})");
-            $notifMsg = "العميل: {$resolvedName} ({$conversation->customer_phone}) | الموعد: {$dayName} {$dateString}"
+            $shiftText = $shift === 'morning' ? 'صباحاً' : ($shift === 'evening' ? 'مساءً' : '');
+            $notifMsg = "العميل: {$resolvedName} ({$conversation->customer_phone})"
+                . ($doctorName ? " | الطبيب: {$doctorName}" : '')
+                . ($shiftText ? " ({$shiftText})" : '')
+                . " | الموعد: {$dayName} {$dateString}"
                 . ($time ? " الساعة {$time}" : '')
                 . " | الدور #{$queueNumber}"
                 . ($hasDeposit ? ' | مرفق إثبات العربون للمراجعة' : '');
@@ -676,6 +1055,8 @@ class AppointmentBookingService
                     'appointment_id' => $appointment->id,
                     'booking_code' => $bookingCode,
                     'date' => $dateString,
+                    'doctor_name' => $doctorName,
+                    'shift' => $shift,
                     'queue_number' => $queueNumber,
                     'status' => $initialStatus,
                 ],
@@ -741,34 +1122,34 @@ class AppointmentBookingService
 
             if ($dateChanged && $targetDate && $newDateStr) {
                 if ($this->isPastDate($company, $targetDate)) {
-                return [
-                    'ok' => false,
-                    'reason' => 'past_date',
-                    'requested_date' => $targetDate,
-                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()),
-                ];
-            }
+                    return [
+                        'ok' => false,
+                        'reason' => 'past_date',
+                        'requested_date' => $targetDate,
+                        'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()),
+                    ];
+                }
 
-            if ($this->isSameDayBlocked($company, $targetDate)) {
-                return [
-                    'ok' => false,
-                    'reason' => 'same_day_blocked',
-                    'requested_date' => $targetDate,
-                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()->addDay()),
-                ];
-            }
+                if ($this->isSameDayBlocked($company, $targetDate)) {
+                    return [
+                        'ok' => false,
+                        'reason' => 'same_day_blocked',
+                        'requested_date' => $targetDate,
+                        'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()->addDay()),
+                    ];
+                }
 
-            if ($this->isDateBeyondCurrentWeek($company, $targetDate)) {
-                return [
-                    'ok' => false,
-                    'reason' => 'next_week_blocked',
-                    'requested_date' => $targetDate,
-                    'week_end' => $this->getCurrentWeekBounds($company)['end'],
-                    'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()),
-                ];
-            }
+                if ($this->isDateBeyondCurrentWeek($company, $targetDate)) {
+                    return [
+                        'ok' => false,
+                        'reason' => 'next_week_blocked',
+                        'requested_date' => $targetDate,
+                        'week_end' => $this->getCurrentWeekBounds($company)['end'],
+                        'next_available' => $this->findNextAvailableDate($company, Carbon::now($this->getCompanyTimezone($company))->startOfDay()),
+                    ];
+                }
 
-            if ($this->getRemainingSlots($company, $targetDate) <= 0) {
+                if ($this->getRemainingSlots($company, $targetDate) <= 0) {
                     return [
                         'ok' => false,
                         'reason' => 'day_full',
@@ -929,8 +1310,15 @@ class AppointmentBookingService
             $dayName = $appointment->appointment_date ? $this->arabicDayName($appointment->appointment_date) : '';
 
             $msg = "✅ *تم قبول وتأكيد موعدك في {$company->name}!*\n"
-                . "• رقم الحجز: *{$appointment->booking_code}*\n"
-                . "• اليوم والتاريخ: *{$dayName} ({$dateStr})*\n";
+                . "• رقم الحجز: *{$appointment->booking_code}*\n";
+            if ($appointment->doctor_name) {
+                $msg .= "• الطبيب / العيادة: *{$appointment->doctor_name}*"
+                    . ($appointment->clinic_specialty ? " ({$appointment->clinic_specialty})" : '') . "\n";
+            }
+            if ($appointment->shiftLabelArabic()) {
+                $msg .= "• الفترة: *{$appointment->shiftLabelArabic()}*\n";
+            }
+            $msg .= "• اليوم والتاريخ: *{$dayName} ({$dateStr})*\n";
             if ($appointment->appointment_time) {
                 $msg .= "• الوقت: *{$appointment->appointment_time}*\n";
             }

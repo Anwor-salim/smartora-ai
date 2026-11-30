@@ -321,6 +321,46 @@ class AppointmentBookingService
         return null;
     }
 
+    protected function evaluateWindowRule(array $win, ?Carbon $now = null, string $fallbackTz = 'Asia/Aden'): array
+    {
+        $tz = !empty($win['timezone']) ? (string) $win['timezone'] : $fallbackTz;
+        $localNow = ($now ? $now->copy() : Carbon::now())->setTimezone($tz);
+
+        if (($win['manual_override'] ?? 'auto') === 'force_open') {
+            return [
+                'open' => true,
+                'reason' => 'force_open',
+                'message' => '',
+                'window' => $win,
+                'local_time' => $localNow->format('Y-m-d H:i'),
+            ];
+        }
+
+        if (($win['manual_override'] ?? 'auto') === 'force_closed') {
+            return [
+                'open' => false,
+                'reason' => 'force_closed',
+                'message' => (string) ($win['closed_message'] ?? ''),
+                'window' => $win,
+                'local_time' => $localNow->format('Y-m-d H:i'),
+            ];
+        }
+
+        $dayKey = strtolower($localNow->format('D'));
+        $currentHm = $localNow->format('H:i');
+        $inDay = in_array($dayKey, (array) ($win['days'] ?? ['sat']), true);
+        $inHours = $currentHm >= (string) ($win['start_time'] ?? '09:00') && $currentHm <= (string) ($win['end_time'] ?? '12:00');
+        $isOpen = $inDay && $inHours;
+
+        return [
+            'open' => $isOpen,
+            'reason' => $isOpen ? 'within_window' : 'outside_window',
+            'message' => $isOpen ? '' : (string) ($win['closed_message'] ?? ''),
+            'window' => $win,
+            'local_time' => $localNow->format('Y-m-d H:i'),
+        ];
+    }
+
     public function getRegistrationWindowStatus(Company $company, ?Carbon $now = null): array
     {
         $cfg = BookingSettings::forCompany($company);
@@ -338,39 +378,50 @@ class AppointmentBookingService
             ];
         }
 
-        if (($win['manual_override'] ?? 'auto') === 'force_open') {
+        return $this->evaluateWindowRule($win, $now, $tz);
+    }
+
+    public function getDoctorRegistrationWindowStatus(Company $company, array $doctor, ?Carbon $now = null): array
+    {
+        $docWin = BookingSettings::sanitizeDoctorRegistrationWindow(
+            is_array($doctor['registration_window'] ?? null) ? $doctor['registration_window'] : null,
+            $this->getCompanyTimezone($company)
+        );
+        $mode = $docWin['mode'] ?? 'inherit';
+
+        if ($mode === 'always_open') {
+            $localNow = ($now ? $now->copy() : Carbon::now())->setTimezone($docWin['timezone']);
             return [
                 'open' => true,
-                'reason' => 'force_open',
+                'reason' => 'doctor_always_open',
                 'message' => '',
-                'window' => $win,
+                'window' => $docWin,
                 'local_time' => $localNow->format('Y-m-d H:i'),
             ];
         }
 
-        if (($win['manual_override'] ?? 'auto') === 'force_closed') {
-            return [
-                'open' => false,
-                'reason' => 'force_closed',
-                'message' => $win['closed_message'],
-                'window' => $win,
-                'local_time' => $localNow->format('Y-m-d H:i'),
-            ];
+        if ($mode === 'custom') {
+            $res = $this->evaluateWindowRule($docWin, $now, $this->getCompanyTimezone($company));
+            if (!$res['open'] && trim((string) $res['message']) === '') {
+                $dayLabels = BookingSettings::dayLabelsArabic();
+                $daysText = implode('، ', array_map(fn ($d) => $dayLabels[$d] ?? $d, (array) $docWin['days']));
+                $docName = $doctor['name'] ?? 'الطبيب';
+                $res['message'] = "عذراً، التسجيل لعيادة {$docName} مغلق حالياً.\nيُفتح التسجيل ({$daysText}) من {$docWin['start_time']} إلى {$docWin['end_time']}.";
+            }
+            return $res;
         }
 
-        $dayKey = strtolower($localNow->format('D'));
-        $currentHm = $localNow->format('H:i');
-        $inDay = in_array($dayKey, (array) ($win['days'] ?? ['sat']), true);
-        $inHours = $currentHm >= (string) $win['start_time'] && $currentHm <= (string) $win['end_time'];
-        $isOpen = $inDay && $inHours;
+        return $this->getRegistrationWindowStatus($company, $now);
+    }
 
-        return [
-            'open' => $isOpen,
-            'reason' => $isOpen ? 'within_window' : 'outside_window',
-            'message' => $isOpen ? '' : $win['closed_message'],
-            'window' => $win,
-            'local_time' => $localNow->format('Y-m-d H:i'),
-        ];
+    public function hasAnyOpenDoctorRegistrationWindow(Company $company, ?Carbon $now = null): bool
+    {
+        foreach ($this->getActiveDoctors($company) as $doc) {
+            if (!empty($this->getDoctorRegistrationWindowStatus($company, $doc, $now)['open'])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public function getAllowedBookingDateRange(Company $company, ?Carbon $now = null): array
@@ -508,6 +559,13 @@ class AppointmentBookingService
                     continue;
                 }
 
+                $shiftStart = !empty($slotEntry['start_time'])
+                    ? (string) $slotEntry['start_time']
+                    : (string) ($shiftsCfg[$shiftKey]['default_time'] ?? ($shiftKey === 'morning' ? '08:00' : '16:00'));
+                $shiftEnd = !empty($slotEntry['end_time'])
+                    ? (string) $slotEntry['end_time']
+                    : (string) ($shiftsCfg[$shiftKey]['end_time'] ?? ($shiftKey === 'morning' ? '12:00' : '20:00'));
+
                 $slots[] = [
                     'date' => $cursor->copy(),
                     'date_string' => $cursor->toDateString(),
@@ -515,7 +573,10 @@ class AppointmentBookingService
                     'arabic_day' => $this->arabicDayName($cursor),
                     'shift' => $shiftKey,
                     'shift_label' => (string) ($shiftsCfg[$shiftKey]['label'] ?? ($shiftKey === 'morning' ? 'الفترة الصباحية' : 'الفترة المسائية')),
-                    'default_time' => (string) ($shiftsCfg[$shiftKey]['default_time'] ?? ($shiftKey === 'morning' ? '08:00' : '16:00')),
+                    'default_time' => $shiftStart,
+                    'start_time' => $shiftStart,
+                    'end_time' => $shiftEnd,
+                    'time_range' => "{$shiftStart} - {$shiftEnd}",
                     'capacity' => $cap,
                     'booked' => $booked,
                     'remaining' => $remaining,

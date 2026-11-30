@@ -67,17 +67,17 @@
         </NuxtLink>
       </nav>
 
-      <!-- Bottom Pinned Settings -->
+      <!-- Bottom Pinned AI & Account Link -->
       <div class="border-t border-white/10 p-3 space-y-1">
         <NuxtLink
-          to="/company/settings"
+          to="/company/settings?tab=ai"
           class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition duration-150"
-          :class="isActiveRoute('/company/settings', false)
+          :class="route.path === '/company/settings' && route.query.tab === 'ai'
             ? 'bg-[#10B981] font-extrabold text-white shadow-sm'
             : 'font-medium text-slate-300 hover:bg-[#2A2E35] hover:text-white'"
         >
           <Settings class="h-4.5 w-4.5 shrink-0" />
-          <span>{{ t('settings') }}</span>
+          <span>إعدادات الذكاء الاصطناعي</span>
         </NuxtLink>
       </div>
     </aside>
@@ -206,6 +206,7 @@
 <script setup lang="ts">
 import {
   LayoutDashboard,
+  Building2,
   CalendarCheck,
   ShoppingBag,
   MessageSquareWarning,
@@ -216,7 +217,6 @@ import {
   Sparkles,
   MessageSquare,
   FileSpreadsheet,
-  SlidersHorizontal,
   QrCode,
   Instagram,
   MessagesSquare,
@@ -250,6 +250,7 @@ const userInitial = computed(() => {
 const navItems = computed(() => {
   const items: Array<{ to: string; label: string; icon: any; exact: boolean; badge?: number }> = [
     { to: '/company', label: t('dashboard'), icon: LayoutDashboard, exact: true },
+    { to: '/company/settings', label: t('companyInfo'), icon: Building2, exact: false },
   ]
 
   if (hasModule('appointments')) {
@@ -277,9 +278,6 @@ const navItems = computed(() => {
   items.push({ to: '/company/conversations', label: t('conversations'), icon: MessageSquare, exact: false })
   items.push({ to: '/company/knowledge', label: t('knowledge'), icon: FileSpreadsheet, exact: false })
 
-  if (hasModule('appointments')) {
-    items.push({ to: '/company/booking-settings', label: t('bookingSettings'), icon: SlidersHorizontal, exact: false })
-  }
   if (hasChannel('whatsapp')) {
     items.push({ to: '/company/channels/whatsapp', label: t('whatsapp'), icon: QrCode, exact: false })
   }

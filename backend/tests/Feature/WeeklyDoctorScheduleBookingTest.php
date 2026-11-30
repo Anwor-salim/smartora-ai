@@ -8,6 +8,7 @@ use App\Models\Message;
 use App\Models\User;
 use App\Services\AiChatService;
 use App\Support\BookingSettings;
+use App\Support\FeatureCatalog;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
@@ -223,5 +224,87 @@ class WeeklyDoctorScheduleBookingTest extends TestCase
         $csvBody = $csvRes->getContent();
         $this->assertStringContainsString('فاطمة سالم', $csvBody);
         $this->assertStringNotContainsString('سالم محسن', $csvBody);
+    }
+
+    public function test_clean_clinic_preset_and_per_doctor_flexible_registration_window(): void
+    {
+        $clinicPreset = FeatureCatalog::presetFor('clinic');
+        $this->assertEquals(['whatsapp'], $clinicPreset['channels']);
+        $this->assertEquals(['appointments'], $clinicPreset['modules']);
+
+        [$company, $manager] = $this->createHeartCenterCompanyAndManager();
+
+        $payloadSchedule = [
+            'enabled' => true,
+            'default_slot_capacity' => 12,
+            'shifts' => [
+                'morning' => ['label' => 'الفترة الصباحية', 'default_time' => '08:00', 'end_time' => '12:00'],
+                'evening' => ['label' => 'الفترة المسائية', 'default_time' => '16:00', 'end_time' => '20:00'],
+            ],
+            'doctors' => [
+                [
+                    'id' => 'doc_inherit',
+                    'name' => 'د. سعيد وحدين',
+                    'specialty' => 'أطفال',
+                    'active' => true,
+                    'registration_window' => ['mode' => 'inherit'],
+                    'slots' => [
+                        'mon' => [
+                            'morning' => ['enabled' => true, 'capacity' => 10, 'start_time' => '08:30', 'end_time' => '11:30'],
+                        ],
+                    ],
+                ],
+                [
+                    'id' => 'doc_flex',
+                    'name' => 'د. أماني قندوس',
+                    'specialty' => 'عيادة قلب',
+                    'active' => true,
+                    'registration_window' => [
+                        'mode' => 'custom',
+                        'days' => ['mon'],
+                        'start_time' => '09:00',
+                        'end_time' => '13:00',
+                        'timezone' => 'Asia/Aden',
+                        'manual_override' => 'auto',
+                    ],
+                    'slots' => [
+                        'tue' => [
+                            'morning' => ['enabled' => true, 'capacity' => 8, 'start_time' => '09:00', 'end_time' => '12:30'],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        $this->actingAs($manager)
+            ->putJson('/api/company/clinic-doctors', ['schedule' => $payloadSchedule])
+            ->assertOk()
+            ->assertJsonPath('schedule.doctors.0.slots.mon.morning.start_time', '08:30')
+            ->assertJsonPath('schedule.doctors.1.registration_window.mode', 'custom');
+
+        $this->actingAs($manager)
+            ->getJson('/api/company/clinic-doctors')
+            ->assertOk()
+            ->assertJsonPath('is_clinic', true)
+            ->assertJsonCount(2, 'schedule.doctors');
+
+        // Monday 10:00 Aden: clinic global window (Sat only) is closed, but doc_flex is open!
+        Carbon::setTestNow(Carbon::create(2026, 12, 7, 10, 0, 0, 'Asia/Aden'));
+        $ai = app(AiChatService::class);
+        $freshCompany = $company->fresh();
+
+        $r1 = $ai->handleCustomerMessage($freshCompany, '967733333333', 'أبغى أحجز', 'whatsapp');
+        $this->assertEquals('booking_select_doctor', $this->lastBotIntent($r1));
+        $this->assertStringContainsString('د. سعيد وحدين', $r1['reply']);
+        $this->assertStringContainsString('التسجيل مغلق حالياً', $r1['reply']);
+
+        // Picking inherit doctor whose window is closed rejects cleanly
+        $r2 = $ai->handleCustomerMessage($freshCompany, '967733333333', 'د. سعيد وحدين', 'whatsapp');
+        $this->assertEquals('booking_doctor_window_closed', $this->lastBotIntent($r2));
+
+        // Picking custom flexible doctor opens and lists exact shift hours (09:00 - 12:30)
+        $r3 = $ai->handleCustomerMessage($freshCompany, '967733333333', 'د. أماني قندوس', 'whatsapp');
+        $this->assertEquals('booking_select_slot', $this->lastBotIntent($r3));
+        $this->assertStringContainsString('09:00 - 12:30', $r3['reply']);
     }
 }

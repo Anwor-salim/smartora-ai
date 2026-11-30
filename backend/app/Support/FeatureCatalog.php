@@ -77,8 +77,8 @@ class FeatureCatalog
             'clinic' => [
                 'key' => 'clinic',
                 'label' => 'عيادات ومستشفيات وصالونات',
-                'channels' => ['whatsapp', 'instagram'],
-                'modules' => ['appointments', 'complaints'],
+                'channels' => ['whatsapp'],
+                'modules' => ['appointments'],
             ],
             'hotel' => [
                 'key' => 'hotel',

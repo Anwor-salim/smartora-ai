@@ -348,6 +348,47 @@ class BookingSettings
         ];
     }
 
+    public static function sanitizeDoctorRegistrationWindow(?array $raw, string $defaultTz = 'Asia/Aden'): array
+    {
+        $raw = $raw ?? [];
+        $mode = (string) ($raw['mode'] ?? 'inherit');
+        if (!in_array($mode, ['inherit', 'always_open', 'custom'], true)) {
+            $mode = 'inherit';
+        }
+
+        $validDays = array_keys(self::dayLabelsArabic());
+        $days = array_values(array_unique(array_filter(
+            array_map(fn ($d) => strtolower(trim((string) $d)), (array) ($raw['days'] ?? ['sat'])),
+            fn ($d) => in_array($d, $validDays, true)
+        )));
+        if (empty($days)) {
+            $days = ['sat'];
+        }
+
+        $startTime = self::sanitizeTimeString((string) ($raw['start_time'] ?? '09:00'), '09:00');
+        $endTime = self::sanitizeTimeString((string) ($raw['end_time'] ?? '12:00'), '12:00');
+
+        $tz = trim((string) ($raw['timezone'] ?? $defaultTz));
+        if ($tz === '' || !in_array($tz, timezone_identifiers_list(), true)) {
+            $tz = in_array($defaultTz, timezone_identifiers_list(), true) ? $defaultTz : 'Asia/Aden';
+        }
+
+        $override = (string) ($raw['manual_override'] ?? 'auto');
+        if (!in_array($override, ['auto', 'force_open', 'force_closed'], true)) {
+            $override = 'auto';
+        }
+
+        return [
+            'mode' => $mode,
+            'days' => $days,
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+            'timezone' => $tz,
+            'manual_override' => $override,
+            'closed_message' => mb_substr(trim((string) ($raw['closed_message'] ?? '')), 0, 1000),
+        ];
+    }
+
     public static function sanitizeSchedule(?array $raw): array
     {
         $raw = $raw ?? [];
@@ -358,10 +399,12 @@ class BookingSettings
             'morning' => [
                 'label' => mb_substr(trim((string) ($rawShifts['morning']['label'] ?? 'الفترة الصباحية')), 0, 60) ?: 'الفترة الصباحية',
                 'default_time' => self::sanitizeTimeString((string) ($rawShifts['morning']['default_time'] ?? '08:00'), '08:00'),
+                'end_time' => self::sanitizeTimeString((string) ($rawShifts['morning']['end_time'] ?? '12:00'), '12:00'),
             ],
             'evening' => [
                 'label' => mb_substr(trim((string) ($rawShifts['evening']['label'] ?? 'الفترة المسائية')), 0, 60) ?: 'الفترة المسائية',
                 'default_time' => self::sanitizeTimeString((string) ($rawShifts['evening']['default_time'] ?? '16:00'), '16:00'),
+                'end_time' => self::sanitizeTimeString((string) ($rawShifts['evening']['end_time'] ?? '20:00'), '20:00'),
             ],
         ];
 
@@ -414,19 +457,32 @@ class BookingSettings
                         if ($slotEnabled && isset($val['capacity']) && $val['capacity'] !== '' && is_numeric($val['capacity']) && (int) $val['capacity'] > 0) {
                             $slotCap = min(500, (int) $val['capacity']);
                         }
+                        $slotStart = !empty($val['start_time']) ? self::sanitizeTimeString((string) $val['start_time'], '') : '';
+                        $slotEnd = !empty($val['end_time']) ? self::sanitizeTimeString((string) $val['end_time'], '') : '';
                     } elseif (is_bool($val)) {
                         $slotEnabled = $val;
+                        $slotStart = '';
+                        $slotEnd = '';
                     } elseif (is_numeric($val) && (int) $val > 0) {
                         $slotEnabled = true;
                         $slotCap = min(500, (int) $val);
+                        $slotStart = '';
+                        $slotEnd = '';
                     } elseif ($val === 0 || $val === '0') {
                         $slotEnabled = true;
+                        $slotStart = '';
+                        $slotEnd = '';
+                    } else {
+                        $slotStart = '';
+                        $slotEnd = '';
                     }
 
                     if ($slotEnabled) {
                         $slots[$dayKey][$shiftKey] = [
                             'enabled' => true,
                             'capacity' => $slotCap,
+                            'start_time' => $slotStart !== '' ? $slotStart : null,
+                            'end_time' => $slotEnd !== '' ? $slotEnd : null,
                         ];
                     }
                 }
@@ -437,6 +493,9 @@ class BookingSettings
                 'name' => $name,
                 'specialty' => mb_substr(trim((string) ($doc['specialty'] ?? '')), 0, 120),
                 'active' => array_key_exists('active', $doc) ? (bool) $doc['active'] : true,
+                'registration_window' => self::sanitizeDoctorRegistrationWindow(
+                    is_array($doc['registration_window'] ?? null) ? $doc['registration_window'] : null
+                ),
                 'slots' => $slots,
             ];
         }
@@ -451,7 +510,8 @@ class BookingSettings
 
     public static function heartCenterTemplate(): array
     {
-        $slot = fn (?int $cap = null) => ['enabled' => true, 'capacity' => $cap];
+        $slot = fn (?int $cap = null) => ['enabled' => true, 'capacity' => $cap, 'start_time' => null, 'end_time' => null];
+        $defaultDocWin = self::sanitizeDoctorRegistrationWindow(null);
 
         return [
             'horizon' => [
@@ -471,10 +531,10 @@ class BookingSettings
                 'enabled' => true,
                 'default_slot_capacity' => 15,
                 'shifts' => [
-                    'morning' => ['label' => 'الفترة الصباحية', 'default_time' => '08:00'],
-                    'evening' => ['label' => 'الفترة المسائية', 'default_time' => '16:00'],
+                    'morning' => ['label' => 'الفترة الصباحية', 'default_time' => '08:00', 'end_time' => '12:00'],
+                    'evening' => ['label' => 'الفترة المسائية', 'default_time' => '16:00', 'end_time' => '20:00'],
                 ],
-                'doctors' => [
+                'doctors' => array_map(fn (array $d) => $d + ['registration_window' => $defaultDocWin], [
                     [
                         'id' => 'doc_saeed_wahdeen',
                         'name' => 'د. سعيد وحدين',
@@ -594,7 +654,7 @@ class BookingSettings
                             'thu' => ['morning' => $slot()],
                         ],
                     ],
-                ],
+                ]),
             ],
         ];
     }

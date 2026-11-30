@@ -2,8 +2,10 @@
   <div class="space-y-5">
     <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
       <div>
-        <h1 class="text-2xl font-black text-[#181A1F] sm:text-[28px]">بيانات المنشأة وإعدادات الذكاء</h1>
-        <p class="mt-1 text-xs font-medium text-slate-500 sm:text-sm">تحديث معلومات المنشأة الأساسية، أرقام التواصل، وسلوك الذكاء الاصطناعي.</p>
+        <h1 class="text-2xl font-black text-[#181A1F] sm:text-[28px]">معلومات المنشأة وإعدادات الذكاء</h1>
+        <p class="mt-1 text-xs font-medium text-slate-500 sm:text-sm">
+          أدخل بيانات المنشأة العامة، الموقع، الأرقام، والخدمات كنص مباشر ليقرأها البوت ويرد على العملاء فوراً.
+        </p>
       </div>
       <button
         type="button"
@@ -36,55 +38,74 @@
         </button>
       </div>
 
-      <!-- TAB 1: Profile -->
-      <div v-if="activeTab === 'profile'" class="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div>
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">اسم المنشأة *</label>
-          <input v-model="form.name" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+      <!-- TAB 1: General Info, Numbers & Services as Text -->
+      <div v-if="activeTab === 'info'" class="space-y-6">
+        <div class="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-xs text-emerald-900">
+          <Building2 class="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+          <div>
+            <p class="font-black">كل ما تكتبه هنا يقرأه المساعد الذكي مباشرة عند الرد على المراجعين والعملاء</p>
+            <p class="mt-0.5 text-emerald-800">لا حاجة لرفع ملفات خاصة بالموقع أو الأرقام أو النبذة العامة؛ أضفها هنا كنص وسيعتمدها البوت فوراً.</p>
+          </div>
         </div>
-        <div>
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">أوقات وساعات الدوام</label>
-          <input v-model="form.working_hours" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+
+        <div class="space-y-4">
+          <h2 class="text-sm font-black text-[#181A1F]">المعلومات العامة والموقع</h2>
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">اسم المنشأة *</label>
+              <input v-model="form.name" type="text" placeholder="مثال: عيادات مؤسسة القلب" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">أوقات وساعات الدوام العامة</label>
+              <input v-model="form.working_hours" type="text" placeholder="مثال: السبت - الخميس | 8 صباحاً - 8 مساءً" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الموقع والعنوان الفعلي</label>
+              <input v-model="form.address" type="text" placeholder="المدينة - الحي - الشارع - أقرب معلم" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رابط الموقع على خرائط جوجل</label>
+              <input v-model="form.google_maps_url" type="url" dir="ltr" placeholder="https://maps.google.com/..." class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+          </div>
         </div>
-        <div class="md:col-span-2">
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">نبذة تعريفية عن المنشأة</label>
-          <textarea v-model="form.about_us" rows="3" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
+
+        <div class="border-t border-gray-100 pt-5 space-y-4">
+          <h2 class="text-sm font-black text-[#181A1F]">أرقام التواصل والتسجيل</h2>
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم الواتساب لاستقبال الردود</label>
+              <UiPhoneInput v-model="form.whatsapp_number" />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">هاتف الاتصال / التسجيل المباشر</label>
+              <UiPhoneInput v-model="form.phone" />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم مسؤول الدعم / التحويل البشري</label>
+              <UiPhoneInput v-model="form.support_phone" />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">البريد الإلكتروني الرسمي</label>
+              <input v-model="form.email" type="email" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+            </div>
+          </div>
         </div>
-        <div class="md:col-span-2">
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">نبذة عن الخدمات والمنتجات</label>
-          <textarea v-model="form.services_offered" rows="3" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
-        </div>
-        <div>
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الموقع والعنوان الفعلي</label>
-          <input v-model="form.address" type="text" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
-        </div>
-        <div>
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رابط خرائط جوجل</label>
-          <input v-model="form.google_maps_url" type="url" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
+
+        <div class="border-t border-gray-100 pt-5 space-y-4">
+          <h2 class="text-sm font-black text-[#181A1F]">الخدمات والمعلومات النصية للمنشأة</h2>
+          <div>
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">نبذة تعريفية عن المنشأة</label>
+            <textarea v-model="form.about_us" rows="3" placeholder="اكتب تعريفاً مختصراً عن المنشأة أو العيادة..." class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
+          </div>
+          <div>
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الخدمات والأقسام والأسعار العامة (تُرفق كنص يقرأه البوت مباشرة)</label>
+            <textarea v-model="form.services_offered" rows="5" placeholder="مثال:&#10;- عيادة أمراض القلب والأوعية الدموية&#10;- تخطيط القلب والإيكو&#10;- رسوم الكشف..." class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
+          </div>
         </div>
       </div>
 
-      <!-- TAB 2: Contact -->
-      <div v-else-if="activeTab === 'contact'" class="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div>
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم الواتساب لاستقبال الردود</label>
-          <UiPhoneInput v-model="form.whatsapp_number" />
-        </div>
-        <div>
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم مسؤول الدعم / التحويل البشري</label>
-          <UiPhoneInput v-model="form.support_phone" />
-        </div>
-        <div>
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">هاتف الاتصال</label>
-          <UiPhoneInput v-model="form.phone" />
-        </div>
-        <div>
-          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">البريد الإلكتروني الرسمي</label>
-          <input v-model="form.email" type="email" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm focus:border-[#10B981] focus:outline-none" />
-        </div>
-      </div>
-
-      <!-- TAB 3: AI Settings -->
+      <!-- TAB 2: AI Settings -->
       <div v-else class="space-y-4">
         <div>
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رسالة الترحيب التلقائية للعميل</label>
@@ -116,8 +137,8 @@
           <div>
             <label class="mb-1.5 block text-xs font-extrabold text-slate-700">المنطقة الزمنية</label>
             <select v-model="form.timezone" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm font-bold">
-              <option value="Asia/Riyadh">الرياض (Asia/Riyadh)</option>
               <option value="Asia/Aden">عدن / صنعاء (Asia/Aden)</option>
+              <option value="Asia/Riyadh">الرياض (Asia/Riyadh)</option>
               <option value="Asia/Dubai">دبي (Asia/Dubai)</option>
               <option value="Asia/Kuwait">الكويت (Asia/Kuwait)</option>
               <option value="Africa/Cairo">القاهرة (Africa/Cairo)</option>
@@ -145,25 +166,29 @@
 </template>
 
 <script setup lang="ts">
-import { Save } from 'lucide-vue-next'
+import { Building2, Save } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
   middleware: 'auth',
 })
 
+const route = useRoute()
 const { request, extractErrorMessage } = useApi()
 const { fetchMe } = useAuth()
 const toast = useToast()
 
 const loading = ref(true)
 const saving = ref(false)
-const activeTab = ref<'profile' | 'contact' | 'ai'>('profile')
+const activeTab = ref<'info' | 'ai'>(route.query.tab === 'ai' ? 'ai' : 'info')
+
+watch(() => route.query.tab, (tab) => {
+  activeTab.value = tab === 'ai' ? 'ai' : 'info'
+})
 
 const tabs = [
-  { key: 'profile' as const, label: 'تعريف المنشأة والخدمات' },
-  { key: 'contact' as const, label: 'أرقام الواتساب والدعم' },
-  { key: 'ai' as const, label: 'التلقين الذكي وإعدادات AI' },
+  { key: 'info' as const, label: 'المعلومات العامة والخدمات والأرقام' },
+  { key: 'ai' as const, label: 'إعدادات الذكاء الاصطناعي' },
 ]
 
 const form = ref({
@@ -182,7 +207,7 @@ const form = ref({
   gemini_api_key: '',
   response_tone: 'professional_friendly',
   memory_messages_limit: 12,
-  timezone: 'Asia/Riyadh',
+  timezone: 'Asia/Aden',
   auto_pause_on_handoff: false,
   booking_enabled: false,
 })
@@ -208,7 +233,7 @@ const loadProfile = async () => {
       gemini_api_key: c.settings?.gemini_api_key || '',
       response_tone: c.settings?.response_tone || 'professional_friendly',
       memory_messages_limit: Number(c.settings?.memory_messages_limit || 12),
-      timezone: c.settings?.timezone || 'Asia/Riyadh',
+      timezone: c.settings?.timezone || 'Asia/Aden',
       auto_pause_on_handoff: Boolean(c.settings?.auto_pause_on_handoff),
       booking_enabled: Boolean(c.settings?.booking_enabled),
     }

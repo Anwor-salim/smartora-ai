@@ -29,6 +29,7 @@ export const useLocale = () => {
 
   const dict: Record<string, { ar: string; en: string }> = {
     dashboard: { ar: 'لوحة التحكم', en: 'Dashboard' },
+    companyInfo: { ar: 'معلومات المنشأة', en: 'Company Info' },
     appointments: { ar: 'الحجوزات والمواعيد', en: 'Appointments' },
     conversations: { ar: 'محادثات العملاء', en: 'Conversations' },
     knowledge: { ar: 'قاعدة المعرفة', en: 'Knowledge Base' },

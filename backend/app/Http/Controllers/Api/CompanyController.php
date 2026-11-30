@@ -1357,6 +1357,69 @@ class CompanyController extends Controller
         ]);
     }
 
+    /**
+     * Clinic doctors & shift schedule management (accessible from Knowledge Base & Booking Settings).
+     */
+    public function clinicDoctors(Request $request, AppointmentBookingService $bookingService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد شركة مرتبطة بهذا الحساب'], 404);
+        }
+
+        $cfg = BookingSettings::forCompany($company);
+
+        return response()->json([
+            'industry_type' => $company->industry_type,
+            'is_clinic' => in_array((string) $company->industry_type, ['clinic', 'hospital', 'medical'], true),
+            'schedule' => $cfg['schedule'],
+            'horizon' => $cfg['horizon'],
+            'registration_window' => $cfg['registration_window'],
+            'registration_window_status' => $bookingService->getRegistrationWindowStatus($company),
+            'heart_center_template' => BookingSettings::heartCenterTemplate(),
+        ]);
+    }
+
+    public function updateClinicDoctors(Request $request, AppointmentBookingService $bookingService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد شركة مرتبطة بهذا الحساب'], 404);
+        }
+
+        $validated = $request->validate([
+            'schedule' => 'required|array',
+            'schedule.enabled' => 'nullable|boolean',
+            'schedule.default_slot_capacity' => 'nullable|integer|min:1|max:500',
+            'schedule.shifts' => 'nullable|array',
+            'schedule.doctors' => 'nullable|array|max:60',
+            'horizon' => 'nullable|array',
+            'registration_window' => 'nullable|array',
+        ]);
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $settings['booking_schedule'] = BookingSettings::sanitizeSchedule($validated['schedule']);
+
+        if (array_key_exists('horizon', $validated) && is_array($validated['horizon'])) {
+            $settings['booking_horizon'] = BookingSettings::sanitizeHorizon($validated['horizon']);
+        }
+        if (array_key_exists('registration_window', $validated) && is_array($validated['registration_window'])) {
+            $settings['booking_registration_window'] = BookingSettings::sanitizeRegistrationWindow($validated['registration_window']);
+        }
+
+        $company->update(['settings' => $settings]);
+        $freshCompany = $company->fresh();
+        $freshCfg = BookingSettings::forCompany($freshCompany);
+
+        return response()->json([
+            'message' => 'تم حفظ جدول الأطباء ومواعيد دوامهم بنجاح!',
+            'schedule' => $freshCfg['schedule'],
+            'horizon' => $freshCfg['horizon'],
+            'registration_window' => $freshCfg['registration_window'],
+            'registration_window_status' => $bookingService->getRegistrationWindowStatus($freshCompany),
+        ]);
+    }
+
     public function syncBookingHeaders(Request $request, GoogleSheetsService $sheets, AppointmentBookingService $bookingService): JsonResponse
     {
         $company = $this->resolveCompany($request);

@@ -134,6 +134,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/booking-settings', [CompanyController::class, 'updateBookingSettings']);
         Route::post('/booking-settings/sync-headers', [CompanyController::class, 'syncBookingHeaders']);
 
+        Route::get('/clinic-doctors', [CompanyController::class, 'clinicDoctors']);
+        Route::put('/clinic-doctors', [CompanyController::class, 'updateClinicDoctors']);
+
         Route::get('/conversations', [CompanyController::class, 'conversations']);
         Route::get('/conversations/{id}', [CompanyController::class, 'conversationDetail']);
         Route::post('/conversations/{id}/toggle-pause', [CompanyController::class, 'toggleConversationPause']);

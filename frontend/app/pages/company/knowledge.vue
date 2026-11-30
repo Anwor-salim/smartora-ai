@@ -3,20 +3,232 @@
     <!-- Header -->
     <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
       <div>
-        <h1 class="text-2xl font-black text-[#181A1F] sm:text-[28px]">قاعدة المعرفة والأسعار</h1>
+        <h1 class="text-2xl font-black text-[#181A1F] sm:text-[28px]">
+          {{ isClinic ? 'قاعدة المعرفة والأطباء' : 'قاعدة المعرفة والأسعار' }}
+        </h1>
         <p class="mt-1 text-xs font-medium text-slate-500 sm:text-sm">
-          ارفع ملفات Excel أو CSV أو PDF بالمنتجات أو الخدمات أو العيادات؛ ويعتمدها الذكاء الاصطناعي فوراً في الردود.
+          {{ isClinic
+            ? 'أضف أطباء العيادة وساعات دوامهم الصباحية والمسائية ليقرأها البوت مباشرة، أو ارفع ملفات PDF و Excel.'
+            : 'ارفع ملفات Excel أو CSV أو PDF بالمنتجات أو الخدمات؛ ويعتمدها الذكاء الاصطناعي فوراً في الردود.' }}
         </p>
       </div>
-      <button
-        type="button"
-        class="inline-flex items-center gap-2 self-start rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
-        @click="uploadModalOpen = true"
-      >
-        <UploadCloud class="h-4 w-4" />
-        <span>رفع ملف معرفة جديد</span>
-      </button>
+      <div class="flex flex-wrap items-center gap-2 self-start">
+        <button
+          v-if="isClinic && activeTab === 'doctors'"
+          type="button"
+          :disabled="savingSchedule"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
+          @click="saveClinicDoctors"
+        >
+          <Save class="h-4 w-4" />
+          <span>{{ savingSchedule ? 'جاري الحفظ...' : 'حفظ جدول الأطباء' }}</span>
+        </button>
+        <button
+          v-if="!isClinic || activeTab === 'files'"
+          type="button"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
+          @click="uploadModalOpen = true"
+        >
+          <UploadCloud class="h-4 w-4" />
+          <span>رفع ملف معرفة جديد</span>
+        </button>
+      </div>
     </div>
+
+    <!-- Clinic Mode Top Switcher -->
+    <div v-if="isClinic" class="rounded-2xl border border-gray-100 bg-white px-5 pt-3">
+      <div class="flex items-center gap-6 overflow-x-auto text-xs font-bold sm:text-sm">
+        <button
+          type="button"
+          class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition"
+          :class="activeTab === 'doctors' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+          @click="activeTab = 'doctors'"
+        >
+          <Stethoscope class="h-4 w-4" />
+          <span>الأطباء ومواعيد دوامهم (صباح / مساء)</span>
+          <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-black text-emerald-700">
+            {{ scheduleForm.doctors.length }} طبيب
+          </span>
+        </button>
+        <button
+          type="button"
+          class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition"
+          :class="activeTab === 'files' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+          @click="activeTab = 'files'"
+        >
+          <FileSpreadsheet class="h-4 w-4" />
+          <span>ملفات قاعدة المعرفة (PDF / Excel)</span>
+          <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-extrabold text-slate-600">
+            {{ documents.length }}
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ==================== CLINIC DOCTORS & SHIFT HOURS TAB ==================== -->
+    <div v-if="isClinic && activeTab === 'doctors'" class="space-y-5">
+      <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2">
+            <Stethoscope class="h-5 w-5 text-emerald-600" />
+            <div>
+              <h2 class="text-base font-black text-[#181A1F]">أطباء العيادة وفترة الدوام المحددة بالساعة</h2>
+              <p class="text-xs text-slate-400">حدد الأطباء وأيامهم وفترة الدوام الصباحية والمسائية وساعات العمل ليقرأها البوت وينسّق الحجوزات عليها</p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-black text-emerald-800 transition hover:bg-emerald-100"
+              @click="applyHeartCenterDoctors"
+            >
+              <Sparkles class="h-3.5 w-3.5" />
+              <span>تعبئة قالب مؤسسة القلب (11 طبيب)</span>
+            </button>
+            <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 text-xs font-extrabold">
+              <input v-model="scheduleForm.enabled" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+              <span>{{ scheduleForm.enabled ? 'مفعّل في البوت' : 'غير مفعّل' }}</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 rounded-2xl bg-slate-50/70 p-4 sm:grid-cols-5">
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">السعة الافتراضية للفترة</label>
+            <input v-model.number="scheduleForm.default_slot_capacity" type="number" min="1" max="500" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">بداية الصباح</label>
+            <input v-model="scheduleForm.shifts.morning.default_time" type="time" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">نهاية الصباح</label>
+            <input v-model="scheduleForm.shifts.morning.end_time" type="time" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">بداية المساء</label>
+            <input v-model="scheduleForm.shifts.evening.default_time" type="time" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">نهاية المساء</label>
+            <input v-model="scheduleForm.shifts.evening.end_time" type="time" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 text-xs text-slate-500">
+            <Clock class="h-4 w-4 text-emerald-600" />
+            <span>لضبط أوقات فتح التسجيل المرنة لكل طبيب انتقل بعد الحفظ إلى</span>
+            <NuxtLink to="/company/appointments" class="font-black text-emerald-700 underline hover:text-emerald-800">
+              الحجوزات والمواعيد
+            </NuxtLink>
+          </div>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-700 hover:bg-slate-50"
+            @click="addClinicDoctor"
+          >
+            <Plus class="h-4 w-4 text-emerald-600" />
+            <span>إضافة طبيب جديد</span>
+          </button>
+        </div>
+
+        <div v-if="!scheduleForm.doctors.length" class="rounded-2xl border border-dashed border-gray-200 p-10 text-center">
+          <Stethoscope class="mx-auto h-9 w-9 text-slate-300" />
+          <p class="mt-2 text-sm font-black text-[#181A1F]">لم تتم إضافة أي طبيب بعد</p>
+          <p class="mt-1 text-xs text-slate-400">اضغط «إضافة طبيب جديد» لإدخال الأطباء ومواعيدهم الصباحية والمسائية بالساعة.</p>
+        </div>
+
+        <div v-else class="space-y-4">
+          <div
+            v-for="(doc, dIdx) in scheduleForm.doctors"
+            :key="doc.id || dIdx"
+            class="rounded-2xl border border-gray-200 bg-slate-50/40 p-4 space-y-3"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                v-model="doc.name"
+                type="text"
+                placeholder="اسم الطبيب (مثال: د. سعيد وحدين)"
+                class="flex-1 min-w-[200px] rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-black text-[#181A1F] focus:border-[#10B981] focus:outline-none sm:text-sm"
+              />
+              <input
+                v-model="doc.specialty"
+                type="text"
+                placeholder="التخصص / العيادة (مثال: قلب / أطفال)"
+                class="w-48 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none sm:text-sm"
+              />
+              <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-extrabold text-slate-600">
+                <input v-model="doc.active" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+                <span>نشط</span>
+              </label>
+              <button
+                type="button"
+                class="rounded-xl p-2 text-rose-600 hover:bg-rose-50"
+                title="حذف الطبيب"
+                @click="removeClinicDoctor(dIdx)"
+              >
+                <Trash2 class="h-4 w-4" />
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
+              <div
+                v-for="day in weekDaysList"
+                :key="day.key"
+                class="rounded-xl border border-gray-200 bg-white p-2.5 space-y-2"
+              >
+                <p class="text-center text-xs font-black text-slate-700">{{ day.label }}</p>
+                <div v-for="sh in (['morning', 'evening'] as const)" :key="sh" class="space-y-1">
+                  <div class="flex items-center gap-1">
+                    <button
+                      type="button"
+                      class="flex-1 rounded-lg px-2 py-1 text-[11px] font-black transition"
+                      :class="hasSlot(doc, day.key, sh)
+                        ? (sh === 'morning' ? 'bg-sky-600 text-white' : 'bg-indigo-600 text-white')
+                        : 'bg-slate-100 text-slate-400 hover:bg-slate-200'"
+                      @click="toggleDoctorShift(doc, day.key, sh)"
+                    >
+                      {{ sh === 'morning' ? 'صباح' : 'مساء' }}
+                    </button>
+                    <input
+                      v-if="hasSlot(doc, day.key, sh)"
+                      :value="getSlotVal(doc, day.key, sh, 'capacity')"
+                      type="number"
+                      min="1"
+                      max="500"
+                      :placeholder="String(scheduleForm.default_slot_capacity || 15)"
+                      class="w-12 rounded-lg border border-gray-200 px-1 py-1 text-center text-[10px] font-black text-slate-700 focus:border-[#10B981] focus:outline-none"
+                      title="السعة"
+                      @input="setSlotCap(doc, day.key, sh, ($event.target as HTMLInputElement).value)"
+                    />
+                  </div>
+                  <div v-if="hasSlot(doc, day.key, sh)" class="grid grid-cols-2 gap-1">
+                    <input
+                      :value="getSlotVal(doc, day.key, sh, 'start_time') || scheduleForm.shifts[sh].default_time"
+                      type="time"
+                      class="w-full rounded-md border border-gray-200 px-1 py-0.5 text-[10px] font-bold text-slate-600"
+                      title="من الساعة"
+                      @input="setSlotTime(doc, day.key, sh, 'start_time', ($event.target as HTMLInputElement).value)"
+                    />
+                    <input
+                      :value="getSlotVal(doc, day.key, sh, 'end_time') || scheduleForm.shifts[sh].end_time"
+                      type="time"
+                      class="w-full rounded-md border border-gray-200 px-1 py-0.5 text-[10px] font-bold text-slate-600"
+                      title="إلى الساعة"
+                      @input="setSlotTime(doc, day.key, sh, 'end_time', ($event.target as HTMLInputElement).value)"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== FILES VIEW ==================== -->
+    <template v-else>
 
     <!-- Filter & Tabs Card -->
     <div class="rounded-2xl border border-gray-100 bg-white p-4 sm:p-5">
@@ -215,11 +427,12 @@
         </div>
       </div>
     </UiModalDialog>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { UploadCloud, Search, FileSpreadsheet, Eye, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { UploadCloud, Search, FileSpreadsheet, Eye, RefreshCw, Trash2, Stethoscope, Clock, Plus, Save, Sparkles } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
@@ -231,9 +444,33 @@ const toast = useToast()
 
 const loading = ref(true)
 const uploading = ref(false)
+const savingSchedule = ref(false)
+const isClinic = ref(false)
+const activeTab = ref<'doctors' | 'files'>('files')
+const heartCenterTpl = ref<any>(null)
 const documents = ref<any[]>([])
 const fileType = ref('all')
 const search = ref('')
+
+const weekDaysList = [
+  { key: 'sat', label: 'السبت' },
+  { key: 'sun', label: 'الأحد' },
+  { key: 'mon', label: 'الإثنين' },
+  { key: 'tue', label: 'الثلاثاء' },
+  { key: 'wed', label: 'الأربعاء' },
+  { key: 'thu', label: 'الخميس' },
+  { key: 'fri', label: 'الجمعة' },
+]
+
+const scheduleForm = ref({
+  enabled: true,
+  default_slot_capacity: 15,
+  shifts: {
+    morning: { label: 'الفترة الصباحية', default_time: '08:00', end_time: '12:00' },
+    evening: { label: 'الفترة المسائية', default_time: '16:00', end_time: '20:00' },
+  },
+  doctors: [] as any[],
+})
 
 const uploadModalOpen = ref(false)
 const uploadForm = ref<{ title: string; file: File | null }>({ title: '', file: null })
@@ -330,5 +567,121 @@ const deleteDoc = async (doc: any) => {
   }
 }
 
-onMounted(loadDocuments)
+const loadClinicDoctors = async () => {
+  try {
+    const res = await request<any>('/company/clinic-doctors')
+    isClinic.value = Boolean(res.is_clinic)
+    if (isClinic.value) {
+      activeTab.value = 'doctors'
+    }
+    heartCenterTpl.value = res.heart_center_template || null
+    if (res.schedule) {
+      scheduleForm.value = {
+        enabled: res.schedule.enabled !== undefined ? Boolean(res.schedule.enabled) : true,
+        default_slot_capacity: Number(res.schedule.default_slot_capacity || 15),
+        shifts: {
+          morning: {
+            label: res.schedule.shifts?.morning?.label || 'الفترة الصباحية',
+            default_time: res.schedule.shifts?.morning?.default_time || '08:00',
+            end_time: res.schedule.shifts?.morning?.end_time || '12:00',
+          },
+          evening: {
+            label: res.schedule.shifts?.evening?.label || 'الفترة المسائية',
+            default_time: res.schedule.shifts?.evening?.default_time || '16:00',
+            end_time: res.schedule.shifts?.evening?.end_time || '20:00',
+          },
+        },
+        doctors: Array.isArray(res.schedule.doctors) ? JSON.parse(JSON.stringify(res.schedule.doctors)) : [],
+      }
+    }
+  } catch {
+    // ignore if non-clinic or offline
+  }
+}
+
+const applyHeartCenterDoctors = () => {
+  if (!heartCenterTpl.value?.schedule) return
+  scheduleForm.value = JSON.parse(JSON.stringify(heartCenterTpl.value.schedule))
+  toast.success('تم تعبئة جدول الـ 11 طبيباً — اضغط «حفظ جدول الأطباء» لتأكيد الحفظ')
+}
+
+const addClinicDoctor = () => {
+  scheduleForm.value.enabled = true
+  scheduleForm.value.doctors.push({
+    id: `doc_${Date.now()}`,
+    name: '',
+    specialty: 'عيادة قلب',
+    active: true,
+    registration_window: {
+      mode: 'inherit',
+      days: ['sat'],
+      start_time: '09:00',
+      end_time: '12:00',
+      timezone: 'Asia/Aden',
+      manual_override: 'auto',
+      closed_message: '',
+    },
+    slots: {},
+  })
+}
+
+const removeClinicDoctor = (idx: number) => {
+  scheduleForm.value.doctors.splice(idx, 1)
+}
+
+const hasSlot = (doc: any, dayKey: string, shift: 'morning' | 'evening'): boolean => {
+  return Boolean(doc?.slots?.[dayKey]?.[shift]?.enabled)
+}
+
+const toggleDoctorShift = (doc: any, dayKey: string, shift: 'morning' | 'evening') => {
+  if (!doc.slots) doc.slots = {}
+  if (!doc.slots[dayKey]) doc.slots[dayKey] = {}
+  if (doc.slots[dayKey][shift]?.enabled) {
+    delete doc.slots[dayKey][shift]
+  } else {
+    doc.slots[dayKey][shift] = {
+      enabled: true,
+      capacity: null,
+      start_time: scheduleForm.value.shifts[shift].default_time,
+      end_time: scheduleForm.value.shifts[shift].end_time,
+    }
+  }
+}
+
+const getSlotVal = (doc: any, dayKey: string, shift: 'morning' | 'evening', field: string): string => {
+  const v = doc?.slots?.[dayKey]?.[shift]?.[field]
+  return v !== null && v !== undefined ? String(v) : ''
+}
+
+const setSlotCap = (doc: any, dayKey: string, shift: 'morning' | 'evening', raw: string) => {
+  if (!doc.slots?.[dayKey]?.[shift]) return
+  const n = Number(raw)
+  doc.slots[dayKey][shift].capacity = Number.isFinite(n) && n > 0 ? Math.min(500, Math.round(n)) : null
+}
+
+const setSlotTime = (doc: any, dayKey: string, shift: 'morning' | 'evening', field: 'start_time' | 'end_time', raw: string) => {
+  if (!doc.slots?.[dayKey]?.[shift]) return
+  doc.slots[dayKey][shift][field] = raw || null
+}
+
+const saveClinicDoctors = async () => {
+  savingSchedule.value = true
+  try {
+    const res = await request<any>('/company/clinic-doctors', {
+      method: 'PUT',
+      body: { schedule: scheduleForm.value },
+    })
+    toast.success(res.message)
+    await loadClinicDoctors()
+  } catch (err: any) {
+    toast.error('تعذر حفظ جدول الأطباء', extractErrorMessage(err))
+  } finally {
+    savingSchedule.value = false
+  }
+}
+
+onMounted(() => {
+  loadDocuments()
+  loadClinicDoctors()
+})
 </script>

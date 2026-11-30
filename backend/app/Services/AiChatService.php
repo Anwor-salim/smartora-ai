@@ -592,9 +592,11 @@ class AiChatService
             ];
         }
 
-        // Registration open/closed time window gate
+        // Registration open/closed time window gate (allowing per-doctor overrides when active)
         $windowStatus = $bookingService->getRegistrationWindowStatus($company);
-        if (!$windowStatus['open'] && (!$hasActiveDraft || ($windowStatus['reason'] ?? '') === 'force_closed')) {
+        $hasDoctorOverrideOpen = $bookingService->isDoctorScheduleEnabled($company)
+            && $bookingService->hasAnyOpenDoctorRegistrationWindow($company);
+        if (!$windowStatus['open'] && !$hasDoctorOverrideOpen && (!$hasActiveDraft || ($windowStatus['reason'] ?? '') === 'force_closed')) {
             unset($contextData['booking_draft']);
             $contextData['last_intent'] = 'booking_window_closed';
             $conversation->update([
@@ -1307,7 +1309,9 @@ class AiChatService
                 foreach ($doctors as $idx => $doc) {
                     $num = $idx + 1;
                     $spec = !empty($doc['specialty']) ? " — _{$doc['specialty']}_" : '';
-                    $docLines[] = "{$num}. **{$doc['name']}**{$spec}";
+                    $docOpen = !empty($bookingService->getDoctorRegistrationWindowStatus($company, $doc)['open']);
+                    $closedTag = $docOpen ? '' : ' _(التسجيل مغلق حالياً)_';
+                    $docLines[] = "{$num}. **{$doc['name']}**{$spec}{$closedTag}";
                 }
 
                 $draft['updated_at'] = Carbon::now()->toIso8601String();
@@ -1363,6 +1367,41 @@ class AiChatService
         if (!$selectedDoc) {
             $draft['doctor_name'] = null;
             return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+        }
+
+        $docWinStatus = $bookingService->getDoctorRegistrationWindowStatus($company, $selectedDoc);
+        if (empty($docWinStatus['open'])) {
+            $draft['doctor_name'] = null;
+            $draft['clinic_specialty'] = null;
+            $draft['parsed_date'] = null;
+            $draft['shift'] = null;
+            $draft['parsed_time'] = null;
+            $draft['doctor_slot_capacity'] = null;
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['booking_draft'] = $draft;
+            $contextData['last_intent'] = 'booking_doctor_window_closed';
+            $conversation->update([
+                'conversation_state' => 'booking',
+                'context_data' => $contextData,
+            ]);
+
+            $otherOpen = array_values(array_filter(
+                $doctors,
+                fn (array $d) => $d['name'] !== $selectedDoc['name'] && !empty($bookingService->getDoctorRegistrationWindowStatus($company, $d)['open'])
+            ));
+            $otherHint = !empty($otherOpen)
+                ? "\n\nيمكنك اختيار طبيب آخر متاح للتسجيل الآن أو إرسال «إلغاء»."
+                : "\n\n_(أو أرسل «إلغاء» للعودة للمحادثة العادية)_";
+
+            return [
+                'reply' => [
+                    'reply' => trim((string) $docWinStatus['message']) . $otherHint,
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_doctor_window_closed',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
         }
 
         $availableSlots = $bookingService->getAvailableSlotsForDoctor($company, $selectedDoc, null, true);
@@ -1551,7 +1590,10 @@ class AiChatService
         $lines = [];
         foreach ($slots as $idx => $s) {
             $num = $idx + 1;
-            $lines[] = "{$num}. **{$s['arabic_day']} ({$s['date_string']})** — {$s['shift_label']} (متبقي {$s['remaining']} مقعد)";
+            $hours = (!empty($s['start_time']) && !empty($s['end_time']))
+                ? " ({$s['start_time']} - {$s['end_time']})"
+                : '';
+            $lines[] = "{$num}. **{$s['arabic_day']} ({$s['date_string']})** — {$s['shift_label']}{$hours} (متبقي {$s['remaining']} مقعد)";
         }
         return $lines;
     }
@@ -3632,18 +3674,30 @@ class AiChatService
                 if (empty($doc['active']) || empty($doc['slots'])) {
                     continue;
                 }
+                $shiftsCfg = $bookingCfg['schedule']['shifts'] ?? [];
                 $slotParts = [];
                 foreach ($doc['slots'] as $dayKey => $dayShifts) {
                     foreach (['morning', 'evening'] as $sk) {
                         if (!empty($dayShifts[$sk]['enabled'])) {
+                            $st = $dayShifts[$sk]['start_time'] ?? ($shiftsCfg[$sk]['default_time'] ?? '');
+                            $en = $dayShifts[$sk]['end_time'] ?? ($shiftsCfg[$sk]['end_time'] ?? '');
+                            $hrNote = ($st && $en) ? " ({$st}-{$en})" : '';
                             $capNote = !empty($dayShifts[$sk]['capacity']) ? " (سعة {$dayShifts[$sk]['capacity']})" : '';
-                            $slotParts[] = ($dayLabels[$dayKey] ?? $dayKey) . ' ' . ($shiftLabels[$sk] ?? $sk) . $capNote;
+                            $slotParts[] = ($dayLabels[$dayKey] ?? $dayKey) . ' ' . ($shiftLabels[$sk] ?? $sk) . $hrNote . $capNote;
                         }
                     }
                 }
                 if (!empty($slotParts)) {
                     $spec = !empty($doc['specialty']) ? " ({$doc['specialty']})" : '';
-                    $schedLines[] = "- {$doc['name']}{$spec}: " . implode('، ', $slotParts);
+                    $docWin = $doc['registration_window'] ?? ['mode' => 'inherit'];
+                    $winNote = '';
+                    if (($docWin['mode'] ?? '') === 'always_open') {
+                        $winNote = ' [التسجيل مفتوح دائماً]';
+                    } elseif (($docWin['mode'] ?? '') === 'custom') {
+                        $wDays = implode('، ', array_map(fn ($d) => $dayLabels[$d] ?? $d, (array) ($docWin['days'] ?? [])));
+                        $winNote = " [تسجيل مخصص: {$wDays} {$docWin['start_time']}-{$docWin['end_time']}]";
+                    }
+                    $schedLines[] = "- {$doc['name']}{$spec}: " . implode('، ', $slotParts) . $winNote;
                 }
             }
             $contextParts[] = implode("\n", $schedLines);

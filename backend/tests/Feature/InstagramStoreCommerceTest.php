@@ -476,4 +476,68 @@ class InstagramStoreCommerceTest extends TestCase
             && str_contains((string) ($req->data()['message']['text'] ?? ''), 'جاكيت شتوي'));
         Http::assertNotSent(fn ($req) => ($req->data()['recipient']['id'] ?? '') === 'CUST_EXPIRED');
     }
+
+    public function test_unified_login_oauth_url_and_callback_connects_account_and_subscribes_webhooks(): void
+    {
+        [$company, $manager] = $this->createStoreAndManager();
+        $company->update([
+            'instagram_account_id' => null,
+            'instagram_username' => null,
+            'instagram_access_token' => null,
+            'instagram_status' => 'disconnected',
+        ]);
+
+        config([
+            'services.meta_instagram.app_id' => '111222333',
+            'services.meta_instagram.app_secret' => 'test_secret_xyz',
+            'services.meta_instagram.config_id' => '999888777',
+            'services.meta_instagram.verify_token' => 'test_verify_tok',
+        ]);
+
+        $statusRes = $this->actingAs($manager)->getJson('/api/company/channels/instagram');
+        $statusRes->assertOk()
+            ->assertJsonPath('is_oauth_configured', true);
+
+        $oauthUrl = (string) $statusRes->json('oauth_url');
+        $this->assertStringStartsWith('https://www.facebook.com/v21.0/dialog/oauth?', $oauthUrl);
+        $this->assertStringContainsString('config_id=999888777', $oauthUrl);
+        $this->assertStringContainsString('client_id=111222333', $oauthUrl);
+
+        parse_str((string) parse_url($oauthUrl, PHP_URL_QUERY), $queryParams);
+        $state = $queryParams['state'] ?? '';
+        $this->assertNotSame('', $state);
+
+        Http::fake([
+            'https://graph.facebook.com/v21.0/oauth/access_token*' => Http::response([
+                'access_token' => 'EAA_UNIFIED_TOKEN',
+                'token_type' => 'bearer',
+            ], 200),
+            'https://graph.facebook.com/v21.0/me/assigned_instagram_accounts*' => Http::response([
+                'data' => [
+                    [
+                        'id' => '17841400777666',
+                        'username' => 'mugs_shop',
+                        'name' => 'متجر الأكواب',
+                    ],
+                ],
+            ], 200),
+            'https://graph.facebook.com/v21.0/17841400777666/subscribed_apps*' => Http::response([
+                'success' => true,
+            ], 200),
+        ]);
+
+        $callbackRes = $this->get('/company/instagram/oauth/callback?code=TEST_CODE&state=' . urlencode($state));
+        $callbackRes->assertRedirect();
+        $this->assertStringContainsString('oauth=success', (string) $callbackRes->headers->get('Location'));
+
+        $company->refresh();
+        $this->assertEquals('17841400777666', $company->instagram_account_id);
+        $this->assertEquals('mugs_shop', $company->instagram_username);
+        $this->assertEquals('EAA_UNIFIED_TOKEN', $company->instagram_access_token);
+        $this->assertEquals('connected', $company->instagram_status);
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), '/17841400777666/subscribed_apps')
+            && $req->method() === 'POST'
+            && ($req->data()['subscribed_fields'] ?? '') === 'messages,comments');
+    }
 }

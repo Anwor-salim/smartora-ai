@@ -216,7 +216,7 @@ class WebhookController extends Controller
                 }
             }
 
-            $globalToken = env('META_INSTAGRAM_VERIFY_TOKEN', 'smartora_ig_global_2026');
+            $globalToken = (string) (config('services.meta_instagram.verify_token') ?: env('META_INSTAGRAM_VERIFY_TOKEN', 'smartora_ig_global_2026'));
             if ($token === $globalToken || Company::where('instagram_verify_token', $token)->exists()) {
                 return response($challenge, 200)->header('Content-Type', 'text/plain');
             }
@@ -232,7 +232,7 @@ class WebhookController extends Controller
     public function handleInstagramWebhook(Request $request, ?string $company = null): JsonResponse
     {
         // Optional HMAC-SHA256 signature verification when META_INSTAGRAM_APP_SECRET is configured
-        $appSecret = env('META_INSTAGRAM_APP_SECRET');
+        $appSecret = (string) (config('services.meta_instagram.app_secret') ?: env('META_INSTAGRAM_APP_SECRET', ''));
         $signatureHeader = $request->header('X-Hub-Signature-256');
         if (!empty($appSecret) && !empty($signatureHeader)) {
             $expected = 'sha256=' . hash_hmac('sha256', $request->getContent(), $appSecret);

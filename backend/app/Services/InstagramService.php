@@ -252,21 +252,36 @@ class InstagramService
         return null;
     }
 
+    protected function getOAuthAppId(): string
+    {
+        return trim((string) (config('services.meta_instagram.app_id') ?: env('META_INSTAGRAM_APP_ID', '')));
+    }
+
+    protected function getOAuthAppSecret(): string
+    {
+        return trim((string) (config('services.meta_instagram.app_secret') ?: env('META_INSTAGRAM_APP_SECRET', '')));
+    }
+
+    protected function getOAuthConfigId(): string
+    {
+        return trim((string) (config('services.meta_instagram.config_id') ?: env('META_INSTAGRAM_CONFIG_ID', '')));
+    }
+
     /**
      * Check whether 1-click Instagram OAuth App credentials are configured on the server.
      */
     public function isOAuthConfigured(): bool
     {
-        return !empty(env('META_INSTAGRAM_APP_ID')) && !empty(env('META_INSTAGRAM_APP_SECRET'));
+        return $this->getOAuthAppId() !== '' && $this->getOAuthAppSecret() !== '';
     }
 
     /**
-     * Build the official Meta Instagram Business Login OAuth URL for 1-click connection.
+     * Build the official Meta Instagram OAuth URL (Unified Login when config_id is set, otherwise Instagram Business Login).
      */
     public function buildOAuthUrl(Company $company): ?string
     {
-        $appId = env('META_INSTAGRAM_APP_ID');
-        if (empty($appId)) {
+        $appId = $this->getOAuthAppId();
+        if ($appId === '') {
             return null;
         }
 
@@ -275,6 +290,20 @@ class InstagramService
             'company_id' => $company->id,
             'ts' => now()->timestamp,
         ]));
+
+        $configId = $this->getOAuthConfigId();
+        if ($configId !== '') {
+            $query = http_build_query([
+                'client_id' => $appId,
+                'config_id' => $configId,
+                'redirect_uri' => $redirectUri,
+                'response_type' => 'code',
+                'state' => $state,
+                'prompt' => 'login',
+            ]);
+
+            return "https://www.facebook.com/{$this->apiVersion}/dialog/oauth?{$query}";
+        }
 
         $query = http_build_query([
             'enable_fb_login' => '0',
@@ -290,18 +319,23 @@ class InstagramService
     }
 
     /**
-     * Exchange OAuth authorization code for a 60-day Long-Lived token and fetch account metadata.
+     * Exchange OAuth authorization code for a token and resolve Instagram account metadata.
      */
     public function exchangeOAuthCode(string $code): array
     {
-        $appId = env('META_INSTAGRAM_APP_ID');
-        $appSecret = env('META_INSTAGRAM_APP_SECRET');
+        $appId = $this->getOAuthAppId();
+        $appSecret = $this->getOAuthAppSecret();
 
-        if (empty($appId) || empty($appSecret)) {
+        if ($appId === '' || $appSecret === '') {
             return ['success' => false, 'error' => 'Instagram App ID / Secret not configured on server'];
         }
 
         $redirectUri = url('/company/instagram/oauth/callback');
+        $configId = $this->getOAuthConfigId();
+
+        if ($configId !== '') {
+            return $this->exchangeUnifiedOAuthCode($code, $appId, $appSecret, $redirectUri);
+        }
 
         try {
             // 1. Exchange code for short-lived token
@@ -355,6 +389,115 @@ class InstagramService
                 'account_id' => (string) ($profile['user_id'] ?? $profile['id'] ?? $igUserId),
                 'username' => $profile['username'] ?? null,
                 'name' => $profile['name'] ?? null,
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Exchange Unified Login (Facebook Login for Business) code for a System User token & resolve IG account + subscribe webhooks.
+     */
+    protected function exchangeUnifiedOAuthCode(string $code, string $appId, string $appSecret, string $redirectUri): array
+    {
+        try {
+            $tokenResp = Http::timeout(15)->get("https://graph.facebook.com/{$this->apiVersion}/oauth/access_token", [
+                'client_id' => $appId,
+                'client_secret' => $appSecret,
+                'redirect_uri' => $redirectUri,
+                'code' => $code,
+            ]);
+
+            if (!$tokenResp->successful()) {
+                return [
+                    'success' => false,
+                    'error' => $tokenResp->json()['error']['message'] ?? $tokenResp->body(),
+                ];
+            }
+
+            $accessToken = trim((string) ($tokenResp->json()['access_token'] ?? ''));
+            if ($accessToken === '') {
+                return ['success' => false, 'error' => 'No access token returned by Meta Unified Login'];
+            }
+
+            $accountId = '';
+            $username = null;
+            $name = null;
+
+            // 1. Preferred Unified Login endpoint for assigned Instagram business accounts
+            $assignedResp = Http::timeout(12)
+                ->withToken($accessToken)
+                ->get("https://graph.facebook.com/{$this->apiVersion}/me/assigned_instagram_accounts", [
+                    'fields' => 'id,username,name',
+                ]);
+
+            if ($assignedResp->successful()) {
+                $first = $assignedResp->json()['data'][0] ?? null;
+                if (is_array($first) && !empty($first['id'])) {
+                    $accountId = (string) $first['id'];
+                    $username = $first['username'] ?? null;
+                    $name = $first['name'] ?? null;
+                }
+            }
+
+            // 2. Fallback: connected Facebook Page -> instagram_business_account
+            if ($accountId === '') {
+                $pagesResp = Http::timeout(12)
+                    ->withToken($accessToken)
+                    ->get("https://graph.facebook.com/{$this->apiVersion}/me/accounts", [
+                        'fields' => 'id,name,access_token,instagram_business_account{id,username,name}',
+                    ]);
+
+                if ($pagesResp->successful()) {
+                    foreach (($pagesResp->json()['data'] ?? []) as $page) {
+                        $igAcc = $page['instagram_business_account'] ?? null;
+                        if (is_array($igAcc) && !empty($igAcc['id'])) {
+                            $accountId = (string) $igAcc['id'];
+                            $username = $igAcc['username'] ?? null;
+                            $name = $igAcc['name'] ?? null;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 3. Fallback: /me
+            if ($accountId === '') {
+                $meResp = Http::timeout(10)
+                    ->withToken($accessToken)
+                    ->get("https://graph.facebook.com/{$this->apiVersion}/me", [
+                        'fields' => 'id,username,name',
+                    ]);
+
+                if ($meResp->successful() && !empty($meResp->json()['id'])) {
+                    $meData = $meResp->json();
+                    $accountId = (string) $meData['id'];
+                    $username = $meData['username'] ?? null;
+                    $name = $meData['name'] ?? null;
+                }
+            }
+
+            if ($accountId === '') {
+                return ['success' => false, 'error' => 'لم يتم العثور على حساب إنستقرام احترافي مربوط بهذا التفويض.'];
+            }
+
+            // Best-effort auto-subscribe webhook events for this Instagram account
+            try {
+                Http::timeout(10)
+                    ->withToken($accessToken)
+                    ->post("https://graph.facebook.com/{$this->apiVersion}/{$accountId}/subscribed_apps", [
+                        'subscribed_fields' => 'messages,comments',
+                    ]);
+            } catch (\Throwable $e) {
+                Log::warning("Instagram subscribed_apps best-effort skipped for {$accountId}: " . $e->getMessage());
+            }
+
+            return [
+                'success' => true,
+                'access_token' => $accessToken,
+                'account_id' => $accountId,
+                'username' => $username,
+                'name' => $name,
             ];
         } catch (\Throwable $e) {
             return ['success' => false, 'error' => $e->getMessage()];

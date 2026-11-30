@@ -125,6 +125,45 @@ class AppointmentBookingService
             ->first();
     }
 
+    /**
+     * In doctor/shift schedule mode, allow at most 2 active bookings per customer on the same date,
+     * provided they are in different shifts (1 morning + 1 evening).
+     */
+    public function checkCustomerDailyShiftConflict(
+        Company $company,
+        string $customerPhone,
+        string $dateString,
+        ?string $shift
+    ): ?array {
+        $sameDay = Appointment::where('company_id', $company->id)
+            ->where('customer_phone', $customerPhone)
+            ->whereDate('appointment_date', $dateString)
+            ->whereIn('status', Appointment::ACTIVE_STATUSES)
+            ->orderBy('id')
+            ->get();
+
+        if ($sameDay->count() >= 2) {
+            return [
+                'reason' => 'customer_daily_limit',
+                'existing' => $sameDay->first(),
+                'count' => $sameDay->count(),
+            ];
+        }
+
+        if ($shift !== null) {
+            $sameShift = $sameDay->firstWhere('shift', $shift);
+            if ($sameShift) {
+                return [
+                    'reason' => 'customer_shift_conflict',
+                    'existing' => $sameShift,
+                    'shift' => $shift,
+                ];
+            }
+        }
+
+        return null;
+    }
+
     public function getWorkingDays(Company $company): array
     {
         $days = $company->settings['booking_working_days'] ?? null;
@@ -669,7 +708,7 @@ class AppointmentBookingService
     protected function normalizeDoctorSearchText(string $text): string
     {
         $norm = $this->normalizeArabicText($text);
-        $norm = preg_replace('/(?:د\.?|دكتور(?:ة|ه)?|الدكتور(?:ة|ه)?|أ\.?|ا\.?)\s+/u', ' ', $norm);
+        $norm = preg_replace('/(?:د\.\s*|دكتور(?:ة|ه)?\s+|الدكتور(?:ة|ه)?\s+|أ\.\s*|ا\.\s*)/u', ' ', $norm);
         $norm = preg_replace('/[.\-_،,؛:!?؟\/()\[\]]+/u', ' ', $norm);
         return trim(preg_replace('/\s+/u', ' ', (string) $norm));
     }
@@ -947,13 +986,29 @@ class AppointmentBookingService
         $dateString = $targetDate->toDateString();
 
         $txResult = DB::transaction(function () use ($company, $conversation, $formData, $targetDate, $dateString, $time, $customerName, $depositData, $doctorSlot) {
-            $existing = $this->findActiveAppointment($company, $conversation->customer_phone);
-            if ($existing) {
-                return [
-                    'ok' => false,
-                    'reason' => 'duplicate',
-                    'existing' => $existing,
-                ];
+            $doctorName = $doctorSlot['doctor_name'] ?? null;
+            $shift = $doctorSlot['shift'] ?? null;
+
+            if ($doctorName && $shift) {
+                $conflict = $this->checkCustomerDailyShiftConflict($company, $conversation->customer_phone, $dateString, $shift);
+                if ($conflict !== null) {
+                    return [
+                        'ok' => false,
+                        'reason' => $conflict['reason'],
+                        'existing' => $conflict['existing'],
+                        'requested_date' => $targetDate,
+                        'shift' => $shift,
+                    ];
+                }
+            } else {
+                $existing = $this->findActiveAppointment($company, $conversation->customer_phone);
+                if ($existing) {
+                    return [
+                        'ok' => false,
+                        'reason' => 'duplicate',
+                        'existing' => $existing,
+                    ];
+                }
             }
 
             if ($this->isPastDate($company, $targetDate)) {

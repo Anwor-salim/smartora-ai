@@ -307,4 +307,84 @@ class WeeklyDoctorScheduleBookingTest extends TestCase
         $this->assertEquals('booking_select_slot', $this->lastBotIntent($r3));
         $this->assertStringContainsString('09:00 - 12:30', $r3['reply']);
     }
+
+    public function test_booking_with_doctor_and_available_times_question_locks_doctor_immediately(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 5, 10, 0, 0, 'Asia/Aden'));
+
+        [$company] = $this->createHeartCenterCompanyAndManager([
+            'booking_daily_limit' => 10,
+        ]);
+
+        $ai = app(AiChatService::class);
+
+        // Scenario A: Combined booking + doctor + "ماهي الاوقات المتاحه" (like user's screenshot)
+        $r1 = $ai->handleCustomerMessage(
+            $company,
+            '967744444444',
+            'ابغا احجز موعد عند الدكتورة امنه سرور ماهي الاوقات المتاحه',
+            'whatsapp'
+        );
+        $this->assertEquals('booking_select_slot', $this->lastBotIntent($r1));
+        $this->assertStringContainsString('د. آمنة سرور', $r1['reply']);
+        $this->assertStringContainsString('الثلاثاء', $r1['reply']);
+        $this->assertStringNotContainsString('الأيام المتاحة للحجز في', $r1['reply']);
+
+        // Next turn picks slot #1 directly without re-asking to pick doctor
+        $r2 = $ai->handleCustomerMessage($company, '967744444444', '1', 'whatsapp');
+        $this->assertEquals('booking_collecting', $this->lastBotIntent($r2));
+
+        $r3 = $ai->handleCustomerMessage($company, '967744444444', 'اسمي محمد علي', 'whatsapp');
+        $this->assertEquals('appointment_created', $this->lastBotIntent($r3));
+
+        $appt = Appointment::where('company_id', $company->id)->where('customer_phone', '967744444444')->first();
+        $this->assertNotNull($appt);
+        $this->assertEquals('د. آمنة سرور', $appt->doctor_name);
+
+        // Scenario B: Pure availability inquiry about Dr. Amna Sorour, then replying "1"
+        $q1 = $ai->handleCustomerMessage(
+            $company,
+            '967755555555',
+            'ماهي الاوقات المتاحة عند الدكتورة امنه سرور؟',
+            'whatsapp'
+        );
+        $this->assertEquals('booking_doctor_available_slots', $this->lastBotIntent($q1));
+        $this->assertStringContainsString('د. آمنة سرور', $q1['reply']);
+
+        $q2 = $ai->handleCustomerMessage($company, '967755555555', '1', 'whatsapp');
+        $this->assertEquals('booking_collecting', $this->lastBotIntent($q2));
+    }
+
+    public function test_patient_can_book_two_different_shifts_same_day_but_not_same_shift_or_third_booking(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 5, 10, 0, 0, 'Asia/Aden'));
+
+        [$company] = $this->createHeartCenterCompanyAndManager();
+        $ai = app(AiChatService::class);
+        $phone = '967766666666';
+
+        // 1. First booking: Dr. Amna Sorour in Saturday MORNING
+        $a1 = $ai->handleCustomerMessage($company, $phone, 'أبغى أحجز عند د. آمنة سرور السبت الصباح', 'whatsapp');
+        $this->assertEquals('booking_collecting', $this->lastBotIntent($a1));
+        $a2 = $ai->handleCustomerMessage($company, $phone, 'اسمي حسن عبدالله', 'whatsapp');
+        $this->assertEquals('appointment_created', $this->lastBotIntent($a2));
+        $this->assertEquals(1, Appointment::where('company_id', $company->id)->where('customer_phone', $phone)->count());
+
+        // 2. Same patient tries Dr. Saeed Wahdeen in Saturday MORNING (same shift) -> blocked!
+        $bConflict = $ai->handleCustomerMessage($company, $phone, 'أبغى أحجز عند د. سعيد وحدين السبت الصباح', 'whatsapp');
+        $this->assertEquals('customer_shift_conflict', $this->lastBotIntent($bConflict));
+        $this->assertEquals(1, Appointment::where('company_id', $company->id)->where('customer_phone', $phone)->count());
+
+        // 3. Same patient books Dr. Saeed Wahdeen in Saturday EVENING (different shift) -> succeeds!
+        $bOk1 = $ai->handleCustomerMessage($company, $phone, 'طيب أبغى أحجز عند د. سعيد وحدين السبت المساء', 'whatsapp');
+        $this->assertEquals('booking_collecting', $this->lastBotIntent($bOk1));
+        $bOk2 = $ai->handleCustomerMessage($company, $phone, 'اسمي حسن عبدالله', 'whatsapp');
+        $this->assertEquals('appointment_created', $this->lastBotIntent($bOk2));
+        $this->assertEquals(2, Appointment::where('company_id', $company->id)->where('customer_phone', $phone)->count());
+
+        // 4. Same patient tries a 3rd booking on the SAME Saturday (with Dr. Ajlan) -> blocked (daily limit = 2)!
+        $cLimit = $ai->handleCustomerMessage($company, $phone, 'أبغى أحجز عند د. عجلان العجيلي السبت المساء', 'whatsapp');
+        $this->assertEquals('customer_daily_limit', $this->lastBotIntent($cLimit));
+        $this->assertEquals(2, Appointment::where('company_id', $company->id)->where('customer_phone', $phone)->count());
+    }
 }

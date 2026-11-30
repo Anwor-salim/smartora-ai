@@ -286,6 +286,22 @@ class AiChatService
             $meta
         );
 
+        if ($company->hasModule('appointments')) {
+            /** @var AppointmentBookingService $ctxBookingSvc */
+            $ctxBookingSvc = app(AppointmentBookingService::class);
+            if ($ctxBookingSvc->isDoctorScheduleEnabled($company)) {
+                $isPureNum = (bool) preg_match('/^(?:رقم\s*)?[0-9٠-٩]{1,2}$/u', trim($incomingMessage));
+                if (!$isPureNum) {
+                    $mentionedDoc = $ctxBookingSvc->matchDoctorFromMessage($company, $incomingMessage);
+                    if ($mentionedDoc) {
+                        $freshCtx = is_array($conversation->context_data) ? $conversation->context_data : [];
+                        $freshCtx['last_mentioned_doctor'] = $mentionedDoc['name'];
+                        $conversation->update(['context_data' => $freshCtx]);
+                    }
+                }
+            }
+        }
+
         // Save outgoing bot reply
         Message::create([
             'conversation_id' => $conversation->id,
@@ -495,7 +511,20 @@ class AiChatService
         }
 
         if ($isAskingAvailableDays) {
-            return $this->buildAvailableDaysReply($company, $conversation, $contextData, $bookingService, $hasActiveDraft);
+            $directDoctorBooking = $bookingService->isDoctorScheduleEnabled($company)
+                && $isBookingTrigger
+                && $bookingService->matchDoctorFromMessage($company, $incomingMessage) !== null;
+
+            if (!$directDoctorBooking) {
+                return $this->buildAvailableDaysReply(
+                    $company,
+                    $conversation,
+                    $contextData,
+                    $bookingService,
+                    $hasActiveDraft,
+                    $incomingMessage
+                );
+            }
         }
 
         // Allow abandoning an in-progress booking draft
@@ -517,6 +546,8 @@ class AiChatService
 
         // Duplicate protection, self-service cancellation, & partial/full modification for active appointments
         if ($existing) {
+            $doctorScheduleOn = $bookingService->isDoctorScheduleEnabled($company);
+
             if ($isCancelExisting) {
                 $bookingService->cancelAppointment($existing, 'customer');
                 unset($contextData['booking_draft'], $contextData['booking_modify'], $contextData['pending_previous_data']);
@@ -534,7 +565,7 @@ class AiChatService
                 ];
             }
 
-            if ($hasActiveModify || $isModifyBookingIntent || $hasFieldEditSignal || ($botOfferedModify && $isBookingFollowUp) || $hasPendingPrevious || $isPreviousDataIntent) {
+            if (!$hasActiveDraft && ($hasActiveModify || $isModifyBookingIntent || (!$doctorScheduleOn && $hasFieldEditSignal) || ($botOfferedModify && $isBookingFollowUp) || $hasPendingPrevious || $isPreviousDataIntent)) {
                 return $this->handleActiveAppointmentModification(
                     $company,
                     $conversation,
@@ -551,22 +582,24 @@ class AiChatService
                 );
             }
 
-            unset($contextData['booking_draft']);
-            $contextData['last_intent'] = 'duplicate_booking';
-            $conversation->update([
-                'conversation_state' => 'browsing',
-                'context_data' => $contextData,
-            ]);
+            if (!$doctorScheduleOn) {
+                unset($contextData['booking_draft']);
+                $contextData['last_intent'] = 'duplicate_booking';
+                $conversation->update([
+                    'conversation_state' => 'browsing',
+                    'context_data' => $contextData,
+                ]);
 
-            $details = $this->formatAppointmentDetailsLines($existing, $bookingService);
+                $details = $this->formatAppointmentDetailsLines($existing, $bookingService);
 
-            return [
-                'reply' => "أهلاً بك! أنت مسجّل مسبقاً لدينا في **{$company->name}** ولا يمكن تكرار الحجز.\n\n"
-                    . implode("\n", $details)
-                    . "\n\n💡 يمكنك **تعديل الموعد** (مثل: «تعديل الوقت إلى المغرب» أو «تعديل التاريخ») أو **إلغاء الحجز** بكتابة: **إلغاء الحجز**",
-                'conversation_state' => 'browsing',
-                'intent' => 'duplicate_booking',
-            ];
+                return [
+                    'reply' => "أهلاً بك! أنت مسجّل مسبقاً لدينا في **{$company->name}** ولا يمكن تكرار الحجز.\n\n"
+                        . implode("\n", $details)
+                        . "\n\n💡 يمكنك **تعديل الموعد** (مثل: «تعديل الوقت إلى المغرب» أو «تعديل التاريخ») أو **إلغاء الحجز** بكتابة: **إلغاء الحجز**",
+                    'conversation_state' => 'browsing',
+                    'intent' => 'duplicate_booking',
+                ];
+            }
         }
 
         if ($isCancelExisting) {
@@ -1152,6 +1185,22 @@ class AiChatService
         );
 
         if (!$createRes['ok']) {
+            if (in_array(($createRes['reason'] ?? ''), ['customer_daily_limit', 'customer_shift_conflict'], true)) {
+                $conflictReply = $this->formatCustomerDailyShiftConflictMessage($createRes);
+                unset($contextData['booking_draft'], $contextData['last_mentioned_doctor']);
+                $contextData['last_intent'] = $createRes['reason'];
+                $conversation->update([
+                    'conversation_state' => 'browsing',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => $conflictReply,
+                    'conversation_state' => 'browsing',
+                    'intent' => $createRes['reason'],
+                ];
+            }
+
             if (($createRes['reason'] ?? '') === 'doctor_slot_full') {
                 $draft['parsed_date'] = null;
                 $draft['shift'] = null;
@@ -1215,7 +1264,7 @@ class AiChatService
         /** @var \App\Models\Appointment $appointment */
         $appointment = $createRes['appointment'];
 
-        unset($contextData['booking_draft'], $contextData['pending_previous_data']);
+        unset($contextData['booking_draft'], $contextData['pending_previous_data'], $contextData['last_mentioned_doctor']);
         $contextData['last_intent'] = 'appointment_created';
         $contextData['last_booking_code'] = $appointment->booking_code;
         $contextData['last_submitted_booking'] = [
@@ -1304,6 +1353,20 @@ class AiChatService
         // Phase A: select doctor if not selected yet
         if (empty($draft['doctor_name'])) {
             $matchedDoc = $bookingService->matchDoctorFromMessage($company, $incomingMessage);
+            if (!$matchedDoc && !$isPureNumber && !empty($contextData['last_mentioned_doctor'])) {
+                $hasDateOrShiftOrConfirm = $bookingService->parseArabicDate($rawTrim, $tz) !== null
+                    || $bookingService->parseShiftFromMessage($incomingMessage) !== null
+                    || (bool) preg_match('/(السبت|الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|احجز|حجز|نعم|ايوه|تمام|موافق)/u', $normMsg);
+                if ($hasDateOrShiftOrConfirm) {
+                    foreach ($doctors as $doc) {
+                        if ($doc['name'] === $contextData['last_mentioned_doctor']) {
+                            $matchedDoc = $doc;
+                            break;
+                        }
+                    }
+                }
+            }
+
             if (!$matchedDoc) {
                 $docLines = [];
                 foreach ($doctors as $idx => $doc) {
@@ -1342,6 +1405,7 @@ class AiChatService
 
             $draft['doctor_name'] = $matchedDoc['name'];
             $draft['clinic_specialty'] = $matchedDoc['specialty'] ?? '';
+            $contextData['last_mentioned_doctor'] = $matchedDoc['name'];
             $justSelectedDoctorByNumber = $isPureNumber;
         } elseif (!$isPureNumber) {
             // Allow switching doctor if customer explicitly names a different active doctor
@@ -1349,6 +1413,7 @@ class AiChatService
             if ($switchedDoc && $switchedDoc['name'] !== $draft['doctor_name']) {
                 $draft['doctor_name'] = $switchedDoc['name'];
                 $draft['clinic_specialty'] = $switchedDoc['specialty'] ?? '';
+                $contextData['last_mentioned_doctor'] = $switchedDoc['name'];
                 $draft['parsed_date'] = null;
                 $draft['shift'] = null;
                 $draft['parsed_time'] = null;
@@ -1407,6 +1472,16 @@ class AiChatService
         $availableSlots = $bookingService->getAvailableSlotsForDoctor($company, $selectedDoc, null, true);
         $allSlots = $bookingService->getAvailableSlotsForDoctor($company, $selectedDoc, null, false);
 
+        $validSlots = array_values(array_filter(
+            $availableSlots,
+            fn (array $s) => $bookingService->checkCustomerDailyShiftConflict(
+                $company,
+                $conversation->customer_phone,
+                $s['date_string'],
+                $s['shift']
+            ) === null
+        ));
+
         if (empty($availableSlots)) {
             $docName = $selectedDoc['name'];
             $draft['doctor_name'] = null;
@@ -1429,13 +1504,38 @@ class AiChatService
             ];
         }
 
+        if (empty($validSlots)) {
+            $docName = $selectedDoc['name'];
+            $draft['doctor_name'] = null;
+            $draft['clinic_specialty'] = null;
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['booking_draft'] = $draft;
+            $contextData['last_intent'] = 'customer_shift_conflict';
+            $conversation->update([
+                'conversation_state' => 'booking',
+                'context_data' => $contextData,
+            ]);
+
+            return [
+                'reply' => [
+                    'reply' => "⚠️ جميع المواعيد المتاحة حالياً للطبيب **{$docName}** تتعارض مع حجزك المسجل مسبقاً.\n"
+                        . "• يُسمح للمريض بـ **حجزين كحد أقصى في اليوم الواحد** بشرط اختلاف الفترة (واحد صباحي والآخر مسائي).\n\n"
+                        . "يمكنك إرسال اسم **طبيب آخر** يعمل في الفترة المقابلة أو يوم آخر، أو كتابة **إلغاء**.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'customer_shift_conflict',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
+        }
+
         $matchedSlot = null;
 
         // 1. Numeric slot choice (only if number was NOT just used to select the doctor in this same turn)
         if (!$justSelectedDoctorByNumber && preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', trim($trimmedDigits), $sm)) {
             $slotIdx = (int) $sm[1] - 1;
-            if ($slotIdx >= 0 && isset($availableSlots[$slotIdx])) {
-                $matchedSlot = $availableSlots[$slotIdx];
+            if ($slotIdx >= 0 && isset($validSlots[$slotIdx])) {
+                $matchedSlot = $validSlots[$slotIdx];
             }
         }
 
@@ -1521,6 +1621,40 @@ class AiChatService
         }
 
         if ($matchedSlot !== null) {
+            $slotConflict = $bookingService->checkCustomerDailyShiftConflict(
+                $company,
+                $conversation->customer_phone,
+                $matchedSlot['date_string'],
+                $matchedSlot['shift']
+            );
+            if ($slotConflict !== null) {
+                $conflictMsg = $this->formatCustomerDailyShiftConflictMessage($slotConflict);
+                $validSlotLines = $this->formatDoctorSlotsList($validSlots);
+                $draft['parsed_date'] = null;
+                $draft['shift'] = null;
+                $draft['parsed_time'] = null;
+                $draft['doctor_slot_capacity'] = null;
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+                $contextData['last_intent'] = $slotConflict['reason'];
+                $conversation->update([
+                    'conversation_state' => 'booking',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => [
+                        'reply' => "{$conflictMsg}\n\n📅 المواعيد المتاحة لك مع **{$selectedDoc['name']}** بدون تعارض:\n"
+                            . implode("\n", $validSlotLines)
+                            . "\n\nيرجى اختيار رقم الموعد المناسب (أو اسم طبيب آخر):",
+                        'conversation_state' => 'booking',
+                        'intent' => $slotConflict['reason'],
+                    ],
+                    'draft' => $draft,
+                    'context_data' => $contextData,
+                ];
+            }
+
             $draft['parsed_date'] = $matchedSlot['date_string'];
             $draft['shift'] = $matchedSlot['shift'];
             $draft['parsed_time'] = $matchedSlot['default_time'];
@@ -1559,7 +1693,10 @@ class AiChatService
                 : "⚠️ الطبيب **{$selectedDoc['name']}** غير مناوب في اليوم/الفترة المطلوبة.\n\n";
         }
 
-        $slotLines = $this->formatDoctorSlotsList($availableSlots);
+        $slotLines = $this->formatDoctorSlotsList($validSlots);
+        $conflictHint = count($validSlots) < count($availableSlots)
+            ? "\n_(ℹ️ تم استبعاد الفترات المتعارضة مع حجزك الحالي — يُسمح بحجزين في اليوم بشرط اختلاف الفترة بين صباح ومساء)_"
+            : '';
         $draft['updated_at'] = Carbon::now()->toIso8601String();
         $contextData['booking_draft'] = $draft;
         $contextData['last_intent'] = 'booking_select_slot';
@@ -1573,6 +1710,7 @@ class AiChatService
             'reply' => [
                 'reply' => "{$fullNotice}👨‍⚕️ مواعيد **{$selectedDoc['name']}**{$specNote} المتاحة هذا الأسبوع:\n"
                     . implode("\n", $slotLines)
+                    . $conflictHint
                     . "\n\nيرجى اختيار رقم الموعد المناسب (أو كتابة اليوم والفترة):",
                 'conversation_state' => 'booking',
                 'intent' => 'booking_select_slot',
@@ -1580,6 +1718,29 @@ class AiChatService
             'draft' => $draft,
             'context_data' => $contextData,
         ];
+    }
+
+    /**
+     * Format clear Arabic conflict explanation when customer tries to book the same shift or >2 appointments in one day.
+     */
+    protected function formatCustomerDailyShiftConflictMessage(array $conflict): string
+    {
+        /** @var \App\Models\Appointment|null $existing */
+        $existing = $conflict['existing'] ?? null;
+        $dateStr = $existing?->appointment_date?->toDateString() ?? (isset($conflict['requested_date']) ? $conflict['requested_date']->toDateString() : '');
+
+        if (($conflict['reason'] ?? '') === 'customer_daily_limit') {
+            return "⚠️ نعتذر، لديك بالفعل **حجزان مسجلان** بتاريخ **{$dateStr}** (في الفترتين الصباحية والمسائية).\n"
+                . "• الحد الأقصى المسموح به للمريض هو **حجزان فقط في اليوم الواحد** (حجز صباحي + حجز مسائي).\n"
+                . "يمكنك اختيار **يوم آخر** للحجز.";
+        }
+
+        $shiftLabel = ($conflict['shift'] ?? $existing?->shift) === 'morning' ? 'الفترة الصباحية' : 'الفترة المسائية';
+        $docNote = $existing?->doctor_name ? " عند **{$existing->doctor_name}**" : '';
+        $codeNote = $existing?->booking_code ? " (كود: `{$existing->booking_code}`)" : '';
+
+        return "⚠️ نعتذر، لديك بالفعل حجز في **{$shiftLabel}** بتاريخ **{$dateStr}**{$docNote}{$codeNote}، ولا يمكن حجز موعدين في نفس الفترة.\n"
+            . "• يمكنك الحجز في **الفترة المقابلة** من نفس اليوم (مسائية بدل صباحية أو العكس) أو اختيار **يوم آخر**.";
     }
 
     /**
@@ -1606,8 +1767,129 @@ class AiChatService
         Conversation $conversation,
         array $contextData,
         AppointmentBookingService $bookingService,
-        bool $hasActiveDraft
+        bool $hasActiveDraft,
+        string $incomingMessage = ''
     ): array {
+        if ($bookingService->isDoctorScheduleEnabled($company)) {
+            $doctors = $bookingService->getActiveDoctors($company);
+            $targetDoc = $incomingMessage !== '' ? $bookingService->matchDoctorFromMessage($company, $incomingMessage) : null;
+
+            if (!$targetDoc && !empty($contextData['booking_draft']['doctor_name'])) {
+                foreach ($doctors as $doc) {
+                    if ($doc['name'] === $contextData['booking_draft']['doctor_name']) {
+                        $targetDoc = $doc;
+                        break;
+                    }
+                }
+            }
+            if (!$targetDoc && !empty($contextData['last_mentioned_doctor'])) {
+                foreach ($doctors as $doc) {
+                    if ($doc['name'] === $contextData['last_mentioned_doctor']) {
+                        $targetDoc = $doc;
+                        break;
+                    }
+                }
+            }
+
+            if ($targetDoc) {
+                $contextData['last_mentioned_doctor'] = $targetDoc['name'];
+                $docWin = $bookingService->getDoctorRegistrationWindowStatus($company, $targetDoc);
+                $slots = $bookingService->getAvailableSlotsForDoctor($company, $targetDoc, null, true);
+                $specNote = !empty($targetDoc['specialty']) ? " ({$targetDoc['specialty']})" : '';
+
+                if (empty($slots)) {
+                    $conversation->update(['context_data' => $contextData]);
+                    return [
+                        'reply' => "نعتذر، لا توجد مواعيد متاحة حالياً للطبيب **{$targetDoc['name']}**{$specNote} ضمن نطاق هذا الأسبوع.\nيمكنك كتابة اسم طبيب آخر للاستفسار أو الحجز.",
+                        'conversation_state' => $hasActiveDraft ? 'booking' : 'browsing',
+                        'intent' => 'booking_doctor_available_slots',
+                    ];
+                }
+
+                $slotLines = $this->formatDoctorSlotsList($slots);
+                if (!empty($docWin['open'])) {
+                    $validSlots = array_values(array_filter(
+                        $slots,
+                        fn (array $s) => $bookingService->checkCustomerDailyShiftConflict(
+                            $company,
+                            $conversation->customer_phone,
+                            $s['date_string'],
+                            $s['shift']
+                        ) === null
+                    ));
+                    if (empty($validSlots)) {
+                        $conversation->update(['context_data' => $contextData]);
+                        return [
+                            'reply' => "⚠️ جميع مواعيد **{$targetDoc['name']}**{$specNote} المتاحة هذا الأسبوع تتعارض مع حجزك الحالي (يُسمح بـ حجزين كحد أقصى في اليوم بفترتين مختلفتين: صباحية ومسائية).",
+                            'conversation_state' => 'browsing',
+                            'intent' => 'customer_shift_conflict',
+                        ];
+                    }
+                    $slotLines = $this->formatDoctorSlotsList($validSlots);
+                    $existingDraft = is_array($contextData['booking_draft'] ?? null) ? $contextData['booking_draft'] : [];
+                    $contextData['booking_draft'] = array_merge([
+                        'collected' => [],
+                        'parsed_date' => null,
+                        'parsed_time' => null,
+                        'suggested_date' => null,
+                        'doctor_name' => null,
+                        'clinic_specialty' => null,
+                        'shift' => null,
+                        'doctor_slot_capacity' => null,
+                        'last_asked_field' => null,
+                        'awaiting_deposit' => false,
+                        'missed_turns' => 0,
+                    ], $existingDraft, [
+                        'doctor_name' => $targetDoc['name'],
+                        'clinic_specialty' => $targetDoc['specialty'] ?? '',
+                        'updated_at' => Carbon::now()->toIso8601String(),
+                    ]);
+                    $contextData['last_intent'] = 'booking_doctor_available_slots';
+                    $conversation->update([
+                        'conversation_state' => 'booking',
+                        'context_data' => $contextData,
+                    ]);
+
+                    return [
+                        'reply' => "👨‍⚕️ الأوقات المتاحة للطبيب **{$targetDoc['name']}**{$specNote} هذا الأسبوع:\n"
+                            . implode("\n", $slotLines)
+                            . "\n\nللحجز مباشرة، أرسل **رقم الموعد** (أو اكتب اليوم والفترة مثل: **صباح الثلاثاء**).",
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_doctor_available_slots',
+                    ];
+                }
+
+                $conversation->update(['context_data' => $contextData]);
+                return [
+                    'reply' => "👨‍⚕️ مواعيد دوام **{$targetDoc['name']}**{$specNote} هذا الأسبوع:\n"
+                        . implode("\n", $slotLines)
+                        . "\n\n⏰ **حالة التسجيل الآن:** " . trim((string) $docWin['message']),
+                    'conversation_state' => 'browsing',
+                    'intent' => 'booking_doctor_available_slots',
+                ];
+            }
+
+            $docLines = [];
+            foreach ($doctors as $idx => $doc) {
+                $num = $idx + 1;
+                $spec = !empty($doc['specialty']) ? " — _{$doc['specialty']}_" : '';
+                $docLines[] = "{$num}. **{$doc['name']}**{$spec}";
+            }
+
+            $range = $bookingService->getAllowedBookingDateRange($company);
+            $scopeLine = ($range['mode'] ?? '') === 'current_week_sat_thu' && !empty($range['week_end'])
+                ? "🗓️ *(الحجز متاح لأسبوع العيادات الحالي فقط حتى {$bookingService->arabicDayName($range['week_end'])} {$range['week_end']->toDateString()})*\n\n"
+                : '';
+
+            return [
+                'reply' => "👨‍⚕️ **الأطباء المتاحون في {$company->name}:**\n{$scopeLine}"
+                    . implode("\n", $docLines)
+                    . "\n\nأرسل **اسم الطبيب أو رقمه** لعرض أوقات دوامه المتاحة والحجز معه مباشرة.",
+                'conversation_state' => $hasActiveDraft ? 'booking' : 'browsing',
+                'intent' => 'booking_available_days',
+            ];
+        }
+
         $available = $bookingService->getAvailableDatesSummary($company, 7);
         $dayLabelsMap = [
             'sat' => 'السبت',

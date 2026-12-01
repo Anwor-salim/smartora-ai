@@ -3681,8 +3681,25 @@ class AiChatService
             }
         }
 
+        $hasActiveCatalog = $company->hasModule('catalog')
+            && CatalogItem::where('company_id', $company->id)->where('is_available', true)->exists();
+
+        $isCatalogBrowsePhrase = (bool) preg_match('/^(?:عرض\s*)?(?:ال)?(?:منتجات|منتجاتكم|اصناف|الاصناف|كتالوج|الكتالوج|وش\s*عندكم|ايش\s*عندكم|شو\s*عندكم|ابغا\s*اشوف\s*المنتجات|ابغي\s*اشوف\s*المنتجات|اشوف\s*المنتجات)$/ui', $normMsg);
+
         // Handle customer explicitly signaling checkout completion after building cart
         $isCheckoutProceed = $hasDraft && ($rawTrim === 'CHECKOUT_CART' || (bool) preg_match('/^(اتمام الطلب|تاكيد السله|كمل الطلب|خلاص|بس كذا|كفايه|لا شكرا|اعتمد|checkout)$/ui', $normMsg));
+
+        if ($hasDraft && $hasActiveCatalog && $isCatalogBrowsePhrase) {
+            if (empty($draft['values']['items'])) {
+                $draft['last_asked'] = 'items';
+            }
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['order_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+            $browse = $this->buildCatalogBrowseResponse($company, $normMsg, $channel, !empty($draft['cart']));
+            $browse['conversation_state'] = 'ordering';
+            return $browse;
+        }
 
         $captured = $isCheckoutProceed;
         if (!$isOrderTrigger && !$isCheckoutProceed && !$isAddMoreCommand && $this->isBookingInterruptMessage($rawTrim, $normMsg) && $hasDraft) {
@@ -3799,19 +3816,82 @@ class AiChatService
                 $draft['last_asked'] = null;
                 $captured = true;
             } elseif (!$isOrderTrigger || mb_strlen($rawTrim) <= 80) {
-                $draft['values'][$target] = $rawTrim;
                 if ($target === 'items') {
-                    $singleParsed = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx);
-                    if (!empty($singleParsed['items'])) {
+                    if ($hasActiveCatalog) {
+                        $singleParsed = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx);
+                        if (!empty($singleParsed['out_of_stock']) && empty($singleParsed['items'])) {
+                            return $this->buildOutOfStockAlternativesReply($company, $singleParsed['out_of_stock'][0]);
+                        }
+                        // Allow picking by 1-based list number ("1" or "رقم 1")
+                        if (empty($singleParsed['items']) && preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', $normMsg, $numM)) {
+                            $pickIdx = ((int) $numM[1]) - 1;
+                            $availList = CatalogItem::where('company_id', $company->id)
+                                ->where('is_available', true)
+                                ->where(fn ($q) => $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0))
+                                ->orderBy('sort_order')
+                                ->orderBy('id')
+                                ->take(10)
+                                ->get()
+                                ->values();
+                            if (isset($availList[$pickIdx])) {
+                                $singleParsed['items'] = [$this->buildCartItemEntry($availList[$pickIdx], 1, null, $postIdCtx, $mediaIdCtx)];
+                            }
+                        }
+                        if (empty($singleParsed['items'])) {
+                            $draft['last_asked'] = 'items';
+                            $draft['updated_at'] = Carbon::now()->toIso8601String();
+                            $contextData['order_draft'] = $draft;
+                            $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+                            $browse = $this->buildCatalogBrowseResponse($company, $normMsg, $channel, !empty($draft['cart']));
+                            $browse['reply'] = "⚠️ لم يتم العثور على هذا المنتج في الكتالوج. يرجى اختيار منتج من القائمة أدناه (بالاسم أو الرقم) أو الطلب عبر رابط المتجر:\n\n" . $browse['reply'];
+                            $browse['conversation_state'] = 'ordering';
+                            return $browse;
+                        }
                         $draft['cart'] = $this->upsertCartItems($draft['cart'], $singleParsed['items']);
                         $this->syncCartDraftState($draft, $company);
+                        $captured = true;
+                    } elseif (!preg_match('/^(?:منتج|المنتج|منتجات|منتجاتكم|غرض|شي|حاجه|طلب|الطلب|كتالوج|الكتالوج)$/ui', $normMsg) && mb_strlen($rawTrim) >= 3) {
+                        $draft['values'][$target] = $rawTrim;
+                        $captured = true;
                     }
+                } elseif ($target === 'delivery_type') {
+                    if (!preg_match('/(توصيل|شحن|مندوب|ارسال|استلام|متجر|فرع|بنفسي|حضوري|pickup|delivery|store)/ui', $normMsg)) {
+                        $draft['updated_at'] = Carbon::now()->toIso8601String();
+                        $contextData['order_draft'] = $draft;
+                        $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+                        return [
+                            'reply' => 'يرجى تحديد **طريقة الاستلام** بوضوح: اكتب **توصيل** أو **استلام من المتجر**.',
+                            'conversation_state' => 'ordering',
+                            'intent' => 'order_collecting',
+                        ];
+                    }
+                    $draft['values'][$target] = $rawTrim;
+                    $captured = true;
+                } elseif ($target === 'address') {
+                    $isFillerAddress = mb_strlen($rawTrim) < 4
+                        || preg_match('/^(.)\1+$/u', $normMsg)
+                        || preg_match('/^(?:نعم|لا|اوك|اوكي|تمام|طيب|ممم|ههه|ok|yes|no)$/ui', $normMsg);
+                    if ($isFillerAddress) {
+                        $draft['updated_at'] = Carbon::now()->toIso8601String();
+                        $contextData['order_draft'] = $draft;
+                        $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+                        return [
+                            'reply' => 'يرجى كتابة **العنوان أو الحي** بشكل واضح لإتمام التوصيل (أو اكتب **استلام من المتجر**).',
+                            'conversation_state' => 'ordering',
+                            'intent' => 'order_collecting',
+                        ];
+                    }
+                    $draft['values'][$target] = $rawTrim;
+                    $captured = true;
+                } else {
+                    $draft['values'][$target] = $rawTrim;
+                    $captured = true;
                 }
-                $captured = true;
             }
-        } elseif (!$hasDraft && !$captured && empty($draft['values']['items'])) {
+        } elseif (!$hasDraft && !$captured && empty($draft['values']['items']) && !$hasActiveCatalog) {
             $inline = trim((string) preg_replace('/^(?:السلام عليكم\s*)?(?:ابغى|أبغى|ابغا|أبغا|ابي|أبي|اريد|أريد|ممكن|بغيت)?\s*(?:اطلب|أطلب|شراء|طلب شراء|توصيل طلب|اشتري|أشتري)\s*/ui', '', $rawTrim));
-            if (mb_strlen($inline) >= 4 && !preg_match('/^(منكم|هذا|هذه)$/ui', $this->normalizeArabic($inline))) {
+            $inlineNorm = $this->normalizeArabic($inline);
+            if (mb_strlen($inline) >= 4 && !preg_match('/^(منكم|هذا|هذه|منتج|المنتج|منتجات|منتجاتكم|غرض|شي|حاجه|طلب|الطلب|كتالوج|الكتالوج)$/ui', $inlineNorm)) {
                 $draft['values']['items'] = $inline;
                 $captured = true;
             }
@@ -3844,6 +3924,14 @@ class AiChatService
             $draft['missed_turns'] = $captured || $isFreshStart ? 0 : (((int) ($draft['missed_turns'] ?? 0)) + 1);
             $draft['updated_at'] = Carbon::now()->toIso8601String();
 
+            if ($nextField['key'] === 'items' && $hasActiveCatalog && !($isFreshStart && $collectionMode === 'all_at_once')) {
+                $contextData['order_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+                $browse = $this->buildCatalogBrowseResponse($company, $normMsg, $channel, !empty($draft['cart']));
+                $browse['conversation_state'] = 'ordering';
+                return $browse;
+            }
+
             $welcome = $welcomeMsg !== '' ? $welcomeMsg : "بكل سرور! لتسجيل طلبك لدى **{$company->name}**";
             $cartBanner = count($draft['cart']) > 1 ? ($this->formatCartSummaryBlock($draft['cart']) . "\n\n") : '';
             $crossSellHint = '';
@@ -3860,7 +3948,10 @@ class AiChatService
                     fn ($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
                     $missingRequired
                 );
-                $reply = $cartBanner . $welcome . ($welcomeMsg !== '' ? "\n" : ' ') . "يرجى تزويدي بالبيانات التالية:\n" . implode("\n", $listLines) . $crossSellHint;
+                $storeUrlHint = ($hasActiveCatalog && empty($draft['values']['items']) && ($u = $this->buildStorefrontUrl($company)))
+                    ? "\n\n🌐 أو اطلب مباشرة عبر رابط المتجر:\n{$u}"
+                    : '';
+                $reply = $cartBanner . $welcome . ($welcomeMsg !== '' ? "\n" : ' ') . "يرجى تزويدي بالبيانات التالية:\n" . implode("\n", $listLines) . $crossSellHint . $storeUrlHint;
             } else {
                 $draft['asked_overview'] = false;
                 $prefix = $isFreshStart ? ($welcome . "\n") : 'شكراً لك! ';

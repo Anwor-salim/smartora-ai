@@ -20,9 +20,7 @@
       <!-- Sidebar Brand -->
       <div class="flex h-16 items-center justify-between border-b border-white/10 px-4">
         <NuxtLink to="/admin" class="flex items-center gap-2.5 min-w-0">
-          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#10B981] text-white shadow-sm">
-            <Zap class="h-5 w-5 fill-current" />
-          </div>
+          <img src="/app-icon.svg" alt="SmartOra AI" class="h-9 w-9 shrink-0 rounded-xl shadow-sm" />
           <div class="min-w-0">
             <p class="truncate text-sm font-black tracking-tight text-white">SmartOra AI</p>
             <p class="truncate text-[11px] font-medium text-emerald-400">
@@ -201,7 +199,6 @@ import {
   ShieldCheck,
   Menu,
   X,
-  Zap,
   Globe,
   ChevronDown,
   LogOut,

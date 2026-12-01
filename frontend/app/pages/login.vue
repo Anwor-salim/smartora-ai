@@ -3,9 +3,7 @@
     <!-- Right / Brand Dark Panel (desktop) -->
     <div class="hidden lg:flex lg:w-[44%] flex-col justify-between bg-[#1F2227] p-10 text-white">
       <div class="flex items-center gap-3">
-        <div class="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#10B981] text-white shadow-sm">
-          <Zap class="h-6 w-6 fill-current" />
-        </div>
+        <img src="/app-icon.svg" alt="SmartOra AI" class="h-11 w-11 rounded-2xl shadow-sm" />
         <div>
           <h1 class="text-lg font-black tracking-tight">SmartOra AI</h1>
           <p class="text-xs text-slate-400">منصة الرد الآلي وحجز المواعيد الذكي</p>
@@ -35,16 +33,21 @@
         </div>
       </div>
 
-      <p class="text-xs text-slate-500">© {{ new Date().getFullYear() }} SmartOra AI · جميع الحقوق محفوظة</p>
+      <div class="flex items-center justify-between gap-3 text-xs text-slate-500">
+        <p>© {{ new Date().getFullYear() }} SmartOra AI · جميع الحقوق محفوظة</p>
+        <div class="flex items-center gap-3 text-slate-400">
+          <NuxtLink to="/privacy" class="hover:text-[#10B981]">سياسة الخصوصية</NuxtLink>
+          <span>·</span>
+          <NuxtLink to="/terms" class="hover:text-[#10B981]">شروط الاستخدام</NuxtLink>
+        </div>
+      </div>
     </div>
 
     <!-- Login Form Side -->
     <div class="flex flex-1 items-center justify-center p-6 sm:p-10">
       <div class="w-full max-w-md rounded-3xl border border-gray-100 bg-white p-7 shadow-xl shadow-slate-900/5 sm:p-9">
         <div class="mb-7 flex items-center gap-3 lg:hidden">
-          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-[#10B981] text-white">
-            <Zap class="h-5 w-5 fill-current" />
-          </div>
+          <img src="/app-icon.svg" alt="SmartOra AI" class="h-10 w-10 rounded-xl shadow-sm" />
           <div>
             <p class="text-base font-black text-[#181A1F]">SmartOra AI</p>
             <p class="text-xs text-slate-400">بوابة الإدارة والمنشآت</p>
@@ -96,13 +99,21 @@
             <span>{{ loading ? 'جاري التحقق...' : 'دخول إلى لوحة التحكم' }}</span>
           </button>
         </form>
+
+        <div class="mt-6 flex flex-wrap items-center justify-center gap-3 border-t border-gray-100 pt-4 text-[11px] font-bold text-slate-400">
+          <NuxtLink to="/privacy" class="hover:text-[#10B981]">سياسة الخصوصية</NuxtLink>
+          <span>·</span>
+          <NuxtLink to="/terms" class="hover:text-[#10B981]">شروط الاستخدام</NuxtLink>
+          <span>·</span>
+          <NuxtLink to="/data-deletion" class="hover:text-[#10B981]">حذف البيانات</NuxtLink>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { Zap, AlertCircle, Loader2 } from 'lucide-vue-next'
+import { AlertCircle, Loader2 } from 'lucide-vue-next'
 
 const route = useRoute()
 const { login, loading, error, hydrateToken, fetchMe, isAuthenticated, isSuperAdmin } = useAuth()

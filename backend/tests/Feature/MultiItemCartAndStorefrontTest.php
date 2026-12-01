@@ -301,10 +301,10 @@ class MultiItemCartAndStorefrontTest extends TestCase
         $ai = app(AiChatService::class);
         $phone = 'ig:STRICT_CATALOG_USER';
 
-        // 1. Generic "ابغا اطلب منتج" must NOT save "منتج" as an item — it must show catalog + storefront URL
+        // 1. Generic "ابغا اطلب منتج" must NOT save "منتج" as an item — it must show storefront URL without text catalog list
         $r1 = $ai->handleCustomerMessage($company, $phone, 'ابغا اطلب منتج', 'instagram', 'خالد');
         $this->assertEquals('ordering', $r1['conversation_state']);
-        $this->assertStringContainsString($mug->name, $r1['reply']);
+        $this->assertStringNotContainsString($mug->name, $r1['reply']);
         $this->assertStringContainsString('/store/' . $company->slug, $r1['reply']);
 
         // 2. Random non-catalog text must NOT be accepted as an item

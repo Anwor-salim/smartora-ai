@@ -3404,15 +3404,12 @@ class AiChatService
         });
         $list = ($filtered->isNotEmpty() ? $filtered : $all)->take(10)->values();
 
-        $lines = [$inCart ? "🛍️ **أضف منتجاً آخر لسلتك من منتجات {$company->name}:**" : "🛍️ **منتجات {$company->name} المتوفرة حالياً:**"];
-        foreach ($list as $idx => $it) {
-            $p = $this->formatPriceNumber((float) $it->price);
-            $skuTag = $it->sku ? " (`{$it->sku}`)" : '';
-            $lines[] = ($idx + 1) . ". **{$it->name}**{$skuTag} — **{$p} {$it->currency}**";
-        }
+        $lines = [];
         $storeUrl = $this->buildStorefrontUrl($company);
         if ($storeUrl) {
-            $lines[] = "\n🌐 **لتصفح جميع الصور وإضافة عدة منتجات للسلة بسهولة:**\n{$storeUrl}";
+            $lines[] = "🌐 **لتصفح جميع الصور وإضافة عدة منتجات للسلة بسهولة:**\n{$storeUrl}";
+        } else {
+            $lines[] = "🛍️ **منتجات {$company->name} متوفرة للطلب حالياً.**";
         }
         if ($inCart) {
             $lines[] = "\nأرسل **«أضف [اسم المنتج]»** لإضافته للسلة، أو **«إتمام الطلب»** للمتابعة.";
@@ -3842,7 +3839,7 @@ class AiChatService
                             $pickIdx = ((int) $numM[1]) - 1;
                             $availList = CatalogItem::where('company_id', $company->id)
                                 ->where('is_available', true)
-                                ->where(fn ($q) => $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0))
+                                ->where(fn($q) => $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0))
                                 ->orderBy('sort_order')
                                 ->orderBy('id')
                                 ->take(10)

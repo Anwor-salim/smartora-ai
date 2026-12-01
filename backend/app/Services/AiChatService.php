@@ -3118,7 +3118,7 @@ class AiChatService
         if ($slug === '') {
             return null;
         }
-        $base = rtrim((string) env('FRONTEND_URL', url('/')), '/');
+        $base = rtrim((string) (env('FRONTEND_URL') ?: config('app.url') ?: url('/')), '/');
         return "{$base}/store/{$slug}";
     }
 

@@ -568,6 +568,22 @@ class InstagramStoreCommerceTest extends TestCase
         $this->assertStringStartsWith('https://smartora.orderssoft.com/api/public-media/', $savedUrl);
         $this->assertStringEndsWith('.jpg', $savedUrl);
 
+        // Uploaded public-media endpoint serves explicitly as image/jpeg without auth
+        $relPath = substr($savedUrl, strlen('https://smartora.orderssoft.com'));
+        $serveRes = $this->get($relPath);
+        $serveRes->assertOk();
+        $this->assertStringContainsString('image/jpeg', (string) $serveRes->headers->get('Content-Type'));
+
+        // Missing local file rejects early with clear Arabic error instead of sending 404 JSON to Meta
+        $missingPub = $this->actingAs($manager)->postJson('/api/company/channels/instagram/posts', [
+            'catalog_item_id' => $item->id,
+            'post_type' => 'feed',
+            'media_urls' => ['https://smartora.orderssoft.com/api/public-media/catalog/999/missing.jpg'],
+            'action' => 'publish_now',
+        ]);
+        $missingPub->assertStatus(422);
+        $this->assertStringContainsString('غير موجود', $missingPub->json('message'));
+
         // Localhost media URLs are rejected clearly before calling Meta
         $badPub = $this->actingAs($manager)->postJson('/api/company/channels/instagram/posts', [
             'catalog_item_id' => $item->id,

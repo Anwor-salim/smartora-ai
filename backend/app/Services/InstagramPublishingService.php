@@ -119,6 +119,18 @@ class InstagramPublishingService
                 $post->update(['status' => 'failed', 'error_message' => $msg]);
                 return ['ok' => false, 'error' => $msg];
             }
+            $chkPath = (string) (parse_url($chkUrl, PHP_URL_PATH) ?? '');
+            $chkRel = null;
+            if (str_starts_with($chkPath, '/api/public-media/')) {
+                $chkRel = ltrim(substr($chkPath, strlen('/api/public-media/')), '/');
+            } elseif (str_starts_with($chkPath, '/storage/')) {
+                $chkRel = ltrim(substr($chkPath, strlen('/storage/')), '/');
+            }
+            if ($chkRel !== null && !Storage::disk('public')->exists($chkRel)) {
+                $msg = 'ملف الصورة غير موجود على السيرفر — يرجى إعادة رفع الصورة من جهازك داخل نافذة النشر أو الكتالوج ثم المحاولة.';
+                $post->update(['status' => 'failed', 'error_message' => $msg]);
+                return ['ok' => false, 'error' => $msg];
+            }
         }
 
         $caption = (string) ($post->caption ?? '');
@@ -263,6 +275,35 @@ class InstagramPublishingService
     }
 
     /**
+     * Convert raw PNG/WebP/GIF/JPEG image bytes into a baseline JPEG byte string for Meta compatibility.
+     */
+    public static function rasterBytesToBaselineJpeg(string $raw): ?string
+    {
+        if ($raw === '' || !function_exists('imagecreatefromstring') || !function_exists('imagejpeg')) {
+            return null;
+        }
+
+        $src = @imagecreatefromstring($raw);
+        if ($src === false) {
+            return null;
+        }
+
+        $w = imagesx($src);
+        $h = imagesy($src);
+        $canvas = imagecreatetruecolor($w, $h);
+        $white = imagecolorallocate($canvas, 255, 255, 255);
+        imagefill($canvas, 0, 0, $white);
+        imagecopy($canvas, $src, 0, 0, 0, 0, $w, $h);
+        ob_start();
+        imagejpeg($canvas, null, 92);
+        $jpegBytes = ob_get_clean();
+        imagedestroy($canvas);
+        imagedestroy($src);
+
+        return (is_string($jpegBytes) && $jpegBytes !== '') ? $jpegBytes : null;
+    }
+
+    /**
      * Store an uploaded image/video on the public disk, converting raster images (PNG/WebP/GIF) to baseline JPEG for Meta compatibility.
      */
     public static function storeUploadedMediaFile(UploadedFile $file, string $dir): string
@@ -272,27 +313,13 @@ class InstagramPublishingService
         $isImage = in_array($ext, ['jpeg', 'jpg', 'png', 'webp', 'gif'], true)
             || str_starts_with((string) $file->getMimeType(), 'image/');
 
-        if ($isImage && function_exists('imagecreatefromstring') && function_exists('imagejpeg')) {
+        if ($isImage) {
             $raw = @file_get_contents($file->getRealPath());
-            $src = $raw !== false ? @imagecreatefromstring($raw) : false;
-            if ($src !== false) {
-                $w = imagesx($src);
-                $h = imagesy($src);
-                $canvas = imagecreatetruecolor($w, $h);
-                $white = imagecolorallocate($canvas, 255, 255, 255);
-                imagefill($canvas, 0, 0, $white);
-                imagecopy($canvas, $src, 0, 0, 0, 0, $w, $h);
-                ob_start();
-                imagejpeg($canvas, null, 92);
-                $jpegBytes = ob_get_clean();
-                imagedestroy($canvas);
-                imagedestroy($src);
-
-                if (is_string($jpegBytes) && $jpegBytes !== '') {
-                    $path = trim($dir, '/') . '/' . Str::uuid() . '.jpg';
-                    $disk->put($path, $jpegBytes);
-                    return $path;
-                }
+            $jpegBytes = $raw !== false ? self::rasterBytesToBaselineJpeg($raw) : null;
+            if ($jpegBytes !== null) {
+                $path = trim($dir, '/') . '/' . Str::uuid() . '.jpg';
+                $disk->put($path, $jpegBytes);
+                return $path;
             }
         }
 
@@ -301,7 +328,7 @@ class InstagramPublishingService
 
     /**
      * Rewrite local /storage/... URLs to /api/public-media/... (served by Laravel behind /api/*)
-     * and convert PNG/WebP local images to baseline JPEG for Meta Graph API compatibility.
+     * and convert PNG/WebP local/external images to baseline JPEG for Meta Graph API compatibility.
      */
     protected function preparePublicMediaUrlForInstagram(string $url): string
     {
@@ -317,37 +344,45 @@ class InstagramPublishingService
             $relPath = ltrim(substr($parsedPath, strlen('/api/public-media/')), '/');
         }
 
+        $disk = Storage::disk('public');
         if ($relPath === null || $relPath === '' || str_contains($relPath, '..')) {
+            // Best-effort proxy external non-JPEG image URLs (e.g., WebP/PNG/dynamic CDNs) to a local baseline JPEG
+            $baseUrl = self::resolvePublicBaseUrl();
+            $baseHost = strtolower((string) parse_url($baseUrl, PHP_URL_HOST));
+            if (
+                !app()->runningUnitTests()
+                && $baseUrl !== ''
+                && !in_array($baseHost, ['', 'localhost', '127.0.0.1'], true)
+                && !preg_match('/\.(jpe?g|mp4|mov)(\?.*)?$/i', $url)
+                && preg_match('/^https?:\/\//i', $url)
+            ) {
+                try {
+                    $extResp = Http::timeout(8)->get($url);
+                    if ($extResp->successful()) {
+                        $ct = strtolower((string) $extResp->header('Content-Type'));
+                        if (str_starts_with($ct, 'image/') && ($jpegBytes = self::rasterBytesToBaselineJpeg($extResp->body())) !== null) {
+                            $cachedRel = 'instagram-media/cache/' . md5($url) . '.jpg';
+                            $disk->put($cachedRel, $jpegBytes);
+                            return "{$baseUrl}/api/public-media/{$cachedRel}";
+                        }
+                    }
+                } catch (\Throwable) {
+                }
+            }
             return $url;
         }
 
-        $disk = Storage::disk('public');
         if (!$disk->exists($relPath)) {
             return $url;
         }
 
         $ext = strtolower(pathinfo($relPath, PATHINFO_EXTENSION));
-        if (in_array($ext, ['png', 'webp', 'gif'], true) && function_exists('imagecreatefromstring') && function_exists('imagejpeg')) {
-            $raw = $disk->get($relPath);
-            $src = @imagecreatefromstring($raw);
-            if ($src !== false) {
-                $w = imagesx($src);
-                $h = imagesy($src);
-                $canvas = imagecreatetruecolor($w, $h);
-                $white = imagecolorallocate($canvas, 255, 255, 255);
-                imagefill($canvas, 0, 0, $white);
-                imagecopy($canvas, $src, 0, 0, 0, 0, $w, $h);
-                ob_start();
-                imagejpeg($canvas, null, 92);
-                $jpegBytes = ob_get_clean();
-                imagedestroy($canvas);
-                imagedestroy($src);
-
-                if (is_string($jpegBytes) && $jpegBytes !== '') {
-                    $jpgRel = preg_replace('/\.(png|webp|gif)$/i', '.jpg', $relPath);
-                    $disk->put($jpgRel, $jpegBytes);
-                    $relPath = $jpgRel;
-                }
+        if (in_array($ext, ['png', 'webp', 'gif'], true)) {
+            $jpegBytes = self::rasterBytesToBaselineJpeg((string) $disk->get($relPath));
+            if ($jpegBytes !== null) {
+                $jpgRel = (string) preg_replace('/\.(png|webp|gif)$/i', '.jpg', $relPath);
+                $disk->put($jpgRel, $jpegBytes);
+                $relPath = $jpgRel;
             }
         }
 

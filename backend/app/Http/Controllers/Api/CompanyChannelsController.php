@@ -1102,7 +1102,19 @@ class CompanyChannelsController extends Controller
             abort(404);
         }
 
+        $ext = strtolower(pathinfo($clean, PATHINFO_EXTENSION));
+        $mime = match ($ext) {
+            'jpg', 'jpeg' => 'image/jpeg',
+            'png' => 'image/png',
+            'webp' => 'image/webp',
+            'gif' => 'image/gif',
+            'mp4' => 'video/mp4',
+            'mov' => 'video/quicktime',
+            default => $disk->mimeType($clean) ?: 'application/octet-stream',
+        };
+
         return response()->file($disk->path($clean), [
+            'Content-Type' => $mime,
             'Cache-Control' => 'public, max-age=86400',
         ]);
     }

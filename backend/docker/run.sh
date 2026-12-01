@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-mkdir -p database storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs storage/app/knowledge_documents storage/app/private/knowledge_documents
+mkdir -p database storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs storage/app/public storage/app/knowledge_documents storage/app/private/knowledge_documents
 rm -f bootstrap/cache/*.php
 
 touch database/database.sqlite
@@ -19,4 +19,6 @@ if [ "$USER_COUNT" = "0" ]; then
     php artisan db:seed --force
 fi
 
-exec php artisan serve --host=0.0.0.0 --port=8000
+# Run multiple PHP CLI workers so outbound Meta API calls (publishing/OAuth) do not deadlock inbound /api/public-media fetches
+export PHP_CLI_SERVER_WORKERS="${PHP_CLI_SERVER_WORKERS:-8}"
+exec php artisan serve --host=0.0.0.0 --port=8000 --no-reload

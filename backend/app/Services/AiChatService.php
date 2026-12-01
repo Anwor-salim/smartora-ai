@@ -2945,7 +2945,7 @@ class AiChatService
         }
 
         // 6. Storefront link or full-catalog Carousel browsing (when no active order draft, or explicit browse)
-        $wantsStoreLinkOrCatalog = (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم\s*منتجات|ايش\s*عندكم\s*منتجات|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات)/ui', $normMsg);
+        $wantsStoreLinkOrCatalog = (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم)$)/ui', $normMsg);
         if ($wantsStoreLinkOrCatalog && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
             return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false);
         }

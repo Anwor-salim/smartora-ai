@@ -19,6 +19,9 @@ if [ "$USER_COUNT" = "0" ]; then
     php artisan db:seed --force
 fi
 
+# Start Laravel scheduler in the background for scheduled Instagram posts, reminders, and sheet sync
+php artisan schedule:work >> storage/logs/scheduler.log 2>&1 &
+
 # Run multiple PHP CLI workers so outbound Meta API calls (publishing/OAuth) do not deadlock inbound /api/public-media fetches
 export PHP_CLI_SERVER_WORKERS="${PHP_CLI_SERVER_WORKERS:-8}"
 exec php artisan serve --host=0.0.0.0 --port=8000 --no-reload

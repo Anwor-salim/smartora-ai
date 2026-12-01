@@ -878,10 +878,42 @@ class CompanyModulesController extends Controller
             return true;
         })->values();
 
+        $postsByItem = \App\Models\InstagramPost::where('company_id', $company->id)
+            ->whereNotNull('catalog_item_id')
+            ->latest('id')
+            ->get()
+            ->groupBy('catalog_item_id');
+
+        $tz = trim((string) ($company->settings['booking_timezone'] ?? 'Asia/Riyadh')) ?: 'Asia/Riyadh';
+
         return response()->json([
-            'items' => $filtered->map(function (CatalogItem $item) {
+            'items' => $filtered->map(function (CatalogItem $item) use ($postsByItem, $tz) {
                 $arr = $item->toArray();
                 $arr['in_stock'] = $item->isInStock();
+
+                $itemPosts = $postsByItem->get($item->id, collect());
+                $publishedPost = $itemPosts->firstWhere('status', 'published');
+                $scheduledPost = $itemPosts->firstWhere('status', 'scheduled');
+                $latestPost = $itemPosts->first();
+
+                if ($publishedPost) {
+                    $arr['instagram_publish_status'] = 'published';
+                    $arr['instagram_permalink'] = $publishedPost->permalink;
+                    $arr['instagram_scheduled_at'] = null;
+                } elseif ($scheduledPost) {
+                    $arr['instagram_publish_status'] = 'scheduled';
+                    $arr['instagram_permalink'] = null;
+                    $arr['instagram_scheduled_at'] = $scheduledPost->scheduled_at?->copy()->setTimezone($tz)->format('Y-m-d H:i');
+                } elseif ($latestPost && $latestPost->status === 'failed') {
+                    $arr['instagram_publish_status'] = 'failed';
+                    $arr['instagram_permalink'] = null;
+                    $arr['instagram_scheduled_at'] = null;
+                } else {
+                    $arr['instagram_publish_status'] = 'not_published';
+                    $arr['instagram_permalink'] = null;
+                    $arr['instagram_scheduled_at'] = null;
+                }
+
                 return $arr;
             })->all(),
             'counts' => $counts,

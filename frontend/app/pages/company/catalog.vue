@@ -138,6 +138,7 @@
                 <th class="px-4 py-3.5 text-start">{{ fieldLabel('price', 'السعر') }}</th>
                 <th v-for="cf in enabledCustomFields" :key="cf.key" class="px-4 py-3.5 text-start">{{ cf.label }}</th>
                 <th class="px-4 py-3.5 text-start">التوفر</th>
+                <th v-if="hasInstagramChannel" class="px-4 py-3.5 text-start">إنستقرام</th>
                 <th class="px-4 py-3.5 text-end">الإجراءات</th>
               </tr>
             </thead>
@@ -187,6 +188,42 @@
                       dot
                     />
                   </button>
+                </td>
+                <td v-if="hasInstagramChannel" class="px-4 py-3.5 whitespace-nowrap">
+                  <a
+                    v-if="it.instagram_publish_status === 'published' && it.instagram_permalink"
+                    :href="it.instagram_permalink"
+                    target="_blank"
+                    class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-black text-emerald-700 hover:bg-emerald-100"
+                    title="عرض المنشور على إنستقرام"
+                  >
+                    <span>● منشور</span>
+                  </a>
+                  <span
+                    v-else-if="it.instagram_publish_status === 'published'"
+                    class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-black text-emerald-700"
+                  >
+                    ● منشور
+                  </span>
+                  <span
+                    v-else-if="it.instagram_publish_status === 'scheduled'"
+                    class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-black text-amber-700"
+                    :title="it.instagram_scheduled_at ? `مجدول: ${it.instagram_scheduled_at}` : ''"
+                  >
+                    🕒 مجدول{{ it.instagram_scheduled_at ? ` (${it.instagram_scheduled_at})` : '' }}
+                  </span>
+                  <span
+                    v-else-if="it.instagram_publish_status === 'failed'"
+                    class="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-black text-rose-700"
+                  >
+                    ✕ فشل النشر
+                  </span>
+                  <span
+                    v-else
+                    class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-500"
+                  >
+                    ○ غير منشور
+                  </span>
                 </td>
                 <td class="px-4 py-3.5">
                   <div class="flex items-center justify-end gap-1.5">
@@ -1116,6 +1153,7 @@ const submitPublishToInstagram = async () => {
     })
     toast.success(res.message)
     publishModalOpen.value = false
+    await loadCatalog()
   } catch (err: any) {
     toast.error('تعذر النشر على إنستقرام', extractErrorMessage(err))
   } finally {

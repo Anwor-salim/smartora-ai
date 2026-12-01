@@ -707,7 +707,10 @@ class CompanyChannelsController extends Controller
         $action = $validated['action'];
         $scheduledAt = null;
         if ($action === 'schedule') {
-            $scheduledAt = !empty($validated['scheduled_at']) ? Carbon::parse($validated['scheduled_at']) : Carbon::now()->addHour();
+            $tz = trim((string) ($company->settings['booking_timezone'] ?? 'Asia/Riyadh')) ?: 'Asia/Riyadh';
+            $scheduledAt = !empty($validated['scheduled_at'])
+                ? Carbon::parse($validated['scheduled_at'], $tz)->setTimezone(config('app.timezone', 'UTC'))
+                : Carbon::now()->addHour();
         }
 
         $post = InstagramPost::create([

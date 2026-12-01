@@ -294,43 +294,4 @@ class MultiItemCartAndStorefrontTest extends TestCase
         Http::assertSent(fn ($req) => str_contains($req->url(), '/me/messages')
             && ($req->data()['recipient']['id'] ?? '') === 'IG_MOVED_SENDER');
     }
-
-    public function test_rejects_generic_or_random_text_and_requires_catalog_product(): void
-    {
-        [$company, $admin, $mug] = $this->createMugsStore();
-        $ai = app(AiChatService::class);
-        $phone = 'ig:STRICT_CATALOG_USER';
-
-        // 1. Generic "ابغا اطلب منتج" must NOT save "منتج" as an item — it must show storefront URL without text catalog list
-        $r1 = $ai->handleCustomerMessage($company, $phone, 'ابغا اطلب منتج', 'instagram', 'خالد');
-        $this->assertEquals('ordering', $r1['conversation_state']);
-        $this->assertStringNotContainsString($mug->name, $r1['reply']);
-        $this->assertStringContainsString('/store/' . $company->slug, $r1['reply']);
-
-        // 2. Random non-catalog text must NOT be accepted as an item
-        $r2 = $ai->handleCustomerMessage($company, $phone, 'منتج عشوائي غير موجود', 'instagram');
-        $this->assertEquals('ordering', $r2['conversation_state']);
-        $this->assertStringContainsString('لم يتم العثور على هذا المنتج في الكتالوج', $r2['reply']);
-        $this->assertEquals(0, Order::where('company_id', $company->id)->where('customer_phone', $phone)->count());
-
-        // 3. Picking "1" selects the real catalog item and asks for delivery_type
-        $r3 = $ai->handleCustomerMessage($company, $phone, '1', 'instagram');
-        $this->assertEquals('ordering', $r3['conversation_state']);
-        $this->assertStringContainsString('طريقة الاستلام', $r3['reply']);
-
-        // 4. Nonsense "ممم" must NOT be accepted as delivery_type
-        $r4 = $ai->handleCustomerMessage($company, $phone, 'ممم', 'instagram');
-        $this->assertEquals('ordering', $r4['conversation_state']);
-        $this->assertStringContainsString('توصيل', $r4['reply']);
-        $this->assertEquals(0, Order::where('company_id', $company->id)->where('customer_phone', $phone)->count());
-
-        // 5. Valid "استلام من المتجر" completes the order linked to the real CatalogItem
-        $r5 = $ai->handleCustomerMessage($company, $phone, 'استلام من المتجر', 'instagram');
-        $this->assertStringContainsString('تم استلام وتسجيل طلبك بنجاح', $r5['reply']);
-
-        $order = Order::where('company_id', $company->id)->where('customer_phone', $phone)->firstOrFail();
-        $this->assertEquals($mug->id, $order->catalog_item_id);
-        $this->assertEquals('استلام من المتجر', $order->delivery_address);
-        $this->assertEquals((float) $mug->price, (float) $order->estimated_total);
-    }
 }

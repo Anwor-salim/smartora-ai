@@ -157,9 +157,9 @@
                   <button
                     type="button"
                     class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                    @click="invoiceTarget = o"
+                    @click="openPreviewModal(o)"
                   >
-                    الفاتورة
+                    معاينة
                   </button>
                   <button
                     type="button"
@@ -392,15 +392,24 @@
           <label class="mb-1 block text-xs font-extrabold text-slate-700">الحالة الجديدة</label>
           <select v-model="statusForm.status" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#10B981] focus:outline-none">
             <option value="new">طلب جديد</option>
-            <option value="processing">قيد التجهيز</option>
+            <option value="processing">قيد التجهيز (موافقة)</option>
+            <option value="ready">جاهز</option>
             <option value="shipped">قيد التوصيل</option>
-            <option value="completed">مكتمل</option>
+            <option value="completed">تم التسليم</option>
+            <option value="rejected">مرفوض</option>
             <option value="cancelled">ملغي</option>
           </select>
         </div>
         <div>
-          <label class="mb-1 block text-xs font-extrabold text-slate-700">ملاحظة للعميل (اختياري)</label>
-          <textarea v-model="statusForm.admin_notes" rows="2" class="w-full rounded-xl border border-gray-200 p-3 text-sm focus:border-[#10B981] focus:outline-none"></textarea>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">
+            {{ statusForm.status === 'rejected' ? 'سبب الرفض (إلزامي ليصل للعميل) *' : 'ملاحظة للعميل (اختياري)' }}
+          </label>
+          <textarea
+            v-model="statusForm.admin_notes"
+            rows="2"
+            :placeholder="statusForm.status === 'rejected' ? 'مثال: المنتج غير متوفر حالياً أو خارج نطاق التوصيل...' : ''"
+            class="w-full rounded-xl border border-gray-200 p-3 text-sm focus:border-[#10B981] focus:outline-none"
+          ></textarea>
         </div>
         <label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
           <input v-model="statusForm.notify_customer" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
@@ -413,9 +422,17 @@
       </div>
     </UiModalDialog>
 
-    <!-- Invoice Details Modal -->
-    <UiModalDialog :open="Boolean(invoiceTarget)" :title="`تفاصيل الفاتورة: ${invoiceTarget?.order_code || ''}`" @close="invoiceTarget = null">
+    <!-- Order Preview & Lifecycle Modal -->
+    <UiModalDialog :open="Boolean(invoiceTarget)" :title="`معاينة الطلب: ${invoiceTarget?.order_code || ''}`" @close="invoiceTarget = null; rejectReasonOpen = false">
       <div v-if="invoiceTarget" class="space-y-4 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-100 bg-slate-50 px-3 py-2.5">
+          <div class="flex items-center gap-2">
+            <span class="font-bold text-slate-500">الحالة الحالية:</span>
+            <UiStatusBadge :label="invoiceTarget.status_label" :tone="statusTone(invoiceTarget.status)" dot />
+          </div>
+          <span class="font-bold text-slate-400">{{ invoiceTarget.created_at_formatted }}</span>
+        </div>
+
         <div class="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3">
           <div>
             <p class="font-bold text-slate-400">العميل</p>
@@ -425,7 +442,6 @@
           <div>
             <p class="font-bold text-slate-400">المصدر / القناة</p>
             <p class="mt-0.5 font-extrabold text-emerald-700">{{ sourceLabel(invoiceTarget.source || invoiceTarget.channel) }}</p>
-            <p class="text-slate-500">{{ invoiceTarget.created_at_formatted }}</p>
           </div>
         </div>
 
@@ -456,13 +472,113 @@
           {{ invoiceTarget.items_summary }}
         </div>
 
-        <div class="space-y-1 rounded-xl bg-emerald-50/60 p-3">
+        <div class="space-y-1.5 rounded-xl bg-emerald-50/60 p-3">
           <p v-if="invoiceTarget.delivery_address"><span class="font-bold text-slate-600">الاستلام / العنوان:</span> {{ invoiceTarget.delivery_address }}</p>
           <p v-if="invoiceTarget.payment_method"><span class="font-bold text-slate-600">الدفع:</span> {{ invoiceTarget.payment_method }}</p>
           <p v-if="invoiceTarget.notes"><span class="font-bold text-slate-600">ملاحظات:</span> {{ invoiceTarget.notes }}</p>
+          <div v-if="Array.isArray(invoiceTarget.custom_fields) && invoiceTarget.custom_fields.length" class="space-y-1 pt-1 border-t border-emerald-100">
+            <p v-for="(cf, ci) in invoiceTarget.custom_fields" :key="ci">
+              <span class="font-bold text-slate-600">{{ cf.label }}:</span> {{ cf.value }}
+            </p>
+          </div>
           <p v-if="invoiceTarget.estimated_total !== null" class="pt-1 text-sm font-black text-emerald-800">
             الإجمالي النهائي: {{ invoiceTarget.estimated_total }} {{ invoiceTarget.line_items?.[0]?.currency || 'ر.س' }}
           </p>
+        </div>
+
+        <div v-if="invoiceTarget.admin_notes" class="rounded-xl border border-amber-200 bg-amber-50 p-3">
+          <p class="font-extrabold text-amber-800">{{ invoiceTarget.status === 'rejected' ? 'سبب الرفض:' : 'ملاحظة الإدارة:' }}</p>
+          <p class="mt-0.5 text-amber-900">{{ invoiceTarget.admin_notes }}</p>
+        </div>
+
+        <!-- Inline Reject Reason Box -->
+        <div v-if="rejectReasonOpen" class="space-y-2 rounded-xl border border-rose-200 bg-rose-50/70 p-3">
+          <label class="block text-xs font-extrabold text-rose-800">اكتب سبب الرفض (سيتم إرساله للعميل تلقائياً) *</label>
+          <textarea
+            v-model="rejectReasonText"
+            rows="2"
+            placeholder="مثال: المنتج غير متوفر حالياً أو العنوان خارج نطاق التوصيل..."
+            class="w-full rounded-xl border border-rose-200 bg-white p-2.5 text-xs focus:border-rose-400 focus:outline-none"
+          ></textarea>
+          <div class="flex justify-end gap-2">
+            <button type="button" class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600" @click="rejectReasonOpen = false">تراجع</button>
+            <button
+              type="button"
+              :disabled="updatingStage"
+              class="rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-black text-white hover:bg-rose-700 disabled:opacity-60"
+              @click="transitionOrderStage(invoiceTarget, 'rejected', rejectReasonText)"
+            >
+              تأكيد الرفض وإشعار العميل
+            </button>
+          </div>
+        </div>
+
+        <!-- Quick Lifecycle Stage Actions -->
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
+          <div class="flex flex-wrap gap-2">
+            <button
+              v-if="invoiceTarget.status === 'new'"
+              type="button"
+              :disabled="updatingStage"
+              class="rounded-xl bg-[#10B981] px-3.5 py-2 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-60"
+              @click="transitionOrderStage(invoiceTarget, 'processing')"
+            >
+              ✅ موافقة ونقل للتجهيز
+            </button>
+            <button
+              v-if="invoiceTarget.status === 'new' && !rejectReasonOpen"
+              type="button"
+              :disabled="updatingStage"
+              class="rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-black text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+              @click="rejectReasonOpen = true; rejectReasonText = ''"
+            >
+              ❌ رفض مع السبب
+            </button>
+
+            <button
+              v-if="invoiceTarget.status === 'processing'"
+              type="button"
+              :disabled="updatingStage"
+              class="rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-black text-white hover:bg-sky-700 disabled:opacity-60"
+              @click="transitionOrderStage(invoiceTarget, 'ready')"
+            >
+              📦 جاهز
+            </button>
+            <button
+              v-if="invoiceTarget.status === 'ready'"
+              type="button"
+              :disabled="updatingStage"
+              class="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-black text-white hover:bg-indigo-700 disabled:opacity-60"
+              @click="transitionOrderStage(invoiceTarget, 'shipped')"
+            >
+              🚚 قيد التوصيل
+            </button>
+            <button
+              v-if="['processing', 'ready', 'shipped'].includes(invoiceTarget.status)"
+              type="button"
+              :disabled="updatingStage"
+              class="rounded-xl bg-[#10B981] px-3.5 py-2 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-60"
+              @click="transitionOrderStage(invoiceTarget, 'completed')"
+            >
+              ✅ تم التسليم
+            </button>
+            <button
+              v-if="['new', 'processing', 'ready', 'shipped'].includes(invoiceTarget.status)"
+              type="button"
+              :disabled="updatingStage"
+              class="rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+              @click="transitionOrderStage(invoiceTarget, 'cancelled')"
+            >
+              🚫 إلغاء الطلب
+            </button>
+          </div>
+          <button
+            type="button"
+            class="rounded-xl border border-gray-200 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+            @click="invoiceTarget = null; rejectReasonOpen = false"
+          >
+            إغلاق
+          </button>
         </div>
       </div>
     </UiModalDialog>
@@ -485,7 +601,7 @@ const activeView = ref<'orders' | 'settings'>('orders')
 const loading = ref(true)
 const savingSettings = ref(false)
 const orders = ref<any[]>([])
-const counts = ref<any>({ all: 0, new: 0, processing: 0, shipped: 0, completed: 0, cancelled: 0 })
+const counts = ref<any>({ all: 0, new: 0, processing: 0, ready: 0, shipped: 0, completed: 0, rejected: 0, cancelled: 0 })
 const statusFilter = ref('all')
 const search = ref('')
 const presets = ref<any[]>([])
@@ -503,6 +619,9 @@ const createOpen = ref(false)
 const createForm = ref({ customer_name: '', customer_phone: '', items_summary: '', delivery_address: '' })
 const statusTarget = ref<any>(null)
 const invoiceTarget = ref<any>(null)
+const rejectReasonOpen = ref(false)
+const rejectReasonText = ref('')
+const updatingStage = ref(false)
 const statusForm = ref({ status: 'processing', admin_notes: '', notify_customer: true })
 
 const sourceLabel = (s: string) => ({
@@ -519,17 +638,21 @@ const tabs = [
   { key: 'all', label: 'الكل' },
   { key: 'new', label: 'جديد' },
   { key: 'processing', label: 'قيد التجهيز' },
+  { key: 'ready', label: 'جاهز' },
   { key: 'shipped', label: 'قيد التوصيل' },
-  { key: 'completed', label: 'مكتمل' },
+  { key: 'completed', label: 'تم التسليم' },
+  { key: 'rejected', label: 'مرفوض' },
   { key: 'cancelled', label: 'ملغي' },
 ]
 
 const statusTone = (s: string): any => ({
   new: 'amber',
   processing: 'sky',
+  ready: 'cyan',
   shipped: 'indigo',
   completed: 'emerald',
-  cancelled: 'rose',
+  rejected: 'rose',
+  cancelled: 'slate',
 }[s] || 'slate')
 
 let timer: any = null
@@ -665,6 +788,38 @@ const submitCreate = async () => {
   }
 }
 
+const openPreviewModal = (o: any) => {
+  invoiceTarget.value = o
+  rejectReasonOpen.value = false
+  rejectReasonText.value = ''
+}
+
+const transitionOrderStage = async (o: any, nextStatus: string, notes?: string) => {
+  if (nextStatus === 'rejected' && !String(notes || '').trim()) {
+    toast.warning('تنبيه', 'يرجى كتابة سبب الرفض ليصل للعميل')
+    return
+  }
+  updatingStage.value = true
+  try {
+    const res = await request<any>(`/company/orders/${o.id}/status`, {
+      method: 'POST',
+      body: {
+        status: nextStatus,
+        admin_notes: notes !== undefined ? String(notes).trim() : (o.admin_notes || ''),
+        notify_customer: true,
+      },
+    })
+    toast.success(res.message)
+    rejectReasonOpen.value = false
+    invoiceTarget.value = null
+    await loadOrders()
+  } catch (err: any) {
+    toast.error('تعذر تحديث المرحلة', extractErrorMessage(err))
+  } finally {
+    updatingStage.value = false
+  }
+}
+
 const openStatusModal = (o: any) => {
   statusTarget.value = o
   statusForm.value = { status: o.status, admin_notes: o.admin_notes || '', notify_customer: true }
@@ -672,6 +827,10 @@ const openStatusModal = (o: any) => {
 
 const submitStatus = async () => {
   if (!statusTarget.value) return
+  if (statusForm.value.status === 'rejected' && !statusForm.value.admin_notes.trim()) {
+    toast.warning('تنبيه', 'يرجى كتابة سبب الرفض ليصل للعميل')
+    return
+  }
   try {
     const res = await request<any>(`/company/orders/${statusTarget.value.id}/status`, { method: 'POST', body: statusForm.value })
     toast.success(res.message)

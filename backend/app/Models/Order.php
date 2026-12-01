@@ -66,8 +66,10 @@ class Order extends Model
         return match ($this->status) {
             'new' => 'طلب جديد',
             'processing' => 'قيد التجهيز',
+            'ready' => 'جاهز',
             'shipped' => 'قيد التوصيل',
-            'completed' => 'مكتمل',
+            'completed' => 'تم التسليم',
+            'rejected' => 'مرفوض',
             'cancelled' => 'ملغي',
             default => $this->status,
         };

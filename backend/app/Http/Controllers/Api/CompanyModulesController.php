@@ -182,8 +182,10 @@ class CompanyModulesController extends Controller
             'all' => $all->count(),
             'new' => $all->where('status', 'new')->count(),
             'processing' => $all->where('status', 'processing')->count(),
+            'ready' => $all->where('status', 'ready')->count(),
             'shipped' => $all->where('status', 'shipped')->count(),
             'completed' => $all->where('status', 'completed')->count(),
+            'rejected' => $all->where('status', 'rejected')->count(),
             'cancelled' => $all->where('status', 'cancelled')->count(),
         ];
 
@@ -330,24 +332,36 @@ class CompanyModulesController extends Controller
         $order = Order::where('company_id', $company->id)->findOrFail($id);
 
         $validated = $request->validate([
-            'status' => 'required|in:new,processing,shipped,completed,cancelled',
+            'status' => 'required|in:new,processing,ready,shipped,completed,rejected,cancelled',
             'admin_notes' => 'nullable|string|max:1000',
             'notify_customer' => 'nullable|boolean',
         ]);
 
+        $adminNotes = array_key_exists('admin_notes', $validated)
+            ? (trim((string) ($validated['admin_notes'] ?? '')) ?: null)
+            : $order->admin_notes;
+
+        if ($validated['status'] === 'rejected' && empty($adminNotes)) {
+            return response()->json(['message' => 'يرجى كتابة سبب الرفض ليصل للعميل'], 422);
+        }
+
         $order->update([
             'status' => $validated['status'],
-            'admin_notes' => array_key_exists('admin_notes', $validated)
-                ? (trim((string) ($validated['admin_notes'] ?? '')) ?: null)
-                : $order->admin_notes,
+            'admin_notes' => $adminNotes,
         ]);
 
         $delivered = false;
         if (($validated['notify_customer'] ?? true) && $order->customer_phone) {
-            $statusLabel = $order->fresh()->statusLabelArabic();
-            $msg = "📦 **تحديث حالة طلبك ({$order->order_code}) لدى {$company->name}:**\n"
-                . "• الحالة الجديدة: **{$statusLabel}**"
-                . ($order->admin_notes ? "\n• ملاحظة: {$order->admin_notes}" : '');
+            $freshOrder = $order->fresh();
+            $statusLabel = $freshOrder->statusLabelArabic();
+            if ($validated['status'] === 'rejected') {
+                $msg = "❌ **نعتذر، تم رفض طلبك ({$order->order_code}) لدى {$company->name}**\n"
+                    . "• السبب: {$freshOrder->admin_notes}";
+            } else {
+                $msg = "📦 **تحديث حالة طلبك ({$order->order_code}) لدى {$company->name}:**\n"
+                    . "• الحالة الجديدة: **{$statusLabel}**"
+                    . ($freshOrder->admin_notes ? "\n• ملاحظة: {$freshOrder->admin_notes}" : '');
+            }
             $delivered = $channelMsg->sendToCustomer(
                 $company,
                 $order->customer_phone,

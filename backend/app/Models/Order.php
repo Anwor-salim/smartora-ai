@@ -18,9 +18,11 @@ class Order extends Model
         'conversation_id',
         'order_code',
         'channel',
+        'source',
         'customer_phone',
         'customer_name',
         'items_summary',
+        'line_items',
         'quantity',
         'variant_choice',
         'delivery_address',
@@ -35,6 +37,7 @@ class Order extends Model
     protected $casts = [
         'estimated_total' => 'float',
         'quantity' => 'integer',
+        'line_items' => 'array',
         'custom_fields' => 'array',
     ];
 

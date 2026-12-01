@@ -243,12 +243,6 @@ class WebhookController extends Controller
         }
 
         $payload = $request->all();
-        Log::info('Instagram webhook received', [
-            'company_param' => $company,
-            'object' => $payload['object'] ?? null,
-            'entries' => count($payload['entry'] ?? []),
-        ]);
-
         if (($payload['object'] ?? null) !== 'instagram') {
             return response()->json(['status' => 'ignored'], 200);
         }
@@ -380,13 +374,25 @@ class WebhookController extends Controller
                 );
 
                 if (!empty($result['reply']) && $targetCompany->isInstagramConnected()) {
+                    $carouselIds = array_values(array_filter(array_map('intval', (array) ($result['instagram_carousel_item_ids'] ?? []))));
                     $cardItemId = (int) ($result['instagram_product_card_item_id'] ?? 0);
-                    $cardItem = $cardItemId > 0
-                        ? CatalogItem::where('company_id', $targetCompany->id)->find($cardItemId)
-                        : null;
+                    $quickReplies = is_array($result['instagram_quick_replies'] ?? null) ? $result['instagram_quick_replies'] : [];
 
-                    if ($cardItem) {
+                    if (!empty($carouselIds)) {
+                        $fetched = CatalogItem::where('company_id', $targetCompany->id)
+                            ->whereIn('id', $carouselIds)
+                            ->get()
+                            ->keyBy('id');
+                        $ordered = collect($carouselIds)->map(fn (int $id) => $fetched->get($id))->filter()->values();
+                        if ($ordered->isNotEmpty()) {
+                            $instagramService->sendCatalogCarousel($targetCompany, $senderId, $ordered, $result['reply'], $quickReplies ?: null);
+                        } else {
+                            $instagramService->sendDirectMessage($targetCompany, $senderId, $result['reply']);
+                        }
+                    } elseif ($cardItemId > 0 && ($cardItem = CatalogItem::where('company_id', $targetCompany->id)->find($cardItemId))) {
                         $instagramService->sendProductCardWithQuickReplies($targetCompany, $senderId, $cardItem, $result['reply']);
+                    } elseif (!empty($quickReplies)) {
+                        $instagramService->sendQuickReplies($targetCompany, $senderId, $result['reply'], $quickReplies);
                     } else {
                         $instagramService->sendDirectMessage($targetCompany, $senderId, $result['reply']);
                     }
@@ -486,31 +492,21 @@ class WebhookController extends Controller
      */
     protected function resolveInstagramCompany(?string $companyIdentifier, string $recipientId, string $entryId): ?Company
     {
-        $ids = array_values(array_unique(array_filter([$recipientId, $entryId])));
-
-        $byParam = null;
         if ($companyIdentifier) {
             $byParam = Company::where('id', $companyIdentifier)
                 ->orWhere('slug', $companyIdentifier)
                 ->first();
-
-            // Prefer the URL-specified company when it is actively connected and owns (or doesn't conflict with) this IG ID
-            if ($byParam && $byParam->isInstagramConnected()) {
-                if (empty($ids) || in_array((string) $byParam->instagram_account_id, $ids, true)) {
-                    return $byParam;
-                }
+            if ($byParam) {
+                return $byParam;
             }
         }
 
-        // Otherwise match by the actual Instagram Account ID from Meta payload (handles moved accounts cleanly)
+        $ids = array_values(array_unique(array_filter([$recipientId, $entryId])));
         if (!empty($ids)) {
-            $byIgId = Company::whereIn('instagram_account_id', $ids)->first();
-            if ($byIgId) {
-                return $byIgId;
-            }
+            return Company::whereIn('instagram_account_id', $ids)->first();
         }
 
-        return $byParam;
+        return null;
     }
 
     /**

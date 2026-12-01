@@ -107,13 +107,34 @@
           </thead>
           <tbody class="divide-y divide-gray-100">
             <tr v-for="o in orders" :key="o.id" class="transition hover:bg-slate-50/50">
-              <td class="px-4 py-3.5 font-mono text-xs font-extrabold text-[#181A1F]">{{ o.order_code }}</td>
+              <td class="px-4 py-3.5 font-mono text-xs font-extrabold text-[#181A1F]">
+                <p>{{ o.order_code }}</p>
+                <span class="mt-1 inline-block rounded bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-bold text-slate-500">
+                  {{ sourceLabel(o.source || o.channel) }}
+                </span>
+              </td>
               <td class="px-4 py-3.5">
                 <p class="font-bold text-[#181A1F]">{{ o.customer_name }}</p>
                 <p class="font-mono text-xs text-slate-400" dir="ltr">{{ o.customer_phone }}</p>
               </td>
-              <td class="px-4 py-3.5 max-w-[260px]">
-                <p class="line-clamp-2 text-xs font-medium text-slate-700">{{ o.items_summary }}</p>
+              <td class="px-4 py-3.5 max-w-[300px]">
+                <div v-if="Array.isArray(o.line_items) && o.line_items.length" class="space-y-1">
+                  <div
+                    v-for="(li, lIdx) in o.line_items.slice(0, 3)"
+                    :key="lIdx"
+                    class="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2 py-1 text-[11px]"
+                  >
+                    <span class="truncate font-bold text-[#181A1F]">
+                      {{ li.name }}<span v-if="li.variant_choice" class="text-slate-500"> ({{ li.variant_choice }})</span>
+                    </span>
+                    <span class="shrink-0 font-extrabold text-emerald-700">×{{ li.quantity }}</span>
+                  </div>
+                  <p v-if="o.line_items.length > 3" class="text-[10px] font-bold text-slate-400">+{{ o.line_items.length - 3 }} منتجات أخرى</p>
+                </div>
+                <p v-else class="line-clamp-2 text-xs font-medium text-slate-700">{{ o.items_summary }}</p>
+                <p v-if="o.estimated_total !== null && o.estimated_total !== undefined" class="mt-1 text-xs font-black text-emerald-700">
+                  الإجمالي: {{ o.estimated_total }} {{ o.line_items?.[0]?.currency || 'ر.س' }}
+                </p>
                 <div v-if="Array.isArray(o.custom_fields) && o.custom_fields.length" class="mt-1 flex flex-wrap gap-1">
                   <span
                     v-for="(cf, ci) in o.custom_fields.filter((x: any) => !['items', 'customer_name', 'address'].includes(x.key))"
@@ -133,6 +154,13 @@
               <td class="px-4 py-3.5 text-xs text-slate-500">{{ o.created_at_human }}</td>
               <td class="px-4 py-3.5">
                 <div class="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    @click="invoiceTarget = o"
+                  >
+                    الفاتورة
+                  </button>
                   <button
                     type="button"
                     class="rounded-lg bg-[#10B981] px-2.5 py-1.5 text-xs font-black text-white hover:bg-[#059669]"
@@ -384,6 +412,60 @@
         </div>
       </div>
     </UiModalDialog>
+
+    <!-- Invoice Details Modal -->
+    <UiModalDialog :open="Boolean(invoiceTarget)" :title="`تفاصيل الفاتورة: ${invoiceTarget?.order_code || ''}`" @close="invoiceTarget = null">
+      <div v-if="invoiceTarget" class="space-y-4 text-xs">
+        <div class="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3">
+          <div>
+            <p class="font-bold text-slate-400">العميل</p>
+            <p class="mt-0.5 font-extrabold text-[#181A1F]">{{ invoiceTarget.customer_name }}</p>
+            <p class="font-mono text-slate-500" dir="ltr">{{ invoiceTarget.customer_phone }}</p>
+          </div>
+          <div>
+            <p class="font-bold text-slate-400">المصدر / القناة</p>
+            <p class="mt-0.5 font-extrabold text-emerald-700">{{ sourceLabel(invoiceTarget.source || invoiceTarget.channel) }}</p>
+            <p class="text-slate-500">{{ invoiceTarget.created_at_formatted }}</p>
+          </div>
+        </div>
+
+        <div v-if="Array.isArray(invoiceTarget.line_items) && invoiceTarget.line_items.length" class="overflow-hidden rounded-xl border border-gray-200">
+          <table class="w-full text-start">
+            <thead class="bg-slate-50 text-[11px] font-extrabold text-slate-500">
+              <tr>
+                <th class="px-3 py-2 text-start">المنتج</th>
+                <th class="px-3 py-2 text-center">الكمية</th>
+                <th class="px-3 py-2 text-end">المجموع</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+              <tr v-for="(li, i) in invoiceTarget.line_items" :key="i">
+                <td class="px-3 py-2">
+                  <p class="font-bold text-[#181A1F]">{{ li.name }}</p>
+                  <p v-if="li.variant_choice || li.sku" class="text-[11px] text-slate-400">
+                    {{ [li.sku, li.variant_choice].filter(Boolean).join(' • ') }}
+                  </p>
+                </td>
+                <td class="px-3 py-2 text-center font-bold">{{ li.quantity }} × {{ li.unit_price }}</td>
+                <td class="px-3 py-2 text-end font-black text-emerald-700">{{ li.subtotal }} {{ li.currency || 'ر.س' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="rounded-xl border border-gray-200 p-3 font-bold text-slate-700">
+          {{ invoiceTarget.items_summary }}
+        </div>
+
+        <div class="space-y-1 rounded-xl bg-emerald-50/60 p-3">
+          <p v-if="invoiceTarget.delivery_address"><span class="font-bold text-slate-600">الاستلام / العنوان:</span> {{ invoiceTarget.delivery_address }}</p>
+          <p v-if="invoiceTarget.payment_method"><span class="font-bold text-slate-600">الدفع:</span> {{ invoiceTarget.payment_method }}</p>
+          <p v-if="invoiceTarget.notes"><span class="font-bold text-slate-600">ملاحظات:</span> {{ invoiceTarget.notes }}</p>
+          <p v-if="invoiceTarget.estimated_total !== null" class="pt-1 text-sm font-black text-emerald-800">
+            الإجمالي النهائي: {{ invoiceTarget.estimated_total }} {{ invoiceTarget.line_items?.[0]?.currency || 'ر.س' }}
+          </p>
+        </div>
+      </div>
+    </UiModalDialog>
   </div>
 </template>
 
@@ -420,7 +502,18 @@ const settingsForm = ref<{
 const createOpen = ref(false)
 const createForm = ref({ customer_name: '', customer_phone: '', items_summary: '', delivery_address: '' })
 const statusTarget = ref<any>(null)
+const invoiceTarget = ref<any>(null)
 const statusForm = ref({ status: 'processing', admin_notes: '', notify_customer: true })
+
+const sourceLabel = (s: string) => ({
+  storefront: 'رابط المتجر 🛍️',
+  instagram_comment: 'تعليق إنستقرام 💬',
+  instagram_story_reply: 'رد ستوري إنستقرام 📸',
+  instagram_share: 'مشاركة منشور 📩',
+  instagram: 'إنستقرام DM',
+  whatsapp: 'واتساب',
+  messenger: 'ماسنجر',
+}[s] || s || 'واتساب')
 
 const tabs = [
   { key: 'all', label: 'الكل' },

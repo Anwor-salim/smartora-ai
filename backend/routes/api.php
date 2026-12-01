@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
 use App\Http\Controllers\Api\CompanyModulesController;
+use App\Http\Controllers\Api\StorefrontController;
 use App\Http\Controllers\Api\WebhookController;
 use Illuminate\Support\Facades\Route;
 
@@ -40,6 +41,10 @@ Route::get('/booking-receipts/{appointment}/{hash}', [CompanyController::class, 
 
 // Public media streamer (used for Instagram publishing & catalog images via /api/* proxy)
 Route::get('/public-media/{path}', [CompanyChannelsController::class, 'servePublicMedia'])->where('path', '.*');
+
+// Public Mini Storefront & Multi-Item Cart Checkout
+Route::get('/store/{slug}', [StorefrontController::class, 'show']);
+Route::post('/store/{slug}/checkout', [StorefrontController::class, 'checkout']);
 
 // Public read of active companies list for simulator / dropdown
 Route::get('/companies/public', function () {

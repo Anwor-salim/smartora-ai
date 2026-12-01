@@ -10,6 +10,24 @@
       </div>
       <div class="flex flex-wrap items-center gap-2 self-start">
         <button
+          v-if="storefrontUrl"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs font-extrabold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+          @click="copyStorefrontUrl"
+        >
+          <Copy class="h-4 w-4 text-emerald-600" />
+          <span>نسخ رابط المتجر</span>
+        </button>
+        <a
+          v-if="storefrontUrl"
+          :href="storefrontUrl"
+          target="_blank"
+          class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs font-extrabold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+        >
+          <ExternalLink class="h-4 w-4 text-emerald-600" />
+          <span>معاينة المتجر</span>
+        </a>
+        <button
           type="button"
           class="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-black text-emerald-700 transition hover:bg-emerald-100 sm:text-sm"
           @click="openImportModal"
@@ -717,7 +735,7 @@
 </template>
 
 <script setup lang="ts">
-import { Plus, Search, Pencil, Trash2, FileUp, SlidersHorizontal, Package, Save, Instagram, ImagePlus, Sparkles, Send } from 'lucide-vue-next'
+import { Plus, Search, Pencil, Trash2, FileUp, SlidersHorizontal, Package, Save, Instagram, ImagePlus, Sparkles, Send, Copy, ExternalLink } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
@@ -725,9 +743,25 @@ definePageMeta({
 })
 
 const { request, extractErrorMessage } = useApi()
-const { hasChannel } = useAuth()
+const { hasChannel, activeCompany } = useAuth()
 const toast = useToast()
 const hasInstagramChannel = computed(() => hasChannel('instagram'))
+const storefrontUrl = computed(() => {
+  const slug = activeCompany.value?.slug
+  if (!slug) return ''
+  if (process.client) return `${window.location.origin}/store/${slug}`
+  return `/store/${slug}`
+})
+
+const copyStorefrontUrl = async () => {
+  if (!storefrontUrl.value) return
+  try {
+    await navigator.clipboard.writeText(storefrontUrl.value)
+    toast.success('تم نسخ رابط المتجر بنجاح!', storefrontUrl.value)
+  } catch {
+    toast.info('رابط المتجر:', storefrontUrl.value)
+  }
+}
 
 const activeTab = ref<'items' | 'settings'>('items')
 const loading = ref(true)

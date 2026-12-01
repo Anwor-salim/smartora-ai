@@ -7,6 +7,7 @@ use App\Models\Company;
 use App\Models\Complaint;
 use App\Models\Conversation;
 use App\Models\CustomerFeedback;
+use App\Models\InstagramPost;
 use App\Models\Lead;
 use App\Models\Message;
 use App\Models\Order;
@@ -17,8 +18,10 @@ use App\Support\OrderSettings;
 use Carbon\Carbon;
 use DateTimeZone;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 
 class AiChatService
 {
@@ -31,7 +34,8 @@ class AiChatService
         string $incomingMessage,
         string $channel = 'whatsapp',
         ?string $customerName = null,
-        ?array $mediaAttachment = null
+        ?array $mediaAttachment = null,
+        ?array $channelContext = null
     ): array {
         // 1. Check Subscription Status
         if (!$company->isSubscriptionActive()) {
@@ -123,6 +127,20 @@ class AiChatService
             'sender' => 'customer',
             'message' => $incomingMessage,
         ]);
+
+        if (is_array($channelContext) && !empty($channelContext)) {
+            $ctx = is_array($conversation->context_data) ? $conversation->context_data : [];
+            if (!empty($channelContext['catalog_item_id'])) {
+                $ctx['active_catalog_item_id'] = (int) $channelContext['catalog_item_id'];
+            }
+            if (!empty($channelContext['instagram_post_id'])) {
+                $ctx['active_instagram_post_id'] = (int) $channelContext['instagram_post_id'];
+            }
+            if (!empty($channelContext['instagram_media_id'])) {
+                $ctx['active_instagram_media_id'] = (string) $channelContext['instagram_media_id'];
+            }
+            $conversation->update(['context_data' => $ctx]);
+        }
 
         // 3. Respect manual / handoff AI pause
         if ($conversation->isAiPaused()) {
@@ -227,9 +245,24 @@ class AiChatService
             }
         }
 
+        // 4b-store. Instagram/Store Product Inquiry, Linked Post/Story Context & Screenshot Search
+        if ($company->hasModule('catalog')) {
+            $productResult = $this->handleInstagramProductInquiryIfActive(
+                $company,
+                $conversation,
+                $incomingMessage,
+                $channel,
+                $mediaAttachment,
+                $channelContext
+            );
+            if ($productResult !== null) {
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $productResult, $channel, 'catalog_commerce_engine', $isNewCustomer);
+            }
+        }
+
         // 4c. Orders Coordinator (when orders module is enabled for company)
         if ($company->hasModule('orders')) {
-            $orderResult = $this->handleOrderFlowIfActive($company, $conversation, $incomingMessage, $channel);
+            $orderResult = $this->handleOrderFlowIfActive($company, $conversation, $incomingMessage, $channel, $channelContext);
             if ($orderResult !== null) {
                 return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $orderResult, $channel, 'orders_engine', $isNewCustomer);
             }
@@ -286,6 +319,22 @@ class AiChatService
             $engine,
             $meta
         );
+
+        if ($company->hasModule('appointments')) {
+            /** @var AppointmentBookingService $ctxBookingSvc */
+            $ctxBookingSvc = app(AppointmentBookingService::class);
+            if ($ctxBookingSvc->isDoctorScheduleEnabled($company)) {
+                $isPureNum = (bool) preg_match('/^(?:رقم\s*)?[0-9٠-٩]{1,2}$/u', trim($incomingMessage));
+                if (!$isPureNum) {
+                    $mentionedDoc = $ctxBookingSvc->matchDoctorFromMessage($company, $incomingMessage);
+                    if ($mentionedDoc) {
+                        $freshCtx = is_array($conversation->context_data) ? $conversation->context_data : [];
+                        $freshCtx['last_mentioned_doctor'] = $mentionedDoc['name'];
+                        $conversation->update(['context_data' => $freshCtx]);
+                    }
+                }
+            }
+        }
 
         // Save outgoing bot reply
         Message::create([
@@ -349,6 +398,9 @@ class AiChatService
             'conversation_id' => $conversation->id,
             'conversation_state' => $flowResult['conversation_state'] ?? ($conversation->conversation_state ?: 'browsing'),
             'engine' => $engine,
+            'instagram_product_card_item_id' => $flowResult['instagram_product_card_item_id'] ?? null,
+            'instagram_carousel_item_ids' => $flowResult['instagram_carousel_item_ids'] ?? null,
+            'instagram_quick_replies' => $flowResult['instagram_quick_replies'] ?? null,
         ];
     }
 
@@ -496,7 +548,20 @@ class AiChatService
         }
 
         if ($isAskingAvailableDays) {
-            return $this->buildAvailableDaysReply($company, $conversation, $contextData, $bookingService, $hasActiveDraft);
+            $directDoctorBooking = $bookingService->isDoctorScheduleEnabled($company)
+                && $isBookingTrigger
+                && $bookingService->matchDoctorFromMessage($company, $incomingMessage) !== null;
+
+            if (!$directDoctorBooking) {
+                return $this->buildAvailableDaysReply(
+                    $company,
+                    $conversation,
+                    $contextData,
+                    $bookingService,
+                    $hasActiveDraft,
+                    $incomingMessage
+                );
+            }
         }
 
         // Allow abandoning an in-progress booking draft
@@ -518,6 +583,8 @@ class AiChatService
 
         // Duplicate protection, self-service cancellation, & partial/full modification for active appointments
         if ($existing) {
+            $doctorScheduleOn = $bookingService->isDoctorScheduleEnabled($company);
+
             if ($isCancelExisting) {
                 $bookingService->cancelAppointment($existing, 'customer');
                 unset($contextData['booking_draft'], $contextData['booking_modify'], $contextData['pending_previous_data']);
@@ -535,7 +602,7 @@ class AiChatService
                 ];
             }
 
-            if ($hasActiveModify || $isModifyBookingIntent || $hasFieldEditSignal || ($botOfferedModify && $isBookingFollowUp) || $hasPendingPrevious || $isPreviousDataIntent) {
+            if (!$hasActiveDraft && ($hasActiveModify || $isModifyBookingIntent || (!$doctorScheduleOn && $hasFieldEditSignal) || ($botOfferedModify && $isBookingFollowUp) || $hasPendingPrevious || $isPreviousDataIntent)) {
                 return $this->handleActiveAppointmentModification(
                     $company,
                     $conversation,
@@ -552,22 +619,24 @@ class AiChatService
                 );
             }
 
-            unset($contextData['booking_draft']);
-            $contextData['last_intent'] = 'duplicate_booking';
-            $conversation->update([
-                'conversation_state' => 'browsing',
-                'context_data' => $contextData,
-            ]);
+            if (!$doctorScheduleOn) {
+                unset($contextData['booking_draft']);
+                $contextData['last_intent'] = 'duplicate_booking';
+                $conversation->update([
+                    'conversation_state' => 'browsing',
+                    'context_data' => $contextData,
+                ]);
 
-            $details = $this->formatAppointmentDetailsLines($existing, $bookingService);
+                $details = $this->formatAppointmentDetailsLines($existing, $bookingService);
 
-            return [
-                'reply' => "أهلاً بك! أنت مسجّل مسبقاً لدينا في **{$company->name}** ولا يمكن تكرار الحجز.\n\n"
-                    . implode("\n", $details)
-                    . "\n\n💡 يمكنك **تعديل الموعد** (مثل: «تعديل الوقت إلى المغرب» أو «تعديل التاريخ») أو **إلغاء الحجز** بكتابة: **إلغاء الحجز**",
-                'conversation_state' => 'browsing',
-                'intent' => 'duplicate_booking',
-            ];
+                return [
+                    'reply' => "أهلاً بك! أنت مسجّل مسبقاً لدينا في **{$company->name}** ولا يمكن تكرار الحجز.\n\n"
+                        . implode("\n", $details)
+                        . "\n\n💡 يمكنك **تعديل الموعد** (مثل: «تعديل الوقت إلى المغرب» أو «تعديل التاريخ») أو **إلغاء الحجز** بكتابة: **إلغاء الحجز**",
+                    'conversation_state' => 'browsing',
+                    'intent' => 'duplicate_booking',
+                ];
+            }
         }
 
         if ($isCancelExisting) {
@@ -593,6 +662,25 @@ class AiChatService
             ];
         }
 
+        // Registration open/closed time window gate (allowing per-doctor overrides when active)
+        $windowStatus = $bookingService->getRegistrationWindowStatus($company);
+        $hasDoctorOverrideOpen = $bookingService->isDoctorScheduleEnabled($company)
+            && $bookingService->hasAnyOpenDoctorRegistrationWindow($company);
+        if (!$windowStatus['open'] && !$hasDoctorOverrideOpen && (!$hasActiveDraft || ($windowStatus['reason'] ?? '') === 'force_closed')) {
+            unset($contextData['booking_draft']);
+            $contextData['last_intent'] = 'booking_window_closed';
+            $conversation->update([
+                'conversation_state' => 'browsing',
+                'context_data' => $contextData,
+            ]);
+
+            return [
+                'reply' => (string) $windowStatus['message'],
+                'conversation_state' => 'browsing',
+                'intent' => 'booking_window_closed',
+            ];
+        }
+
         // Load dynamic columns from Google Sheet (or structured BookingSettings)
         $bookingCfg = BookingSettings::forCompany($company);
         $depositCfg = $bookingCfg['deposit'];
@@ -606,6 +694,10 @@ class AiChatService
                 'parsed_date' => null,
                 'parsed_time' => null,
                 'suggested_date' => null,
+                'doctor_name' => null,
+                'clinic_specialty' => null,
+                'shift' => null,
+                'doctor_slot_capacity' => null,
                 'last_asked_field' => null,
                 'awaiting_deposit' => false,
                 'missed_turns' => 0,
@@ -736,6 +828,27 @@ class AiChatService
             $newlyParsedDate = null;
             $handledSuggestedDate = false;
 
+            if ($bookingService->isDoctorScheduleEnabled($company)) {
+                $docHandled = $this->handleWeeklyDoctorSlotStep(
+                    $company,
+                    $conversation,
+                    $bookingService,
+                    $incomingMessage,
+                    $rawTrim,
+                    $normMsg,
+                    $customerFields,
+                    $draft,
+                    $contextData,
+                    $tz,
+                    $hasActiveDraft
+                );
+                if ($docHandled['reply'] !== null) {
+                    return $docHandled['reply'];
+                }
+                $draft = $docHandled['draft'];
+                $contextData = $docHandled['context_data'];
+            }
+
             // Handle affirmative/negative reply to a suggested rollover date
             if (!empty($draft['suggested_date'])) {
                 if (preg_match('/^(نعم|ايوه|ايه|اي|تمام|موافق|طيب|سجلني|سجل|اوكي|اوك|مناسب|yes|ok|sure)$/ui', $normMsg)) {
@@ -796,16 +909,19 @@ class AiChatService
             // Validate date capacity & auto-rollover if a date was provided in this message
             if ($newlyParsedDate !== null) {
                 $remaining = $bookingService->getRemainingSlots($company, $newlyParsedDate);
+                $horizonRange = $bookingService->getAllowedBookingDateRange($company);
+                $isOutsideHorizon = ($horizonRange['mode'] ?? 'unlimited') !== 'unlimited'
+                    && !$bookingService->isDateWithinHorizon($company, $newlyParsedDate);
                 $requestedDay = $bookingService->arabicDayName($newlyParsedDate);
                 $requestedDateStr = $newlyParsedDate->toDateString();
 
-                if ($remaining <= 0) {
+                if ($remaining <= 0 || $isOutsideHorizon) {
                     $isPastDate = $bookingService->isPastDate($company, $newlyParsedDate);
                     $isSameDayBlocked = $bookingService->isSameDayBlocked($company, $newlyParsedDate);
-                    $isBeyondCurrentWeek = $bookingService->isDateBeyondCurrentWeek($company, $newlyParsedDate);
+                    $isBeyondCurrentWeek = $isOutsideHorizon || $bookingService->isDateBeyondCurrentWeek($company, $newlyParsedDate);
                     $isWorking = $bookingService->isWorkingDay($company, $newlyParsedDate);
                     $next = ($isPastDate || $isSameDayBlocked || $isBeyondCurrentWeek)
-                        ? $bookingService->findNextAvailableDate($company, Carbon::now($tz)->startOfDay())
+                        ? $bookingService->findNextAvailableDate($company, $horizonRange['min_date'] ?? Carbon::now($tz)->startOfDay())
                         : $bookingService->findNextAvailableDate($company, $newlyParsedDate->copy()->addDay());
 
                     $draft['parsed_date'] = null;
@@ -1087,6 +1203,13 @@ class AiChatService
             }
         }
 
+        $doctorSlotPayload = (!empty($draft['doctor_name']) && !empty($draft['shift'])) ? [
+            'doctor_name' => $draft['doctor_name'],
+            'clinic_specialty' => $draft['clinic_specialty'] ?? '',
+            'shift' => $draft['shift'],
+            'capacity' => $draft['doctor_slot_capacity'] ?? null,
+        ] : null;
+
         $createRes = $bookingService->createAppointment(
             $company,
             $conversation,
@@ -1094,10 +1217,61 @@ class AiChatService
             $targetDate,
             $timeVal,
             $nameVal,
-            $depositPayload
+            $depositPayload,
+            $doctorSlotPayload
         );
 
         if (!$createRes['ok']) {
+            if (in_array(($createRes['reason'] ?? ''), ['customer_daily_limit', 'customer_shift_conflict'], true)) {
+                $conflictReply = $this->formatCustomerDailyShiftConflictMessage($createRes);
+                unset($contextData['booking_draft'], $contextData['last_mentioned_doctor']);
+                $contextData['last_intent'] = $createRes['reason'];
+                $conversation->update([
+                    'conversation_state' => 'browsing',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => $conflictReply,
+                    'conversation_state' => 'browsing',
+                    'intent' => $createRes['reason'],
+                ];
+            }
+
+            if (($createRes['reason'] ?? '') === 'doctor_slot_full') {
+                $draft['parsed_date'] = null;
+                $draft['shift'] = null;
+                $draft['parsed_time'] = null;
+                $draft['doctor_slot_capacity'] = null;
+                $contextData['booking_draft'] = $draft;
+                $conversation->update([
+                    'conversation_state' => 'booking',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => "نعتذر، اكتمل العدد في فترة **{$draft['doctor_name']}** المختارة للتو. يرجى إرسال اسم الطبيب أو رقم موعد آخر متاح.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_doctor_slot_full',
+                ];
+            }
+
+            if (($createRes['reason'] ?? '') === 'outside_horizon') {
+                $maxStr = isset($createRes['max_date']) ? $createRes['max_date']->toDateString() : '';
+                $draft['parsed_date'] = null;
+                $contextData['booking_draft'] = $draft;
+                $conversation->update([
+                    'conversation_state' => 'booking',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => 'نعتذر، الحجز متاح فقط ضمن نطاق الأسبوع الحالي المسموح به' . ($maxStr ? " (حتى {$maxStr})" : '') . '. يرجى اختيار موعد ضمن الفترة المتاحة.',
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_outside_horizon',
+                ];
+            }
+
             if (($createRes['reason'] ?? '') === 'day_full') {
                 $next = $createRes['next_available'] ?? null;
                 $draft['parsed_date'] = null;
@@ -1127,7 +1301,7 @@ class AiChatService
         /** @var \App\Models\Appointment $appointment */
         $appointment = $createRes['appointment'];
 
-        unset($contextData['booking_draft'], $contextData['pending_previous_data']);
+        unset($contextData['booking_draft'], $contextData['pending_previous_data'], $contextData['last_mentioned_doctor']);
         $contextData['last_intent'] = 'appointment_created';
         $contextData['last_booking_code'] = $appointment->booking_code;
         $contextData['last_submitted_booking'] = [
@@ -1145,9 +1319,16 @@ class AiChatService
         $dayName = $bookingService->arabicDayName($targetDate);
         $summaryLines = [
             "• رقم الطلب: **{$appointment->booking_code}**",
-            "• اليوم والتاريخ: **{$dayName} ({$targetDate->toDateString()})**",
-            "• رقم الدور: **#{$appointment->queue_number}**",
         ];
+        if ($appointment->doctor_name) {
+            $summaryLines[] = "• الطبيب / العيادة: **{$appointment->doctor_name}**"
+                . ($appointment->clinic_specialty ? " ({$appointment->clinic_specialty})" : '');
+        }
+        if ($appointment->shiftLabelArabic()) {
+            $summaryLines[] = "• الفترة: **{$appointment->shiftLabelArabic()}**";
+        }
+        $summaryLines[] = "• اليوم والتاريخ: **{$dayName} ({$targetDate->toDateString()})**";
+        $summaryLines[] = "• رقم الدور: **#{$appointment->queue_number}**";
         foreach ($draft['collected'] as $k => $v) {
             if (!preg_match('/(تاريخ|يوم|date|day)/u', $this->normalizeArabic((string) $k))) {
                 $summaryLines[] = "• {$k}: **{$v}**";
@@ -1170,6 +1351,452 @@ class AiChatService
     }
 
     /**
+     * Guide customer through doctor & weekly morning/evening shift selection when schedule mode is active.
+     */
+    protected function handleWeeklyDoctorSlotStep(
+        Company $company,
+        Conversation $conversation,
+        AppointmentBookingService $bookingService,
+        string $incomingMessage,
+        string $rawTrim,
+        string $normMsg,
+        array $customerFields,
+        array $draft,
+        array $contextData,
+        string $tz,
+        bool $hasActiveDraft
+    ): array {
+        if (!empty($draft['doctor_name']) && !empty($draft['parsed_date']) && !empty($draft['shift'])) {
+            if (preg_match('/(تغيير|غير|تبديل)\s+(?:الدكتور|الطبيب|الموعد|الفتر[ةه]|العياد[ةه])/u', $normMsg)) {
+                $draft['doctor_name'] = null;
+                $draft['clinic_specialty'] = null;
+                $draft['parsed_date'] = null;
+                $draft['shift'] = null;
+                $draft['parsed_time'] = null;
+                $draft['doctor_slot_capacity'] = null;
+            } else {
+                return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+            }
+        }
+
+        $doctors = $bookingService->getActiveDoctors($company);
+        $justSelectedDoctorByNumber = false;
+        $trimmedDigits = strtr($rawTrim, [
+            '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+            '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+        ]);
+        $isPureNumber = (bool) preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', trim($trimmedDigits));
+
+        // Phase A: select doctor if not selected yet
+        if (empty($draft['doctor_name'])) {
+            $matchedDoc = $bookingService->matchDoctorFromMessage($company, $incomingMessage);
+            if (!$matchedDoc && !$isPureNumber && !empty($contextData['last_mentioned_doctor'])) {
+                $hasDateOrShiftOrConfirm = $bookingService->parseArabicDate($rawTrim, $tz) !== null
+                    || $bookingService->parseShiftFromMessage($incomingMessage) !== null
+                    || (bool) preg_match('/(السبت|الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه|احجز|حجز|نعم|ايوه|تمام|موافق)/u', $normMsg);
+                if ($hasDateOrShiftOrConfirm) {
+                    foreach ($doctors as $doc) {
+                        if ($doc['name'] === $contextData['last_mentioned_doctor']) {
+                            $matchedDoc = $doc;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (!$matchedDoc) {
+                $docLines = [];
+                foreach ($doctors as $idx => $doc) {
+                    $num = $idx + 1;
+                    $spec = !empty($doc['specialty']) ? " — _{$doc['specialty']}_" : '';
+                    $docOpen = !empty($bookingService->getDoctorRegistrationWindowStatus($company, $doc)['open']);
+                    $closedTag = $docOpen ? '' : ' _(التسجيل مغلق حالياً)_';
+                    $docLines[] = "{$num}. **{$doc['name']}**{$spec}{$closedTag}";
+                }
+
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+                $contextData['last_intent'] = 'booking_select_doctor';
+                $conversation->update([
+                    'conversation_state' => 'booking',
+                    'context_data' => $contextData,
+                ]);
+
+                $range = $bookingService->getAllowedBookingDateRange($company);
+                $horizonNote = ($range['mode'] ?? '') === 'current_week_sat_thu' && !empty($range['week_end'])
+                    ? "\n🗓️ *(الحجز متاح لأسبوع العيادات الحالي فقط حتى {$bookingService->arabicDayName($range['week_end'])} {$range['week_end']->toDateString()})*\n"
+                    : "\n";
+
+                return [
+                    'reply' => [
+                        'reply' => "أهلاً بك في خدمة حجز العيادات في **{$company->name}**!{$horizonNote}\n"
+                            . "يرجى اختيار الطبيب المطلوب بإرسال **رقمه أو اسمه**:\n"
+                            . implode("\n", $docLines),
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_select_doctor',
+                    ],
+                    'draft' => $draft,
+                    'context_data' => $contextData,
+                ];
+            }
+
+            $draft['doctor_name'] = $matchedDoc['name'];
+            $draft['clinic_specialty'] = $matchedDoc['specialty'] ?? '';
+            $contextData['last_mentioned_doctor'] = $matchedDoc['name'];
+            $justSelectedDoctorByNumber = $isPureNumber;
+        } elseif (!$isPureNumber) {
+            // Allow switching doctor if customer explicitly names a different active doctor
+            $switchedDoc = $bookingService->matchDoctorFromMessage($company, $incomingMessage);
+            if ($switchedDoc && $switchedDoc['name'] !== $draft['doctor_name']) {
+                $draft['doctor_name'] = $switchedDoc['name'];
+                $draft['clinic_specialty'] = $switchedDoc['specialty'] ?? '';
+                $contextData['last_mentioned_doctor'] = $switchedDoc['name'];
+                $draft['parsed_date'] = null;
+                $draft['shift'] = null;
+                $draft['parsed_time'] = null;
+                $draft['doctor_slot_capacity'] = null;
+            }
+        }
+
+        // Phase B: resolve doctor object & pick available weekly shift slot
+        $selectedDoc = null;
+        foreach ($doctors as $doc) {
+            if ($doc['name'] === $draft['doctor_name']) {
+                $selectedDoc = $doc;
+                break;
+            }
+        }
+        if (!$selectedDoc) {
+            $draft['doctor_name'] = null;
+            return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+        }
+
+        $docWinStatus = $bookingService->getDoctorRegistrationWindowStatus($company, $selectedDoc);
+        if (empty($docWinStatus['open'])) {
+            $draft['doctor_name'] = null;
+            $draft['clinic_specialty'] = null;
+            $draft['parsed_date'] = null;
+            $draft['shift'] = null;
+            $draft['parsed_time'] = null;
+            $draft['doctor_slot_capacity'] = null;
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['booking_draft'] = $draft;
+            $contextData['last_intent'] = 'booking_doctor_window_closed';
+            $conversation->update([
+                'conversation_state' => 'booking',
+                'context_data' => $contextData,
+            ]);
+
+            $otherOpen = array_values(array_filter(
+                $doctors,
+                fn (array $d) => $d['name'] !== $selectedDoc['name'] && !empty($bookingService->getDoctorRegistrationWindowStatus($company, $d)['open'])
+            ));
+            $otherHint = !empty($otherOpen)
+                ? "\n\nيمكنك اختيار طبيب آخر متاح للتسجيل الآن أو إرسال «إلغاء»."
+                : "\n\n_(أو أرسل «إلغاء» للعودة للمحادثة العادية)_";
+
+            return [
+                'reply' => [
+                    'reply' => trim((string) $docWinStatus['message']) . $otherHint,
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_doctor_window_closed',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
+        }
+
+        $availableSlots = $bookingService->getAvailableSlotsForDoctor($company, $selectedDoc, null, true);
+        $allSlots = $bookingService->getAvailableSlotsForDoctor($company, $selectedDoc, null, false);
+
+        $validSlots = array_values(array_filter(
+            $availableSlots,
+            fn (array $s) => $bookingService->checkCustomerDailyShiftConflict(
+                $company,
+                $conversation->customer_phone,
+                $s['date_string'],
+                $s['shift']
+            ) === null
+        ));
+
+        if (empty($availableSlots)) {
+            $docName = $selectedDoc['name'];
+            $draft['doctor_name'] = null;
+            $draft['clinic_specialty'] = null;
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['booking_draft'] = $draft;
+            $conversation->update([
+                'conversation_state' => 'booking',
+                'context_data' => $contextData,
+            ]);
+
+            return [
+                'reply' => [
+                    'reply' => "نعتذر، اكتملت جميع المواعيد المتاحة للطبيب **{$docName}** خلال الأسبوع الحالي.\nيمكنك إرسال اسم طبيب آخر لحجز موعد بديل أو إلغاء الحجز.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_doctor_full',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
+        }
+
+        if (empty($validSlots)) {
+            $docName = $selectedDoc['name'];
+            $draft['doctor_name'] = null;
+            $draft['clinic_specialty'] = null;
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['booking_draft'] = $draft;
+            $contextData['last_intent'] = 'customer_shift_conflict';
+            $conversation->update([
+                'conversation_state' => 'booking',
+                'context_data' => $contextData,
+            ]);
+
+            return [
+                'reply' => [
+                    'reply' => "⚠️ جميع المواعيد المتاحة حالياً للطبيب **{$docName}** تتعارض مع حجزك المسجل مسبقاً.\n"
+                        . "• يُسمح للمريض بـ **حجزين كحد أقصى في اليوم الواحد** بشرط اختلاف الفترة (واحد صباحي والآخر مسائي).\n\n"
+                        . "يمكنك إرسال اسم **طبيب آخر** يعمل في الفترة المقابلة أو يوم آخر، أو كتابة **إلغاء**.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'customer_shift_conflict',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
+        }
+
+        $matchedSlot = null;
+
+        // 1. Numeric slot choice (only if number was NOT just used to select the doctor in this same turn)
+        if (!$justSelectedDoctorByNumber && preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', trim($trimmedDigits), $sm)) {
+            $slotIdx = (int) $sm[1] - 1;
+            if ($slotIdx >= 0 && isset($validSlots[$slotIdx])) {
+                $matchedSlot = $validSlots[$slotIdx];
+            }
+        }
+
+        // 2. Date/weekday + shift matching
+        $parsedDt = $bookingService->parseArabicDate($rawTrim, $tz);
+        $parsedShift = $bookingService->parseShiftFromMessage($incomingMessage);
+        $dayKeyWordMap = [
+            'السبت' => 'sat', 'سبت' => 'sat',
+            'الاحد' => 'sun', 'احد' => 'sun',
+            'الاثنين' => 'mon', 'اثنين' => 'mon',
+            'الثلاثاء' => 'tue', 'ثلاثاء' => 'tue',
+            'الاربعاء' => 'wed', 'اربعاء' => 'wed',
+            'الخميس' => 'thu', 'خميس' => 'thu',
+            'الجمعه' => 'fri', 'جمعه' => 'fri',
+        ];
+        $matchedDayKey = null;
+        foreach ($dayKeyWordMap as $arWord => $dk) {
+            if (preg_match('/(?:^|\s)' . preg_quote($arWord, '/') . '(?:\s|$)/u', $normMsg)) {
+                $matchedDayKey = $dk;
+                break;
+            }
+        }
+
+        if (!$matchedSlot && $parsedDt !== null && !$bookingService->isDateWithinHorizon($company, $parsedDt)) {
+            $slotLines = $this->formatDoctorSlotsList($availableSlots);
+            $range = $bookingService->getAllowedBookingDateRange($company);
+            $maxStr = !empty($range['max_date']) ? $range['max_date']->toDateString() : '';
+
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['booking_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+            return [
+                'reply' => [
+                    'reply' => "نعتذر، التسجيل متاح لأسبوع العيادات الحالي فقط"
+                        . ($maxStr ? " (حتى **{$maxStr}**)" : '')
+                        . " ولا يمكن الحجز لتاريخ خارج هذا الأسبوع.\n\n"
+                        . "📅 المواعيد المتاحة للطبيب **{$selectedDoc['name']}** هذا الأسبوع:\n"
+                        . implode("\n", $slotLines)
+                        . "\n\nيرجى إرسال رقم الموعد المناسب:",
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_outside_horizon',
+                ],
+                'draft' => $draft,
+                'context_data' => $contextData,
+            ];
+        }
+
+        if (!$matchedSlot && ($parsedDt !== null || $matchedDayKey !== null || $parsedShift !== null)) {
+            $candidates = array_values(array_filter($availableSlots, function (array $s) use ($parsedDt, $matchedDayKey, $parsedShift) {
+                if ($parsedDt !== null && $s['date_string'] !== $parsedDt->toDateString()) {
+                    return false;
+                }
+                if ($parsedDt === null && $matchedDayKey !== null && $s['day_key'] !== $matchedDayKey) {
+                    return false;
+                }
+                if ($parsedShift !== null && $s['shift'] !== $parsedShift) {
+                    return false;
+                }
+                return true;
+            }));
+
+            if (count($candidates) === 1 && ($parsedDt !== null || $matchedDayKey !== null || count($availableSlots) === 1)) {
+                $matchedSlot = $candidates[0];
+            } elseif (count($candidates) > 1 && ($parsedDt !== null || $matchedDayKey !== null) && $parsedShift === null) {
+                $slotLines = $this->formatDoctorSlotsList($candidates);
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+                return [
+                    'reply' => [
+                        'reply' => "يتوفر للطبيب **{$selectedDoc['name']}** فترتان في هذا اليوم، أيهما تفضل؟\n"
+                            . implode("\n", $slotLines)
+                            . "\n\nيرجى إرسال **الصباحية** أو **المسائية** (أو رقم الموعد):",
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_select_shift',
+                    ],
+                    'draft' => $draft,
+                    'context_data' => $contextData,
+                ];
+            }
+        }
+
+        if ($matchedSlot !== null) {
+            $slotConflict = $bookingService->checkCustomerDailyShiftConflict(
+                $company,
+                $conversation->customer_phone,
+                $matchedSlot['date_string'],
+                $matchedSlot['shift']
+            );
+            if ($slotConflict !== null) {
+                $conflictMsg = $this->formatCustomerDailyShiftConflictMessage($slotConflict);
+                $validSlotLines = $this->formatDoctorSlotsList($validSlots);
+                $draft['parsed_date'] = null;
+                $draft['shift'] = null;
+                $draft['parsed_time'] = null;
+                $draft['doctor_slot_capacity'] = null;
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['booking_draft'] = $draft;
+                $contextData['last_intent'] = $slotConflict['reason'];
+                $conversation->update([
+                    'conversation_state' => 'booking',
+                    'context_data' => $contextData,
+                ]);
+
+                return [
+                    'reply' => [
+                        'reply' => "{$conflictMsg}\n\n📅 المواعيد المتاحة لك مع **{$selectedDoc['name']}** بدون تعارض:\n"
+                            . implode("\n", $validSlotLines)
+                            . "\n\nيرجى اختيار رقم الموعد المناسب (أو اسم طبيب آخر):",
+                        'conversation_state' => 'booking',
+                        'intent' => $slotConflict['reason'],
+                    ],
+                    'draft' => $draft,
+                    'context_data' => $contextData,
+                ];
+            }
+
+            $draft['parsed_date'] = $matchedSlot['date_string'];
+            $draft['shift'] = $matchedSlot['shift'];
+            $draft['parsed_time'] = $matchedSlot['default_time'];
+            $draft['doctor_slot_capacity'] = $matchedSlot['capacity'];
+
+            $formattedDate = "{$matchedSlot['arabic_day']} {$matchedSlot['date_string']}";
+            $formattedTime = "{$matchedSlot['shift_label']} ({$matchedSlot['default_time']})";
+            foreach ($customerFields as $f) {
+                if ($f['type'] === 'date') {
+                    $draft['collected'][$f['label']] = $formattedDate;
+                } elseif ($f['type'] === 'time') {
+                    $draft['collected'][$f['label']] = $formattedTime;
+                }
+            }
+
+            return ['reply' => null, 'draft' => $draft, 'context_data' => $contextData];
+        }
+
+        // Did customer mention a full/closed day for this doctor?
+        $fullNotice = '';
+        if ($parsedDt !== null || $matchedDayKey !== null) {
+            $matchingClosed = array_values(array_filter($allSlots, function (array $s) use ($parsedDt, $matchedDayKey, $parsedShift) {
+                if ($parsedDt !== null && $s['date_string'] !== $parsedDt->toDateString()) {
+                    return false;
+                }
+                if ($parsedDt === null && $matchedDayKey !== null && $s['day_key'] !== $matchedDayKey) {
+                    return false;
+                }
+                if ($parsedShift !== null && $s['shift'] !== $parsedShift) {
+                    return false;
+                }
+                return $s['remaining'] <= 0;
+            }));
+            $fullNotice = !empty($matchingClosed)
+                ? "⚠️ نعتذر، اكتمل العدد في هذا الموعد للطبيب **{$selectedDoc['name']}**.\n\n"
+                : "⚠️ الطبيب **{$selectedDoc['name']}** غير مناوب في اليوم/الفترة المطلوبة.\n\n";
+        }
+
+        $slotLines = $this->formatDoctorSlotsList($validSlots);
+        $conflictHint = count($validSlots) < count($availableSlots)
+            ? "\n_(ℹ️ تم استبعاد الفترات المتعارضة مع حجزك الحالي — يُسمح بحجزين في اليوم بشرط اختلاف الفترة بين صباح ومساء)_"
+            : '';
+        $draft['updated_at'] = Carbon::now()->toIso8601String();
+        $contextData['booking_draft'] = $draft;
+        $contextData['last_intent'] = 'booking_select_slot';
+        $conversation->update([
+            'conversation_state' => 'booking',
+            'context_data' => $contextData,
+        ]);
+
+        $specNote = !empty($selectedDoc['specialty']) ? " ({$selectedDoc['specialty']})" : '';
+        return [
+            'reply' => [
+                'reply' => "{$fullNotice}👨‍⚕️ مواعيد **{$selectedDoc['name']}**{$specNote} المتاحة هذا الأسبوع:\n"
+                    . implode("\n", $slotLines)
+                    . $conflictHint
+                    . "\n\nيرجى اختيار رقم الموعد المناسب (أو كتابة اليوم والفترة):",
+                'conversation_state' => 'booking',
+                'intent' => 'booking_select_slot',
+            ],
+            'draft' => $draft,
+            'context_data' => $contextData,
+        ];
+    }
+
+    /**
+     * Format clear Arabic conflict explanation when customer tries to book the same shift or >2 appointments in one day.
+     */
+    protected function formatCustomerDailyShiftConflictMessage(array $conflict): string
+    {
+        /** @var \App\Models\Appointment|null $existing */
+        $existing = $conflict['existing'] ?? null;
+        $dateStr = $existing?->appointment_date?->toDateString() ?? (isset($conflict['requested_date']) ? $conflict['requested_date']->toDateString() : '');
+
+        if (($conflict['reason'] ?? '') === 'customer_daily_limit') {
+            return "⚠️ نعتذر، لديك بالفعل **حجزان مسجلان** بتاريخ **{$dateStr}** (في الفترتين الصباحية والمسائية).\n"
+                . "• الحد الأقصى المسموح به للمريض هو **حجزان فقط في اليوم الواحد** (حجز صباحي + حجز مسائي).\n"
+                . "يمكنك اختيار **يوم آخر** للحجز.";
+        }
+
+        $shiftLabel = ($conflict['shift'] ?? $existing?->shift) === 'morning' ? 'الفترة الصباحية' : 'الفترة المسائية';
+        $docNote = $existing?->doctor_name ? " عند **{$existing->doctor_name}**" : '';
+        $codeNote = $existing?->booking_code ? " (كود: `{$existing->booking_code}`)" : '';
+
+        return "⚠️ نعتذر، لديك بالفعل حجز في **{$shiftLabel}** بتاريخ **{$dateStr}**{$docNote}{$codeNote}، ولا يمكن حجز موعدين في نفس الفترة.\n"
+            . "• يمكنك الحجز في **الفترة المقابلة** من نفس اليوم (مسائية بدل صباحية أو العكس) أو اختيار **يوم آخر**.";
+    }
+
+    /**
+     * Format weekly doctor slots for WhatsApp/simulator selection prompt.
+     */
+    protected function formatDoctorSlotsList(array $slots): array
+    {
+        $lines = [];
+        foreach ($slots as $idx => $s) {
+            $num = $idx + 1;
+            $hours = (!empty($s['start_time']) && !empty($s['end_time']))
+                ? " ({$s['start_time']} - {$s['end_time']})"
+                : '';
+            $lines[] = "{$num}. **{$s['arabic_day']} ({$s['date_string']})** — {$s['shift_label']}{$hours} (متبقي {$s['remaining']} مقعد)";
+        }
+        return $lines;
+    }
+
+    /**
      * Build a formatted list of upcoming available booking days without disturbing an active booking draft.
      */
     protected function buildAvailableDaysReply(
@@ -1177,8 +1804,129 @@ class AiChatService
         Conversation $conversation,
         array $contextData,
         AppointmentBookingService $bookingService,
-        bool $hasActiveDraft
+        bool $hasActiveDraft,
+        string $incomingMessage = ''
     ): array {
+        if ($bookingService->isDoctorScheduleEnabled($company)) {
+            $doctors = $bookingService->getActiveDoctors($company);
+            $targetDoc = $incomingMessage !== '' ? $bookingService->matchDoctorFromMessage($company, $incomingMessage) : null;
+
+            if (!$targetDoc && !empty($contextData['booking_draft']['doctor_name'])) {
+                foreach ($doctors as $doc) {
+                    if ($doc['name'] === $contextData['booking_draft']['doctor_name']) {
+                        $targetDoc = $doc;
+                        break;
+                    }
+                }
+            }
+            if (!$targetDoc && !empty($contextData['last_mentioned_doctor'])) {
+                foreach ($doctors as $doc) {
+                    if ($doc['name'] === $contextData['last_mentioned_doctor']) {
+                        $targetDoc = $doc;
+                        break;
+                    }
+                }
+            }
+
+            if ($targetDoc) {
+                $contextData['last_mentioned_doctor'] = $targetDoc['name'];
+                $docWin = $bookingService->getDoctorRegistrationWindowStatus($company, $targetDoc);
+                $slots = $bookingService->getAvailableSlotsForDoctor($company, $targetDoc, null, true);
+                $specNote = !empty($targetDoc['specialty']) ? " ({$targetDoc['specialty']})" : '';
+
+                if (empty($slots)) {
+                    $conversation->update(['context_data' => $contextData]);
+                    return [
+                        'reply' => "نعتذر، لا توجد مواعيد متاحة حالياً للطبيب **{$targetDoc['name']}**{$specNote} ضمن نطاق هذا الأسبوع.\nيمكنك كتابة اسم طبيب آخر للاستفسار أو الحجز.",
+                        'conversation_state' => $hasActiveDraft ? 'booking' : 'browsing',
+                        'intent' => 'booking_doctor_available_slots',
+                    ];
+                }
+
+                $slotLines = $this->formatDoctorSlotsList($slots);
+                if (!empty($docWin['open'])) {
+                    $validSlots = array_values(array_filter(
+                        $slots,
+                        fn (array $s) => $bookingService->checkCustomerDailyShiftConflict(
+                            $company,
+                            $conversation->customer_phone,
+                            $s['date_string'],
+                            $s['shift']
+                        ) === null
+                    ));
+                    if (empty($validSlots)) {
+                        $conversation->update(['context_data' => $contextData]);
+                        return [
+                            'reply' => "⚠️ جميع مواعيد **{$targetDoc['name']}**{$specNote} المتاحة هذا الأسبوع تتعارض مع حجزك الحالي (يُسمح بـ حجزين كحد أقصى في اليوم بفترتين مختلفتين: صباحية ومسائية).",
+                            'conversation_state' => 'browsing',
+                            'intent' => 'customer_shift_conflict',
+                        ];
+                    }
+                    $slotLines = $this->formatDoctorSlotsList($validSlots);
+                    $existingDraft = is_array($contextData['booking_draft'] ?? null) ? $contextData['booking_draft'] : [];
+                    $contextData['booking_draft'] = array_merge([
+                        'collected' => [],
+                        'parsed_date' => null,
+                        'parsed_time' => null,
+                        'suggested_date' => null,
+                        'doctor_name' => null,
+                        'clinic_specialty' => null,
+                        'shift' => null,
+                        'doctor_slot_capacity' => null,
+                        'last_asked_field' => null,
+                        'awaiting_deposit' => false,
+                        'missed_turns' => 0,
+                    ], $existingDraft, [
+                        'doctor_name' => $targetDoc['name'],
+                        'clinic_specialty' => $targetDoc['specialty'] ?? '',
+                        'updated_at' => Carbon::now()->toIso8601String(),
+                    ]);
+                    $contextData['last_intent'] = 'booking_doctor_available_slots';
+                    $conversation->update([
+                        'conversation_state' => 'booking',
+                        'context_data' => $contextData,
+                    ]);
+
+                    return [
+                        'reply' => "👨‍⚕️ الأوقات المتاحة للطبيب **{$targetDoc['name']}**{$specNote} هذا الأسبوع:\n"
+                            . implode("\n", $slotLines)
+                            . "\n\nللحجز مباشرة، أرسل **رقم الموعد** (أو اكتب اليوم والفترة مثل: **صباح الثلاثاء**).",
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_doctor_available_slots',
+                    ];
+                }
+
+                $conversation->update(['context_data' => $contextData]);
+                return [
+                    'reply' => "👨‍⚕️ مواعيد دوام **{$targetDoc['name']}**{$specNote} هذا الأسبوع:\n"
+                        . implode("\n", $slotLines)
+                        . "\n\n⏰ **حالة التسجيل الآن:** " . trim((string) $docWin['message']),
+                    'conversation_state' => 'browsing',
+                    'intent' => 'booking_doctor_available_slots',
+                ];
+            }
+
+            $docLines = [];
+            foreach ($doctors as $idx => $doc) {
+                $num = $idx + 1;
+                $spec = !empty($doc['specialty']) ? " — _{$doc['specialty']}_" : '';
+                $docLines[] = "{$num}. **{$doc['name']}**{$spec}";
+            }
+
+            $range = $bookingService->getAllowedBookingDateRange($company);
+            $scopeLine = ($range['mode'] ?? '') === 'current_week_sat_thu' && !empty($range['week_end'])
+                ? "🗓️ *(الحجز متاح لأسبوع العيادات الحالي فقط حتى {$bookingService->arabicDayName($range['week_end'])} {$range['week_end']->toDateString()})*\n\n"
+                : '';
+
+            return [
+                'reply' => "👨‍⚕️ **الأطباء المتاحون في {$company->name}:**\n{$scopeLine}"
+                    . implode("\n", $docLines)
+                    . "\n\nأرسل **اسم الطبيب أو رقمه** لعرض أوقات دوامه المتاحة والحجز معه مباشرة.",
+                'conversation_state' => $hasActiveDraft ? 'booking' : 'browsing',
+                'intent' => 'booking_available_days',
+            ];
+        }
+
         $available = $bookingService->getAvailableDatesSummary($company, 7);
         $dayLabelsMap = [
             'sat' => 'السبت',
@@ -1913,10 +2661,20 @@ class AiChatService
         $lines = ["\n--- كتالوج المنتجات والخدمات والأسعار المعتمد ---"];
         foreach ($items as $item) {
             $cat = $item->category ? "[{$item->category}] " : '';
-            $avail = $item->is_available ? 'متوفر' : 'غير متوفر حالياً';
+            $avail = $item->isInStock()
+                ? ('متوفر' . ($item->stock_quantity !== null ? " - مخزون: {$item->stock_quantity}" : ''))
+                : 'نفد من المخزون / غير متوفر حالياً';
             $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
             $desc = $item->description ? " — {$item->description}" : '';
             $extraParts = [];
+            if (is_array($item->variants)) {
+                if (!empty($item->variants['colors'])) {
+                    $extraParts[] = 'الألوان: ' . implode('، ', (array) $item->variants['colors']);
+                }
+                if (!empty($item->variants['sizes'])) {
+                    $extraParts[] = 'المقاسات: ' . implode('، ', (array) $item->variants['sizes']);
+                }
+            }
             if (is_array($item->extra_fields)) {
                 foreach ($item->extra_fields as $ek => $ev) {
                     if (trim((string) $ev) !== '') {
@@ -1978,20 +2736,370 @@ class AiChatService
 
                 $total += ((float) $item->price) * $qty;
                 $currency = $item->currency ?: $currency;
+                if (!isset($primaryItemId)) {
+                    $primaryItemId = $item->id;
+                    $primaryQuantity = $qty;
+                }
                 $matched[] = "{$item->name} × {$qty}";
                 $workingNorm = str_replace($normName, ' ', $workingNorm);
             }
         }
 
         if (empty($matched)) {
-            return ['total' => null, 'currency' => $currency, 'matched' => []];
+            return ['total' => null, 'currency' => $currency, 'matched' => [], 'primary_item_id' => null, 'primary_quantity' => 1];
         }
 
         return [
             'total' => round($total, 2),
             'currency' => $currency,
             'matched' => $matched,
+            'primary_item_id' => $primaryItemId ?? null,
+            'primary_quantity' => $primaryQuantity ?? 1,
         ];
+    }
+
+    /**
+     * Handle Instagram/Store product-specific inquiries: quick replies, linked post/story lookups,
+     * multi-item cart additions, catalog Carousel browsing, out-of-stock alternatives, and Gemini Vision matching.
+     */
+    protected function handleInstagramProductInquiryIfActive(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage,
+        string $channel,
+        ?array $mediaAttachment = null,
+        ?array $channelContext = null
+    ): ?array {
+        $rawTrim = trim($incomingMessage);
+        $normMsg = $this->normalizeArabic($rawTrim);
+        $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
+
+        // 1. Quick-reply: customer clicked "المقاسات والألوان"
+        if (preg_match('/^VARIANTS_ITEM:(\d+)$/', $rawTrim, $vm)) {
+            $item = CatalogItem::where('company_id', $company->id)->find((int) $vm[1]);
+            if ($item) {
+                return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, true);
+            }
+        }
+
+        // 1b. Quick-reply: "أضف للسلة" -> add item into structured multi-item cart and offer Cross-Sell
+        if (preg_match('/^ADD_TO_CART:(\d+)$/', $rawTrim, $cm) && $company->hasModule('orders')) {
+            $item = CatalogItem::where('company_id', $company->id)->find((int) $cm[1]);
+            if ($item) {
+                if (!$item->isInStock()) {
+                    return $this->buildOutOfStockAlternativesReply($company, $item);
+                }
+
+                $this->expireModuleDraftIfStale($conversation, $contextData, 'order_draft');
+                $draft = is_array($contextData['order_draft'] ?? null) ? $contextData['order_draft'] : $this->makeFreshOrderDraft($conversation, $channelContext);
+                $draft['cart'] = $this->upsertCartItems($draft['cart'] ?? [], [$this->buildCartItemEntry(
+                    $item,
+                    1,
+                    null,
+                    $contextData['active_instagram_post_id'] ?? ($channelContext['instagram_post_id'] ?? null),
+                    $contextData['active_instagram_media_id'] ?? ($channelContext['instagram_media_id'] ?? null)
+                )]);
+                $this->syncCartDraftState($draft, $company);
+
+                $variants = is_array($item->variants) ? $item->variants : [];
+                $variantList = array_filter([
+                    !empty($variants['colors']) ? 'الألوان: ' . implode('، ', (array) $variants['colors']) : null,
+                    !empty($variants['sizes']) ? 'المقاسات: ' . implode('، ', (array) $variants['sizes']) : null,
+                ]);
+                if (!empty($variantList)) {
+                    $draft['last_asked'] = 'variant_choice';
+                    $draft['pending_variant_item_id'] = $item->id;
+                } else {
+                    $draft['last_asked'] = null;
+                    unset($draft['pending_variant_item_id']);
+                }
+
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['active_catalog_item_id'] = $item->id;
+                $contextData['order_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+                $cartBlock = $this->formatCartSummaryBlock($draft['cart'], $item->currency ?: 'ر.س');
+                $crossSell = $this->findCrossSellRecommendations($company, $draft['cart'], 2);
+
+                $lines = [
+                    "🛒 تمت إضافة **{$item->name}** إلى سلتك!",
+                    '',
+                    $cartBlock,
+                ];
+                if (!empty($variantList)) {
+                    $lines[] = "\n🎨 الخيارات المتوفرة لـ ({$item->name}): " . implode(' | ', $variantList) . "\nأرسل اللون/المقاس المطلوب، أو أضف منتجات أخرى:";
+                }
+                if ($crossSell->isNotEmpty()) {
+                    $lines[] = "\n✨ **أكمل طلبك مع:**";
+                    foreach ($crossSell as $rec) {
+                        $recPrice = $this->formatPriceNumber($rec->price);
+                        $lines[] = "• **{$rec->name}** — {$recPrice} {$rec->currency}";
+                    }
+                }
+                $lines[] = "\nأرسل **«أضف [اسم المنتج]»** لإضافة صنف آخر، أو أرسل **«إتمام الطلب»** للمتابعة.";
+
+                return [
+                    'reply' => implode("\n", $lines),
+                    'conversation_state' => 'ordering',
+                    'intent' => 'order_cart_updated',
+                    'instagram_quick_replies' => [
+                        ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
+                        ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
+                        ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+                    ],
+                ];
+            }
+        }
+
+        // 2. Quick-reply: customer clicked "اطلب الآن" -> seed order_draft if orders enabled
+        if (preg_match('/^ORDER_ITEM:(\d+)$/', $rawTrim, $om)) {
+            $item = CatalogItem::where('company_id', $company->id)->find((int) $om[1]);
+            if ($item && $company->hasModule('orders')) {
+                if (!$item->isInStock()) {
+                    return $this->buildOutOfStockAlternativesReply($company, $item);
+                }
+
+                $contextData['active_catalog_item_id'] = $item->id;
+                $draft = $this->makeFreshOrderDraft($conversation, $channelContext);
+                $draft['cart'] = [$this->buildCartItemEntry(
+                    $item,
+                    1,
+                    null,
+                    $contextData['active_instagram_post_id'] ?? ($channelContext['instagram_post_id'] ?? null),
+                    $contextData['active_instagram_media_id'] ?? ($channelContext['instagram_media_id'] ?? null)
+                )];
+                $this->syncCartDraftState($draft, $company);
+
+                $variants = is_array($item->variants) ? $item->variants : [];
+                $variantList = array_filter([
+                    !empty($variants['colors']) ? 'الألوان: ' . implode('، ', (array) $variants['colors']) : null,
+                    !empty($variants['sizes']) ? 'المقاسات: ' . implode('، ', (array) $variants['sizes']) : null,
+                ]);
+                if (!empty($variantList)) {
+                    $draft['last_asked'] = 'variant_choice';
+                    $draft['pending_variant_item_id'] = $item->id;
+                    $contextData['order_draft'] = $draft;
+                    $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+                    return [
+                        'reply' => "رائع! اخترت **{$item->name}** 🛍️\n"
+                            . "• الخيارات المتوفرة — " . implode(' | ', $variantList) . "\n\n"
+                            . "يرجى إرسال **اللون / المقاس المطلوب** (أو اكتب أي خيار مع اسمك وعنوان التوصيل، ويمكنك قول «أضف [منتج]» لإضافة أصناف أخرى):",
+                        'conversation_state' => 'ordering',
+                        'intent' => 'order_selecting_variant',
+                    ];
+                }
+
+                $orderConfig = OrderSettings::forCompany($company);
+                $missingRequired = array_values(array_filter(
+                    $orderConfig['fields'],
+                    fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+                ));
+                $nextField = $missingRequired[0] ?? ['key' => 'address', 'label' => 'العنوان أو حي التوصيل', 'prompt' => ''];
+                $draft['last_asked'] = $nextField['key'];
+                $contextData['order_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+                return [
+                    'reply' => "تم اختيار **{$item->name}** في سلة طلبك! 🛒\nيرجى تزويدي بـ **{$nextField['label']}** للمتابعة (أو أرسل «أضف [اسم المنتج]» لإضافة صنف آخر).",
+                    'conversation_state' => 'ordering',
+                    'intent' => 'order_collecting',
+                ];
+            }
+        }
+
+        // 3. Screenshot / Visual Product Search on Instagram or Stores
+        if ($mediaAttachment !== null && ($mediaAttachment['purpose'] ?? '') === 'product_inquiry') {
+            $visionItem = $this->matchCatalogItemFromImage($company, $mediaAttachment);
+            if ($visionItem) {
+                $contextData['active_catalog_item_id'] = $visionItem->id;
+                $conversation->update(['context_data' => $contextData]);
+                return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $visionItem, true, '📸 تعرّفنا على هذا المنتج من الصورة:');
+            }
+        }
+
+        // 4. Linked Post Comment, Story Reply, Share, or follow-up inquiry referencing active catalog item
+        $activeItemId = $channelContext['catalog_item_id'] ?? $contextData['active_catalog_item_id'] ?? null;
+        $isDirectSource = in_array(($channelContext['source'] ?? ''), ['instagram_comment', 'instagram_story_reply', 'instagram_share'], true);
+        $isPriceOrStockQuery = (bool) preg_match('/(بكم|كم\s*(?:ال)?سعر|السعر|سعر|تفاصيل|متوفر|باقي|كم\s*باقي|الوان|ألوان|مقاس|مقاسات|عرض|معلومات|هذا\s*المنتج|هذا\s*الصنف)/u', $normMsg);
+
+        if ($activeItemId && ($isDirectSource || ($isPriceOrStockQuery && !$this->isOrderTriggerMessage($normMsg)))) {
+            $item = CatalogItem::where('company_id', $company->id)->find((int) $activeItemId);
+            if ($item) {
+                return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, $channel === 'instagram');
+            }
+        }
+
+        // 5. Explicit product name mention + price/availability/variants question without order intent
+        if ($isPriceOrStockQuery && !$this->isOrderTriggerMessage($normMsg)) {
+            $items = CatalogItem::where('company_id', $company->id)->get();
+            foreach ($items->sortByDesc(fn (CatalogItem $it) => mb_strlen($this->normalizeArabic($it->name))) as $item) {
+                $normName = $this->normalizeArabic($item->name);
+                if ($normName !== '' && mb_strpos($normMsg, $normName) !== false) {
+                    $contextData['active_catalog_item_id'] = $item->id;
+                    $conversation->update(['context_data' => $contextData]);
+                    return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, $channel === 'instagram');
+                }
+            }
+        }
+
+        // 6. Storefront link or full-catalog Carousel browsing (when no active order draft, or explicit browse)
+        $wantsStoreLinkOrCatalog = (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم\s*منتجات|ايش\s*عندكم\s*منتجات|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات)/ui', $normMsg);
+        if ($wantsStoreLinkOrCatalog && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
+            return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false);
+        }
+
+        return null;
+    }
+
+    protected function isOrderTriggerMessage(string $normMsg): bool
+    {
+        return (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|place order|i want to order)/ui', $normMsg);
+    }
+
+    protected function buildOutOfStockAlternativesReply(Company $company, CatalogItem $item): array
+    {
+        $alternatives = CatalogItem::where('company_id', $company->id)
+            ->where('id', '!=', $item->id)
+            ->where('is_available', true)
+            ->where(function ($q) {
+                $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0);
+            })
+            ->when($item->category, fn ($q) => $q->where('category', $item->category))
+            ->limit(3)
+            ->get();
+
+        $msg = "نعتذر منك، منتج **{$item->name}** نفدت كميته حالياً 😔.";
+        if ($alternatives->isNotEmpty()) {
+            $lines = $alternatives->map(function (CatalogItem $alt) {
+                $p = rtrim(rtrim(number_format((float) $alt->price, 2, '.', ''), '0'), '.');
+                return "• **{$alt->name}** — {$p} {$alt->currency}";
+            })->implode("\n");
+            $msg .= "\n\n✨ إليك بدائل متوفرة حالياً قد تناسبك:\n{$lines}\n\nأرسل اسم المنتج الذي يناسبك أو اكتب «أبغى أطلب» وسنجهزه لك!";
+        }
+
+        return [
+            'reply' => $msg,
+            'conversation_state' => 'browsing',
+            'intent' => 'catalog_out_of_stock',
+        ];
+    }
+
+    protected function buildCatalogItemDetailsReply(
+        Company $company,
+        Conversation $conversation,
+        array $contextData,
+        CatalogItem $item,
+        bool $attachCard = false,
+        ?string $leadIn = null
+    ): array {
+        if (!$item->isInStock()) {
+            return $this->buildOutOfStockAlternativesReply($company, $item);
+        }
+
+        $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
+        $lines = [];
+        if ($leadIn) {
+            $lines[] = $leadIn;
+        }
+        $lines[] = "🛍️ **{$item->name}**";
+        $lines[] = "• السعر: **{$price} {$item->currency}**";
+        if ($item->stock_quantity !== null) {
+            $lines[] = "• المتوفر بالمخزون: **{$item->stock_quantity} قطعة**";
+        } else {
+            $lines[] = "• الحالة: **متوفر للطلب الآن ✅**";
+        }
+        if (is_array($item->variants)) {
+            if (!empty($item->variants['colors'])) {
+                $lines[] = '• الألوان المتاحة: ' . implode('، ', (array) $item->variants['colors']);
+            }
+            if (!empty($item->variants['sizes'])) {
+                $lines[] = '• المقاسات المتاحة: ' . implode('، ', (array) $item->variants['sizes']);
+            }
+        }
+        if (is_array($item->extra_fields) && !empty($item->extra_fields)) {
+            $customLabels = [];
+            foreach (\App\Support\CatalogSettings::customFields($company) as $cf) {
+                $customLabels[$cf['key']] = $cf['label'];
+            }
+            foreach ($item->extra_fields as $ek => $ev) {
+                if (trim((string) $ev) !== '') {
+                    $elbl = $customLabels[$ek] ?? $ek;
+                    $lines[] = "• {$elbl}: {$ev}";
+                }
+            }
+        }
+        if ($item->description) {
+            $lines[] = "• الوصف: {$item->description}";
+        }
+        $lines[] = "\nللشراء المباشر أرسل **أبغى أطلب {$item->name}** مع اسمك وعنوان التوصيل.";
+
+        $contextData['active_catalog_item_id'] = $item->id;
+        $conversation->update(['context_data' => $contextData]);
+
+        return [
+            'reply' => implode("\n", $lines),
+            'conversation_state' => 'browsing',
+            'intent' => 'catalog_product_info',
+            'instagram_product_card_item_id' => $attachCard ? $item->id : null,
+        ];
+    }
+
+    protected function matchCatalogItemFromImage(Company $company, array $mediaAttachment): ?CatalogItem
+    {
+        $items = CatalogItem::where('company_id', $company->id)->orderBy('sort_order')->limit(40)->get();
+        if ($items->isEmpty()) {
+            return null;
+        }
+
+        $geminiKey = trim((string) ($company->settings['gemini_api_key'] ?? env('GEMINI_API_KEY', '')));
+        if ($geminiKey === '') {
+            return null;
+        }
+
+        $base64 = $mediaAttachment['base64'] ?? null;
+        $mime = $mediaAttachment['mime'] ?? 'image/jpeg';
+        if (empty($base64) && !empty($mediaAttachment['path']) && Storage::disk('local')->exists($mediaAttachment['path'])) {
+            $base64 = base64_encode((string) Storage::disk('local')->get($mediaAttachment['path']));
+        }
+        if (empty($base64)) {
+            return null;
+        }
+
+        $catalogList = $items->map(fn (CatalogItem $it) => "ID={$it->id}: {$it->name} ({$it->category}) - {$it->description}")->implode("\n");
+        $prompt = "انظر إلى صورة المنتج المرفقة وطابقها مع أقرب منتج في قائمة المتجر التالية.\n"
+            . "أجب بـ JSON فقط بالشكل: {\"catalog_item_id\": <number|null>}\n\n"
+            . $catalogList;
+
+        try {
+            $resp = Http::timeout(15)->post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={$geminiKey}",
+                [
+                    'contents' => [[
+                        'parts' => [
+                            ['text' => $prompt],
+                            ['inline_data' => ['mime_type' => $mime, 'data' => $base64]],
+                        ],
+                    ]],
+                    'generationConfig' => ['temperature' => 0.1, 'maxOutputTokens' => 80],
+                ]
+            );
+            if ($resp->successful()) {
+                $rawText = (string) data_get($resp->json(), 'candidates.0.content.parts.0.text', '');
+                if (preg_match('/\{[^}]*\}/u', $rawText, $jm)) {
+                    $decoded = json_decode($jm[0], true);
+                    $id = (int) ($decoded['catalog_item_id'] ?? 0);
+                    if ($id > 0) {
+                        return $items->firstWhere('id', $id);
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Gemini product vision match failed: ' . $e->getMessage());
+        }
+
+        return null;
     }
 
     /**
@@ -1999,11 +3107,334 @@ class AiChatService
      *
      * @return array{reply: string, conversation_state: string, intent: string}|null
      */
+    protected function formatPriceNumber(float $price): string
+    {
+        return rtrim(rtrim(number_format($price, 2, '.', ''), '0'), '.');
+    }
+
+    protected function buildStorefrontUrl(Company $company): ?string
+    {
+        $slug = trim((string) ($company->slug ?? ''));
+        if ($slug === '') {
+            return null;
+        }
+        $base = rtrim((string) env('FRONTEND_URL', url('/')), '/');
+        return "{$base}/store/{$slug}";
+    }
+
+    protected function makeFreshOrderDraft(Conversation $conversation, ?array $channelContext = null, string $channel = 'whatsapp'): array
+    {
+        $ctx = is_array($conversation->context_data) ? $conversation->context_data : [];
+        return [
+            'values' => [],
+            'cart' => [],
+            'name' => $this->resolveKnownCustomerName($conversation),
+            'items' => null,
+            'address' => null,
+            'last_asked' => null,
+            'asked_overview' => false,
+            'missed_turns' => 0,
+            'source' => $channelContext['source'] ?? $channel,
+            'instagram_post_id' => $channelContext['instagram_post_id'] ?? ($ctx['active_instagram_post_id'] ?? null),
+            'instagram_media_id' => $channelContext['instagram_media_id'] ?? ($ctx['active_instagram_media_id'] ?? null),
+            'updated_at' => Carbon::now()->toIso8601String(),
+        ];
+    }
+
+    protected function buildCartItemEntry(
+        CatalogItem $item,
+        int $qty = 1,
+        ?string $variantChoice = null,
+        ?int $postId = null,
+        ?string $mediaId = null
+    ): array {
+        $qty = max(1, $qty);
+        $unitPrice = round((float) $item->price, 2);
+        return [
+            'catalog_item_id' => $item->id,
+            'name' => $item->name,
+            'sku' => $item->sku,
+            'category' => $item->category,
+            'unit_price' => $unitPrice,
+            'quantity' => $qty,
+            'subtotal' => round($unitPrice * $qty, 2),
+            'variant_choice' => $variantChoice ? trim($variantChoice) : null,
+            'currency' => $item->currency ?: 'ر.س',
+            'instagram_post_id' => $postId,
+            'instagram_media_id' => $mediaId,
+        ];
+    }
+
+    protected function upsertCartItems(array $cart, array $newEntries): array
+    {
+        foreach ($newEntries as $entry) {
+            if (!is_array($entry) || empty($entry['catalog_item_id'])) {
+                continue;
+            }
+            $merged = false;
+            $newVar = mb_strtolower(trim((string) ($entry['variant_choice'] ?? '')));
+            foreach ($cart as $idx => $existing) {
+                if ((int) ($existing['catalog_item_id'] ?? 0) === (int) $entry['catalog_item_id']) {
+                    $exVar = mb_strtolower(trim((string) ($existing['variant_choice'] ?? '')));
+                    if ($exVar === $newVar || ($exVar === '' && $newVar !== '')) {
+                        $cart[$idx]['quantity'] = max(1, (int) $existing['quantity'] + (int) ($entry['quantity'] ?? 1));
+                        if ($exVar === '' && $newVar !== '') {
+                            $cart[$idx]['variant_choice'] = $entry['variant_choice'];
+                        }
+                        if (empty($cart[$idx]['instagram_post_id']) && !empty($entry['instagram_post_id'])) {
+                            $cart[$idx]['instagram_post_id'] = $entry['instagram_post_id'];
+                            $cart[$idx]['instagram_media_id'] = $entry['instagram_media_id'] ?? null;
+                        }
+                        $cart[$idx]['subtotal'] = round((float) $cart[$idx]['unit_price'] * (int) $cart[$idx]['quantity'], 2);
+                        $merged = true;
+                        break;
+                    }
+                }
+            }
+            if (!$merged) {
+                $cart[] = $entry;
+            }
+        }
+        return array_values($cart);
+    }
+
+    protected function syncCartDraftState(array &$draft, Company $company): void
+    {
+        $cart = is_array($draft['cart'] ?? null) ? array_values($draft['cart']) : [];
+        if (empty($cart)) {
+            $draft['catalog_item_id'] = null;
+            $draft['quantity'] = 1;
+            return;
+        }
+
+        $parts = [];
+        $totalQty = 0;
+        foreach ($cart as $ci) {
+            $varNote = !empty($ci['variant_choice']) ? " ({$ci['variant_choice']})" : '';
+            $q = max(1, (int) ($ci['quantity'] ?? 1));
+            $parts[] = "{$ci['name']}{$varNote} × {$q}";
+            $totalQty += $q;
+        }
+
+        $summary = implode(' + ', $parts);
+        $draft['values']['items'] = $summary;
+        $draft['items'] = $summary;
+        $draft['catalog_item_id'] = (int) ($cart[0]['catalog_item_id'] ?? 0) ?: null;
+        $draft['quantity'] = $totalQty;
+        $draft['variant_choice'] = $cart[0]['variant_choice'] ?? ($draft['variant_choice'] ?? null);
+        if (empty($draft['instagram_post_id']) && !empty($cart[0]['instagram_post_id'])) {
+            $draft['instagram_post_id'] = $cart[0]['instagram_post_id'];
+            $draft['instagram_media_id'] = $cart[0]['instagram_media_id'] ?? null;
+        }
+    }
+
+    /**
+     * Extract all matching catalog items, quantities, SKUs, and inline variants from customer message.
+     *
+     * @return array{items: array<int, array>, out_of_stock: CatalogItem[], matched_any: bool}
+     */
+    protected function parseCatalogCartItemsFromText(
+        Company $company,
+        string $text,
+        ?int $postId = null,
+        ?string $mediaId = null
+    ): array {
+        if (!$company->hasModule('catalog') || trim($text) === '') {
+            return ['items' => [], 'out_of_stock' => [], 'matched_any' => false];
+        }
+
+        $allItems = CatalogItem::where('company_id', $company->id)->get();
+        if ($allItems->isEmpty()) {
+            return ['items' => [], 'out_of_stock' => [], 'matched_any' => false];
+        }
+
+        $ascii = strtr($text, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9']);
+        $normText = $this->normalizeArabic($ascii);
+        $lowerRaw = mb_strtolower($ascii);
+
+        $sorted = $allItems->sortByDesc(fn (CatalogItem $it) => mb_strlen($this->normalizeArabic((string) $it->name)));
+        $workingNorm = $normText;
+        $matchedEntries = [];
+        $outOfStock = [];
+
+        foreach ($sorted as $item) {
+            $normName = trim($this->normalizeArabic((string) $item->name));
+            $skuLower = trim(mb_strtolower((string) ($item->sku ?? '')));
+            $matchedName = $normName !== '' && mb_strlen($normName) >= 3 && mb_strpos($workingNorm, $normName) !== false;
+            $matchedSku = $skuLower !== '' && mb_strlen($skuLower) >= 3 && (bool) preg_match('/\b' . preg_quote($skuLower, '/') . '\b/iu', $lowerRaw);
+
+            if (!$matchedName && !$matchedSku) {
+                continue;
+            }
+
+            $qty = 1;
+            if ($matchedName) {
+                $escaped = preg_quote($normName, '/');
+                if (preg_match('/(\d{1,3})\s*(?:x|×|حبه|حبات|علبه|علب|قطعه|قطع|كوب|أكواب|اكواب|بوكس|عدد)?\s*' . $escaped . '/u', $workingNorm, $m)) {
+                    $qty = max(1, (int) $m[1]);
+                } elseif (preg_match('/' . $escaped . '\s*(?:عدد|كميه|x|×|:)?\s*(\d{1,3})/u', $workingNorm, $m)) {
+                    $qty = max(1, (int) $m[1]);
+                }
+                $workingNorm = str_replace($normName, ' ', $workingNorm);
+            } elseif ($matchedSku) {
+                $escSku = preg_quote($skuLower, '/');
+                if (preg_match('/(\d{1,3})\s*(?:x|×)?\s*' . $escSku . '\b/iu', $lowerRaw, $m)) {
+                    $qty = max(1, (int) $m[1]);
+                } elseif (preg_match('/\b' . $escSku . '\s*(?:x|×|عدد)?\s*(\d{1,3})/iu', $lowerRaw, $m)) {
+                    $qty = max(1, (int) $m[1]);
+                }
+            }
+
+            if (!$item->isInStock()) {
+                $outOfStock[] = $item;
+                continue;
+            }
+
+            $variantChoice = null;
+            $variants = is_array($item->variants) ? $item->variants : [];
+            $chosenParts = [];
+            foreach (array_merge((array) ($variants['colors'] ?? []), (array) ($variants['sizes'] ?? [])) as $opt) {
+                $optStr = trim((string) $opt);
+                if ($optStr !== '' && mb_strpos($normMsgCheck = $normText, $this->normalizeArabic($optStr)) !== false) {
+                    $chosenParts[] = $optStr;
+                }
+            }
+            if (!empty($chosenParts)) {
+                $variantChoice = implode(' - ', array_unique($chosenParts));
+            }
+
+            $matchedEntries[] = $this->buildCartItemEntry($item, $qty, $variantChoice, $postId, $mediaId);
+        }
+
+        return [
+            'items' => $matchedEntries,
+            'out_of_stock' => $outOfStock,
+            'matched_any' => !empty($matchedEntries) || !empty($outOfStock),
+        ];
+    }
+
+    protected function formatCartSummaryBlock(array $cart, string $defaultCurrency = 'ر.س'): string
+    {
+        if (empty($cart)) {
+            return 'السلة فارغة حالياً.';
+        }
+        $total = 0.0;
+        $currency = $defaultCurrency;
+        $lines = ['🛒 **ملخص سلتك الحالية:**'];
+        foreach ($cart as $idx => $ci) {
+            $num = $idx + 1;
+            $qty = max(1, (int) ($ci['quantity'] ?? 1));
+            $sub = round((float) ($ci['subtotal'] ?? ((float) $ci['unit_price'] * $qty)), 2);
+            $currency = (string) ($ci['currency'] ?? $currency);
+            $varNote = !empty($ci['variant_choice']) ? " ({$ci['variant_choice']})" : '';
+            $lines[] = "{$num}. **{$ci['name']}**{$varNote} × {$qty} = **" . $this->formatPriceNumber($sub) . " {$currency}**";
+            $total += $sub;
+        }
+        $lines[] = "💰 **الإجمالي:** **" . $this->formatPriceNumber(round($total, 2)) . " {$currency}**";
+        return implode("\n", $lines);
+    }
+
+    protected function findCrossSellRecommendations(Company $company, array $cart, int $limit = 2): Collection
+    {
+        $inCartIds = array_values(array_filter(array_map(fn ($ci) => (int) ($ci['catalog_item_id'] ?? 0), $cart)));
+        $inCartCategories = array_values(array_unique(array_filter(array_map(fn ($ci) => trim((string) ($ci['category'] ?? '')), $cart))));
+
+        $candidates = CatalogItem::where('company_id', $company->id)
+            ->where('is_available', true)
+            ->where(function ($q) {
+                $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0);
+            })
+            ->when(!empty($inCartIds), fn ($q) => $q->whereNotIn('id', $inCartIds))
+            ->orderBy('sort_order')
+            ->get();
+
+        if ($candidates->isEmpty()) {
+            return collect();
+        }
+
+        // Prioritize complementary items from other categories first (e.g. coasters/trays/candles with mugs)
+        $complementary = $candidates->filter(fn (CatalogItem $it) => !empty($it->category) && !in_array($it->category, $inCartCategories, true));
+        $rest = $candidates->reject(fn (CatalogItem $it) => $complementary->contains('id', $it->id));
+
+        return $complementary->concat($rest)->take($limit)->values();
+    }
+
+    protected function buildCatalogBrowseResponse(Company $company, string $normMsg, string $channel, bool $inCart): array
+    {
+        $all = CatalogItem::where('company_id', $company->id)
+            ->where('is_available', true)
+            ->where(function ($q) {
+                $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0);
+            })
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        if ($all->isEmpty()) {
+            return [
+                'reply' => "لا توجد منتجات متوفرة في كتالوج **{$company->name}** حالياً.",
+                'conversation_state' => $inCart ? 'ordering' : 'browsing',
+                'intent' => 'catalog_empty',
+            ];
+        }
+
+        // Filter by category keyword if mentioned
+        $filtered = $all->filter(function (CatalogItem $it) use ($normMsg) {
+            $catNorm = $this->normalizeArabic((string) ($it->category ?? ''));
+            return $catNorm !== '' && mb_strlen($catNorm) >= 3 && (
+                str_contains($normMsg, $catNorm)
+                || (str_contains($normMsg, 'اكواب') && str_contains($catNorm, 'اكواب'))
+                || (str_contains($normMsg, 'مقتنيات') && str_contains($catNorm, 'مقتنيات'))
+            );
+        });
+        $list = ($filtered->isNotEmpty() ? $filtered : $all)->take(10)->values();
+
+        $lines = [$inCart ? "🛍️ **أضف منتجاً آخر لسلتك من منتجات {$company->name}:**" : "🛍️ **منتجات {$company->name} المتوفرة حالياً:**"];
+        foreach ($list as $idx => $it) {
+            $p = $this->formatPriceNumber((float) $it->price);
+            $skuTag = $it->sku ? " (`{$it->sku}`)" : '';
+            $lines[] = ($idx + 1) . ". **{$it->name}**{$skuTag} — **{$p} {$it->currency}**";
+        }
+        $storeUrl = $this->buildStorefrontUrl($company);
+        if ($storeUrl) {
+            $lines[] = "\n🌐 **لتصفح جميع الصور وإضافة عدة منتجات للسلة بسهولة:**\n{$storeUrl}";
+        }
+        $lines[] = $inCart
+            ? "\nأرسل **«أضف [اسم المنتج]»** لإضافته للسلة، أو **«إتمام الطلب»** للمتابعة."
+            : "\nلطلب منتج أو أكثر أرسل مثلاً: **أبغى 2 {$list->first()->name}** (أو افتح رابط المتجر أعلاه).";
+
+        $quickReplies = $inCart
+            ? [
+                ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
+                ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+                ['title' => 'تواصل مع موظف', 'payload' => 'HUMAN_HANDOFF'],
+            ]
+            : [
+                ['title' => 'اطلب الآن 🛒', 'payload' => "ORDER_ITEM:{$list->first()->id}"],
+                ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+                ['title' => 'تواصل مع موظف', 'payload' => 'HUMAN_HANDOFF'],
+            ];
+
+        return [
+            'reply' => implode("\n", $lines),
+            'conversation_state' => $inCart ? 'ordering' : 'browsing',
+            'intent' => 'catalog_browse',
+            'instagram_carousel_item_ids' => $channel === 'instagram' ? $list->pluck('id')->all() : null,
+            'instagram_quick_replies' => $channel === 'instagram' ? $quickReplies : null,
+        ];
+    }
+
+    /**
+     * Coordinate automated multi-item cart, OrderSettings collection, cross-sell & order status tracking.
+     *
+     * @return array{reply: string, conversation_state: string, intent: string}|null
+     */
     protected function handleOrderFlowIfActive(
         Company $company,
         Conversation $conversation,
         string $incomingMessage,
-        string $channel
+        string $channel,
+        ?array $channelContext = null
     ): ?array {
         $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
         $hasDraft = $this->expireModuleDraftIfStale($conversation, $contextData, 'order_draft');
@@ -2016,21 +3447,13 @@ class AiChatService
         $normMsg = $this->normalizeArabic($incomingMessage);
         $rawTrim = trim($incomingMessage);
 
+        // 1. Order status tracking
         $hasOrderCode = (bool) preg_match('/\b(ORD-[A-Z0-9-]+)\b/i', $rawTrim, $codeMatch);
         $isTrackQuery = $hasOrderCode || (bool) preg_match('/(وين طلبي|حالة طلبي|تتبع الطلب|تتبع طلبي|طلبي وين|وش صار بطلبي|order status|track order)/ui', $normMsg);
         if ($isTrackQuery && !$hasDraft) {
-            $latestOrder = null;
-            if ($hasOrderCode) {
-                $latestOrder = Order::where('company_id', $company->id)
-                    ->whereRaw('UPPER(order_code) = ?', [strtoupper($codeMatch[1])])
-                    ->first();
-            }
-            if (!$latestOrder && !$hasOrderCode) {
-                $latestOrder = Order::where('company_id', $company->id)
-                    ->where('customer_phone', $conversation->customer_phone)
-                    ->latest('id')
-                    ->first();
-            }
+            $latestOrder = $hasOrderCode
+                ? Order::where('company_id', $company->id)->whereRaw('UPPER(order_code) = ?', [strtoupper($codeMatch[1])])->first()
+                : Order::where('company_id', $company->id)->where('customer_phone', $conversation->customer_phone)->latest('id')->first();
 
             if (!$latestOrder) {
                 return [
@@ -2040,49 +3463,54 @@ class AiChatService
                 ];
             }
 
+            $storeLines = [];
+            if (is_array($latestOrder->line_items) && !empty($latestOrder->line_items)) {
+                foreach ($latestOrder->line_items as $li) {
+                    $varNote = !empty($li['variant_choice']) ? " ({$li['variant_choice']})" : '';
+                    $storeLines[] = "  - {$li['name']}{$varNote} × {$li['quantity']}";
+                }
+            }
+
             return [
                 'reply' => "📦 **تفاصيل طلبك لدى {$company->name}:**\n"
                     . "• رقم الطلب: **{$latestOrder->order_code}**\n"
                     . "• الحالة: **{$latestOrder->statusLabelArabic()}**\n"
-                    . "• المنتجات: {$latestOrder->items_summary}"
+                    . (!empty($storeLines) ? "• الأصناف:\n" . implode("\n", $storeLines) : "• المنتجات: {$latestOrder->items_summary}")
                     . ($latestOrder->estimated_total !== null ? "\n• الإجمالي التقديري: **{$latestOrder->estimated_total}**" : '')
-                    . ($latestOrder->delivery_address ? "\n• العنوان: {$latestOrder->delivery_address}" : ''),
+                    . ($latestOrder->delivery_address ? "\n• الاستلام / العنوان: {$latestOrder->delivery_address}" : ''),
                 'conversation_state' => 'browsing',
                 'intent' => 'order_tracking',
             ];
         }
 
-        $matchedCatalogItem = null;
-        if (!$hasDraft && $company->hasModule('catalog')) {
-            $catalogItems = CatalogItem::where('company_id', $company->id)
-                ->where('is_available', true)
-                ->get(['id', 'name']);
-            foreach ($catalogItems as $ci) {
-                $ciNorm = $this->normalizeArabic((string) $ci->name);
-                if ($ciNorm !== '' && mb_strlen($ciNorm) >= 3 && str_contains($normMsg, $ciNorm)) {
-                    $matchedCatalogItem = $ci;
-                    break;
-                }
-            }
-        }
+        // Pre-parse any catalog items mentioned in this message
+        $postIdCtx = $channelContext['instagram_post_id'] ?? ($contextData['active_instagram_post_id'] ?? null);
+        $mediaIdCtx = $channelContext['instagram_media_id'] ?? ($contextData['active_instagram_media_id'] ?? null);
+        $parsedCart = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx);
 
-        $isOrderVerb = (bool) preg_match('/(ابغي|ابغا|ابي|اريد|بغيت|باخذ|اخذ|اختار|اخترت|اطلب|اشتري|احجز|سجل|توصيل|استلام|order|buy|purchase)/ui', $normMsg);
         $isExplicitOrderPhrase = (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|ممكن اطلب|ابغا هذا|ابغي هذا|ابي هذا|باخذ هذا|بغيت هذا|اخترت هذا|ابغا اطلبه|ابغي اطلبه|ابي اطلبه|place order|i want to order|order this|buy this)/ui', $normMsg);
+        $isOrderVerb = (bool) preg_match('/(ابغي|ابغا|ابي|اريد|بغيت|باخذ|اخذ|اختار|اخترت|اطلب|اشتري|احجز|سجل|توصيل|استلام|اضف|اضافه|order|buy|purchase)/ui', $normMsg);
         $isOrderQuestion = (bool) preg_match('/^(?:كم|وين|اين|هل|ما\s*هي|ماهي|ايش|وش)\b|[?؟]$/u', $normMsg);
-        $isProductSelectionTrigger = $matchedCatalogItem !== null && $isOrderVerb && !$isOrderQuestion;
-        $isOrderTrigger = $isExplicitOrderPhrase || $isProductSelectionTrigger;
+        $isProductSelectionTrigger = !empty($parsedCart['items']) && $isOrderVerb && !$isOrderQuestion;
+        $isCartShortcut = in_array($rawTrim, ['ADD_ANOTHER_ITEM', 'VIEW_CART', 'CHECKOUT_CART', 'CLEAR_CART'], true)
+            || (bool) preg_match('/^REMOVE_ITEM:(\d+)$/', $rawTrim);
+        $isOrderTrigger = $isExplicitOrderPhrase || $isProductSelectionTrigger || $isCartShortcut;
 
         if (!$hasDraft && !$isOrderTrigger) {
+            // If they tried ordering an out-of-stock product directly with order verb
+            if (!empty($parsedCart['out_of_stock']) && $isOrderVerb && !$isOrderQuestion) {
+                return $this->buildOutOfStockAlternativesReply($company, $parsedCart['out_of_stock'][0]);
+            }
             return null;
         }
 
-        if ($hasDraft && $this->isBookingAbandonmentMessage($normMsg, false)) {
+        if ($hasDraft && ($this->isBookingAbandonmentMessage($normMsg, false) || $rawTrim === 'CLEAR_CART' || (bool) preg_match('/^(تفريغ السله|امسح السله|الغاء السله|clear cart)$/ui', $normMsg))) {
             unset($contextData['order_draft']);
             $contextData['last_intent'] = 'order_cancelled';
             $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
 
             return [
-                'reply' => 'تم إلغاء تسجيل الطلب. كيف يمكنني مساعدتك الآن؟',
+                'reply' => 'تم إلغاء السلة وإلغاء تسجيل الطلب. كيف يمكنني مساعدتك الآن؟',
                 'conversation_state' => 'browsing',
                 'intent' => 'order_cancelled',
             ];
@@ -2094,32 +3522,170 @@ class AiChatService
         $welcomeMsg = $orderConfig['welcome_message'];
 
         $isFreshStart = !$hasDraft;
-        $draft = $hasDraft ? $contextData['order_draft'] : [
-            'values' => [],
-            'name' => $this->resolveKnownCustomerName($conversation),
-            'items' => null,
-            'address' => null,
-            'last_asked' => null,
-            'asked_overview' => false,
-            'missed_turns' => 0,
-            'updated_at' => Carbon::now()->toIso8601String(),
-        ];
+        $draft = $hasDraft ? $contextData['order_draft'] : $this->makeFreshOrderDraft($conversation, $channelContext, $channel);
 
         if (!isset($draft['values']) || !is_array($draft['values'])) {
             $draft['values'] = [];
+        }
+        if (!isset($draft['cart']) || !is_array($draft['cart'])) {
+            $draft['cart'] = [];
         }
         foreach (['items' => 'items', 'customer_name' => 'name', 'address' => 'address'] as $valKey => $legacyKey) {
             if (empty($draft['values'][$valKey]) && !empty($draft[$legacyKey])) {
                 $draft['values'][$valKey] = trim((string) $draft[$legacyKey]);
             }
         }
-        if ($matchedCatalogItem !== null && empty($draft['values']['items'])) {
-            $draft['values']['items'] = $matchedCatalogItem->name;
-            $draft['catalog_item_id'] = $matchedCatalogItem->id;
+        // Backfill cart if a legacy draft had catalog_item_id without cart[]
+        if (empty($draft['cart']) && !empty($draft['catalog_item_id'])) {
+            $legacyItem = CatalogItem::where('company_id', $company->id)->find((int) $draft['catalog_item_id']);
+            if ($legacyItem) {
+                $draft['cart'] = [$this->buildCartItemEntry(
+                    $legacyItem,
+                    max(1, (int) ($draft['quantity'] ?? 1)),
+                    $draft['variant_choice'] ?? null,
+                    $draft['instagram_post_id'] ?? null,
+                    $draft['instagram_media_id'] ?? null
+                )];
+            }
         }
 
-        $captured = false;
-        if (!$isOrderTrigger && $this->isBookingInterruptMessage($rawTrim, $normMsg) && $hasDraft) {
+        // Cart utility actions during active draft
+        if ($hasDraft && ($rawTrim === 'ADD_ANOTHER_ITEM' || (bool) preg_match('/^(اضافه منتج اخر|منتج اخر|ابغي اضيف منتج|ابغا اضيف منتج|اضف منتج|تصفح المنتجات)$/ui', $normMsg))) {
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['order_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+            return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, true);
+        }
+
+        if ($rawTrim === 'VIEW_CART' || (bool) preg_match('/^(عرض السله|السله|وش في سلتي|محتويات السله|فحص السله|view cart)$/ui', $normMsg)) {
+            if (empty($draft['cart'])) {
+                return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false);
+            }
+            $this->syncCartDraftState($draft, $company);
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['order_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+            $cartBlock = $this->formatCartSummaryBlock($draft['cart']);
+            $crossSell = $this->findCrossSellRecommendations($company, $draft['cart'], 2);
+            $lines = [$cartBlock];
+            if ($crossSell->isNotEmpty()) {
+                $lines[] = "\n✨ **مقترحات مكملة لطلبك:**";
+                foreach ($crossSell as $rec) {
+                    $lines[] = "• **{$rec->name}** — " . $this->formatPriceNumber((float) $rec->price) . " {$rec->currency}";
+                }
+            }
+            $lines[] = "\nأرسل **«إتمام الطلب»** للمتابعة، أو **«أضف [اسم المنتج]»** لإضافة صنف، أو **«حذف [اسم المنتج]»** للتعديل.";
+
+            return [
+                'reply' => implode("\n", $lines),
+                'conversation_state' => 'ordering',
+                'intent' => 'order_cart_viewed',
+                'instagram_quick_replies' => $channel === 'instagram' ? [
+                    ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
+                    ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
+                    ['title' => 'تفريغ السلة', 'payload' => 'CLEAR_CART'],
+                ] : null,
+            ];
+        }
+
+        // Remove item from cart by quick-reply or command ("حذف كوب سيراميك" / "شيل قاعدة رخام")
+        if ($hasDraft && (preg_match('/^REMOVE_ITEM:(\d+)$/', $rawTrim, $rmId) || preg_match('/^(?:احذف|حذف|شيل|ازل|ازاله)\s+(.+)$/ui', $normMsg, $rmText))) {
+            $removedName = null;
+            if (!empty($rmId[1])) {
+                $targetId = (int) $rmId[1];
+                $draft['cart'] = array_values(array_filter($draft['cart'], function ($ci) use ($targetId, &$removedName) {
+                    if ((int) $ci['catalog_item_id'] === $targetId && $removedName === null) {
+                        $removedName = $ci['name'];
+                        return false;
+                    }
+                    return true;
+                }));
+            } elseif (!empty($rmText[1])) {
+                $needle = trim($rmText[1]);
+                $draft['cart'] = array_values(array_filter($draft['cart'], function ($ci) use ($needle, &$removedName) {
+                    $cNorm = $this->normalizeArabic((string) $ci['name']);
+                    if ($removedName === null && (str_contains($cNorm, $needle) || str_contains($needle, $cNorm))) {
+                        $removedName = $ci['name'];
+                        return false;
+                    }
+                    return true;
+                }));
+            }
+
+            if ($removedName !== null) {
+                $this->syncCartDraftState($draft, $company);
+                if (empty($draft['cart'])) {
+                    unset($draft['values']['items'], $draft['items']);
+                }
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['order_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+                return [
+                    'reply' => "🗑️ تم حذف **{$removedName}** من سلتك.\n\n"
+                        . $this->formatCartSummaryBlock($draft['cart'])
+                        . "\n\nأرسل **«أضف [اسم المنتج]»** لإضافة منتج أو **«إتمام الطلب»** للمتابعة.",
+                    'conversation_state' => 'ordering',
+                    'intent' => 'order_cart_updated',
+                ];
+            }
+        }
+
+        // Mid-flow explicit add-to-cart text command ("أضف شمعة معطرة..." / "وكمان قاعدة رخام")
+        $isAddMoreCommand = $hasDraft && (bool) preg_match('/^(?:اضف|اضافه|وكمان|كمان|وزيد|زيد|بعد\s*ابغي|بعد\s*ابغا|معه|اضيف|بضيف)\b/ui', $normMsg);
+        if ($isAddMoreCommand) {
+            if (!empty($parsedCart['out_of_stock']) && empty($parsedCart['items'])) {
+                return $this->buildOutOfStockAlternativesReply($company, $parsedCart['out_of_stock'][0]);
+            }
+            if (!empty($parsedCart['items'])) {
+                $draft['cart'] = $this->upsertCartItems($draft['cart'], $parsedCart['items']);
+                $this->syncCartDraftState($draft, $company);
+                $draft['last_asked'] = null;
+                $draft['updated_at'] = Carbon::now()->toIso8601String();
+                $contextData['order_draft'] = $draft;
+                $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+                $addedNames = implode('، ', array_map(fn ($x) => "{$x['name']} × {$x['quantity']}", $parsedCart['items']));
+                $crossSell = $this->findCrossSellRecommendations($company, $draft['cart'], 2);
+                $missingReq = array_values(array_filter(
+                    $fields,
+                    fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+                ));
+
+                $lines = [
+                    "✅ تمت إضافة **{$addedNames}** إلى سلتك!",
+                    '',
+                    $this->formatCartSummaryBlock($draft['cart']),
+                ];
+                if ($crossSell->isNotEmpty()) {
+                    $rec = $crossSell->first();
+                    $lines[] = "\n✨ **اقتراح مكمل:** هل تود إضافة **{$rec->name}** (" . $this->formatPriceNumber((float) $rec->price) . " {$rec->currency})؟";
+                }
+                if (!empty($missingReq)) {
+                    $lines[] = "\nأرسل **«إتمام الطلب»** (أو اكتب **{$missingReq[0]['label']}**) للمتابعة، أو أضف منتجات أخرى بـ **«أضف [اسم المنتج]»**.";
+                } else {
+                    $lines[] = "\nأرسل **«إتمام الطلب»** لتأكيد الفاتورة فوراً، أو أضف صنفاً آخر.";
+                }
+
+                return [
+                    'reply' => implode("\n", $lines),
+                    'conversation_state' => 'ordering',
+                    'intent' => 'order_cart_updated',
+                    'instagram_quick_replies' => $channel === 'instagram' ? [
+                        ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
+                        ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
+                        ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+                    ] : null,
+                ];
+            }
+        }
+
+        // Handle customer explicitly signaling checkout completion after building cart
+        $isCheckoutProceed = $hasDraft && ($rawTrim === 'CHECKOUT_CART' || (bool) preg_match('/^(اتمام الطلب|تاكيد السله|كمل الطلب|خلاص|بس كذا|كفايه|لا شكرا|اعتمد|checkout)$/ui', $normMsg));
+
+        $captured = $isCheckoutProceed;
+        if (!$isOrderTrigger && !$isCheckoutProceed && !$isAddMoreCommand && $this->isBookingInterruptMessage($rawTrim, $normMsg) && $hasDraft) {
             $draft['missed_turns'] = ((int) ($draft['missed_turns'] ?? 0)) + 1;
             if ($draft['missed_turns'] >= 2 || (empty($draft['values']['items']) && empty($draft['values']['customer_name']))) {
                 unset($contextData['order_draft']);
@@ -2133,12 +3699,25 @@ class AiChatService
             return null;
         }
 
-        // 1. Parse labeled lines ("الاسم: ...", "الطلب: ...", "طريقة الاستلام: ...", etc.)
+        // Seed cart from fresh multi-item or single-item trigger message
+        if ($isFreshStart && !empty($parsedCart['items'])) {
+            $draft['cart'] = $this->upsertCartItems($draft['cart'], $parsedCart['items']);
+            $this->syncCartDraftState($draft, $company);
+            $captured = true;
+        }
+
+        // 1. Parse labeled lines AND capture an unlabeled leading variant/field line when mixed with labeled lines
+        $nonLabeledLines = [];
         foreach (preg_split('/\r?\n/u', $rawTrim) ?: [] as $line) {
-            if (!str_contains($line, ':')) {
+            $lineTrim = trim($line);
+            if ($lineTrim === '') {
                 continue;
             }
-            [$k, $v] = array_pad(explode(':', $line, 2), 2, '');
+            if (!str_contains($lineTrim, ':')) {
+                $nonLabeledLines[] = $lineTrim;
+                continue;
+            }
+            [$k, $v] = array_pad(explode(':', $lineTrim, 2), 2, '');
             $nk = $this->normalizeArabic($k);
             $val = trim($v);
             if ($val === '') {
@@ -2179,9 +3758,33 @@ class AiChatService
                 $draft['values']['notes'] = $val;
                 $captured = true;
             }
+
+            if (($matchedFieldKey === 'items' || preg_match('/(طلب|الطلب|منتج|صنف|تفاصيل|كمي)/u', $nk))) {
+                $labeledParsed = $this->parseCatalogCartItemsFromText($company, $val, $postIdCtx, $mediaIdCtx);
+                if (!empty($labeledParsed['out_of_stock']) && empty($labeledParsed['items'])) {
+                    return $this->buildOutOfStockAlternativesReply($company, $labeledParsed['out_of_stock'][0]);
+                }
+                if (!empty($labeledParsed['items'])) {
+                    $draft['cart'] = $labeledParsed['items'];
+                    $this->syncCartDraftState($draft, $company);
+                }
+            }
         }
 
-        // 2. Single-field answer capture or inline capture on fresh trigger
+        // Handle leading unlabeled line mixed with labeled lines (e.g. "100ml\nالاسم: سارة...\nالعنوان: ...")
+        if ($hasDraft && !empty($draft['last_asked']) && !empty($nonLabeledLines) && $captured) {
+            $firstUnlabeled = $nonLabeledLines[0];
+            if ($draft['last_asked'] === 'variant_choice') {
+                $draft['variant_choice'] = $firstUnlabeled;
+                if (!empty($draft['cart'][0])) {
+                    $draft['cart'][0]['variant_choice'] = $firstUnlabeled;
+                    $this->syncCartDraftState($draft, $company);
+                }
+                $draft['last_asked'] = null;
+            }
+        }
+
+        // 2. Single-field answer capture or inline trigger capture
         if (!$captured && $hasDraft && !empty($draft['last_asked'])) {
             $target = $draft['last_asked'];
             if ($target === 'name') {
@@ -2189,9 +3792,21 @@ class AiChatService
             }
             if ($target === 'variant_choice') {
                 $draft['variant_choice'] = $rawTrim;
+                if (!empty($draft['cart'][0])) {
+                    $draft['cart'][0]['variant_choice'] = $rawTrim;
+                    $this->syncCartDraftState($draft, $company);
+                }
+                $draft['last_asked'] = null;
                 $captured = true;
-            } elseif (!$isOrderTrigger || mb_strlen($rawTrim) <= 60) {
+            } elseif (!$isOrderTrigger || mb_strlen($rawTrim) <= 80) {
                 $draft['values'][$target] = $rawTrim;
+                if ($target === 'items') {
+                    $singleParsed = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx);
+                    if (!empty($singleParsed['items'])) {
+                        $draft['cart'] = $this->upsertCartItems($draft['cart'], $singleParsed['items']);
+                        $this->syncCartDraftState($draft, $company);
+                    }
+                }
                 $captured = true;
             }
         } elseif (!$hasDraft && !$captured && empty($draft['values']['items'])) {
@@ -2220,7 +3835,7 @@ class AiChatService
 
         $missingRequired = array_values(array_filter(
             $fields,
-            fn($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+            fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
         ));
 
         if (!empty($missingRequired)) {
@@ -2230,19 +3845,27 @@ class AiChatService
             $draft['updated_at'] = Carbon::now()->toIso8601String();
 
             $welcome = $welcomeMsg !== '' ? $welcomeMsg : "بكل سرور! لتسجيل طلبك لدى **{$company->name}**";
+            $cartBanner = count($draft['cart']) > 1 ? ($this->formatCartSummaryBlock($draft['cart']) . "\n\n") : '';
+            $crossSellHint = '';
+            if ($isFreshStart && !empty($draft['cart']) && count($draft['cart']) === 1) {
+                $rec = $this->findCrossSellRecommendations($company, $draft['cart'], 1)->first();
+                if ($rec) {
+                    $crossSellHint = "\n💡 *لإضافة صنف آخر قبل الإتمام (مثلاً: **{$rec->name}** بـ " . $this->formatPriceNumber((float) $rec->price) . " {$rec->currency}) اكتب: «أضف اسم المنتج».*";
+                }
+            }
 
             if ($isFreshStart && $collectionMode === 'all_at_once') {
                 $draft['asked_overview'] = true;
                 $listLines = array_map(
-                    fn($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
+                    fn ($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
                     $missingRequired
                 );
-                $reply = $welcome . ($welcomeMsg !== '' ? "\n" : ' ') . "يرجى تزويدي بالبيانات التالية:\n" . implode("\n", $listLines);
+                $reply = $cartBanner . $welcome . ($welcomeMsg !== '' ? "\n" : ' ') . "يرجى تزويدي بالبيانات التالية:\n" . implode("\n", $listLines) . $crossSellHint;
             } else {
                 $draft['asked_overview'] = false;
                 $prefix = $isFreshStart ? ($welcome . "\n") : 'شكراً لك! ';
                 $promptHint = !empty($nextField['prompt']) ? "\n({$nextField['prompt']})" : '';
-                $reply = "{$prefix}يرجى تزويدي بـ **{$nextField['label']}** للمتابعة.{$promptHint}";
+                $reply = "{$cartBanner}{$prefix}يرجى تزويدي بـ **{$nextField['label']}** للمتابعة.{$promptHint}{$crossSellHint}";
             }
 
             $contextData['order_draft'] = $draft;
@@ -2255,13 +3878,13 @@ class AiChatService
             ];
         }
 
+        // All required fields collected -> build final structured line_items, validate stock, & persist ONE atomic Order
         $itemsSummary = trim((string) ($draft['values']['items'] ?? $draft['items'] ?? 'طلب عميل'));
         $customerName = trim((string) ($draft['values']['customer_name'] ?? $draft['name'] ?? ''))
             ?: ($this->resolveKnownCustomerName($conversation) ?: 'عميل');
         $addressText = trim((string) ($draft['values']['address'] ?? $draft['address'] ?? ''));
         $paymentMethod = trim((string) ($draft['values']['payment_method'] ?? '')) ?: null;
         $notesText = trim((string) ($draft['values']['notes'] ?? '')) ?: null;
-        $customPhone = trim((string) ($draft['values']['customer_phone'] ?? ''));
 
         $customFieldsList = [];
         foreach ($fields as $f) {
@@ -2275,29 +3898,71 @@ class AiChatService
             }
         }
 
-        $catalogEstimate = $this->estimateOrderTotalFromCatalog($company, $itemsSummary);
-
-        $order = Order::create([
-            'company_id' => $company->id,
-            'conversation_id' => $conversation->id,
-            'order_code' => Order::generateCode($company->id),
-            'channel' => $channel,
-            'customer_phone' => $conversation->customer_phone,
-            'customer_name' => $draft['name'],
-            'items_summary' => $draft['items'],
-            'delivery_address' => $draft['address'],
-            'estimated_total' => $catalogEstimate['total'],
-            'status' => 'new',
-        ]);
-
-        if ($resolvedItemId) {
-            $orderedItem = CatalogItem::where('company_id', $company->id)->find($resolvedItemId);
-            if ($orderedItem && !$orderedItem->isInStock()) {
-                unset($contextData['order_draft']);
-                $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
-                return $this->buildOutOfStockAlternativesReply($company, $orderedItem);
+        $lineItems = [];
+        if (!empty($draft['cart'])) {
+            foreach ($draft['cart'] as $ci) {
+                $catItem = CatalogItem::where('company_id', $company->id)->find((int) ($ci['catalog_item_id'] ?? 0));
+                if (!$catItem) {
+                    continue;
+                }
+                $reqQty = max(1, (int) ($ci['quantity'] ?? 1));
+                if (!$catItem->isInStock()) {
+                    unset($contextData['order_draft']);
+                    $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+                    return $this->buildOutOfStockAlternativesReply($company, $catItem);
+                }
+                if ($catItem->stock_quantity !== null && $catItem->stock_quantity < $reqQty) {
+                    $contextData['order_draft'] = $draft;
+                    $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+                    return [
+                        'reply' => "عذراً، المتوفر حالياً من **{$catItem->name}** هو **{$catItem->stock_quantity}** قطعة فقط. يمكنك إرسال «تفريغ السلة» أو «حذف {$catItem->name}» لتعديل الطلب.",
+                        'conversation_state' => 'ordering',
+                        'intent' => 'order_insufficient_stock',
+                    ];
+                }
+                $unit = round((float) $catItem->price, 2);
+                $lineItems[] = [
+                    'catalog_item_id' => $catItem->id,
+                    'name' => $catItem->name,
+                    'sku' => $catItem->sku,
+                    'category' => $catItem->category,
+                    'unit_price' => $unit,
+                    'quantity' => $reqQty,
+                    'subtotal' => round($unit * $reqQty, 2),
+                    'variant_choice' => $ci['variant_choice'] ?? null,
+                    'currency' => $catItem->currency ?: 'ر.س',
+                    'instagram_post_id' => $ci['instagram_post_id'] ?? null,
+                    'instagram_media_id' => $ci['instagram_media_id'] ?? null,
+                ];
             }
         }
+
+        $catalogEstimate = ['total' => null, 'currency' => 'ر.س'];
+        if (!empty($lineItems)) {
+            $catalogEstimate['total'] = round(array_sum(array_column($lineItems, 'subtotal')), 2);
+            $catalogEstimate['currency'] = $lineItems[0]['currency'] ?? 'ر.س';
+            $itemsSummary = implode(' + ', array_map(
+                fn ($li) => $li['name'] . (!empty($li['variant_choice']) ? " ({$li['variant_choice']})" : '') . " × {$li['quantity']}",
+                $lineItems
+            ));
+        } else {
+            $fallbackEst = $this->estimateOrderTotalFromCatalog($company, $itemsSummary);
+            $catalogEstimate['total'] = $fallbackEst['total'];
+            $catalogEstimate['currency'] = $fallbackEst['currency'];
+        }
+
+        $resolvedItemId = !empty($lineItems[0]['catalog_item_id'])
+            ? (int) $lineItems[0]['catalog_item_id']
+            : (!empty($draft['catalog_item_id']) ? (int) $draft['catalog_item_id'] : (!empty($contextData['active_catalog_item_id']) ? (int) $contextData['active_catalog_item_id'] : null));
+        $resolvedQty = !empty($lineItems)
+            ? array_sum(array_column($lineItems, 'quantity'))
+            : max(1, (int) ($draft['quantity'] ?? 1));
+        $resolvedPostId = !empty($lineItems[0]['instagram_post_id'])
+            ? (int) $lineItems[0]['instagram_post_id']
+            : (!empty($draft['instagram_post_id']) ? (int) $draft['instagram_post_id'] : (!empty($contextData['active_instagram_post_id']) ? (int) $contextData['active_instagram_post_id'] : null));
+        $resolvedMediaId = !empty($lineItems[0]['instagram_media_id'])
+            ? (string) $lineItems[0]['instagram_media_id']
+            : (!empty($draft['instagram_media_id']) ? (string) $draft['instagram_media_id'] : (!empty($contextData['active_instagram_media_id']) ? (string) $contextData['active_instagram_media_id'] : null));
 
         $order = DB::transaction(function () use (
             $company,
@@ -2306,6 +3971,7 @@ class AiChatService
             $draft,
             $customerName,
             $itemsSummary,
+            $lineItems,
             $addressText,
             $paymentMethod,
             $notesText,
@@ -2324,11 +3990,13 @@ class AiChatService
                 'conversation_id' => $conversation->id,
                 'order_code' => Order::generateCode($company->id),
                 'channel' => $channel,
+                'source' => $draft['source'] ?? $channel,
                 'customer_phone' => $conversation->customer_phone,
                 'customer_name' => $customerName,
-                'items_summary' => $itemsSummary . (!empty($draft['variant_choice']) ? " ({$draft['variant_choice']})" : ''),
+                'items_summary' => $itemsSummary . (empty($lineItems) && !empty($draft['variant_choice']) ? " ({$draft['variant_choice']})" : ''),
+                'line_items' => !empty($lineItems) ? $lineItems : null,
                 'quantity' => $resolvedQty,
-                'variant_choice' => $draft['variant_choice'] ?? null,
+                'variant_choice' => $lineItems[0]['variant_choice'] ?? ($draft['variant_choice'] ?? null),
                 'delivery_address' => $addressText !== '' ? $addressText : null,
                 'payment_method' => $paymentMethod,
                 'notes' => $notesText,
@@ -2337,24 +4005,50 @@ class AiChatService
                 'status' => 'new',
             ]);
 
-            if ($resolvedItemId) {
-                $catItem = CatalogItem::where('company_id', $company->id)->lockForUpdate()->find($resolvedItemId);
-                if ($catItem && $catItem->stock_quantity !== null) {
-                    $newQty = max(0, $catItem->stock_quantity - $resolvedQty);
-                    $catItem->update([
-                        'stock_quantity' => $newQty,
-                        'is_available' => $newQty > 0 ? $catItem->is_available : false,
-                    ]);
+            if (!empty($lineItems)) {
+                $postRevenues = [];
+                foreach ($lineItems as $li) {
+                    $catItem = CatalogItem::where('company_id', $company->id)->lockForUpdate()->find((int) $li['catalog_item_id']);
+                    if ($catItem && $catItem->stock_quantity !== null) {
+                        $newQty = max(0, $catItem->stock_quantity - (int) $li['quantity']);
+                        $catItem->update([
+                            'stock_quantity' => $newQty,
+                            'is_available' => $newQty > 0 ? $catItem->is_available : false,
+                        ]);
+                    }
+                    if (!empty($li['instagram_post_id'])) {
+                        $pid = (int) $li['instagram_post_id'];
+                        $postRevenues[$pid] = ($postRevenues[$pid] ?? 0.0) + (float) $li['subtotal'];
+                    }
                 }
-            }
-
-            if ($resolvedPostId) {
-                $igPost = InstagramPost::where('company_id', $company->id)->lockForUpdate()->find($resolvedPostId);
-                if ($igPost) {
-                    $igPost->update([
-                        'orders_count' => $igPost->orders_count + 1,
-                        'orders_revenue' => round((float) $igPost->orders_revenue + (float) ($catalogEstimate['total'] ?? 0), 2),
-                    ]);
+                foreach ($postRevenues as $pid => $rev) {
+                    $igPost = InstagramPost::where('company_id', $company->id)->lockForUpdate()->find($pid);
+                    if ($igPost) {
+                        $igPost->update([
+                            'orders_count' => $igPost->orders_count + 1,
+                            'orders_revenue' => round((float) $igPost->orders_revenue + $rev, 2),
+                        ]);
+                    }
+                }
+            } else {
+                if ($resolvedItemId) {
+                    $catItem = CatalogItem::where('company_id', $company->id)->lockForUpdate()->find($resolvedItemId);
+                    if ($catItem && $catItem->stock_quantity !== null) {
+                        $newQty = max(0, $catItem->stock_quantity - $resolvedQty);
+                        $catItem->update([
+                            'stock_quantity' => $newQty,
+                            'is_available' => $newQty > 0 ? $catItem->is_available : false,
+                        ]);
+                    }
+                }
+                if ($resolvedPostId) {
+                    $igPost = InstagramPost::where('company_id', $company->id)->lockForUpdate()->find($resolvedPostId);
+                    if ($igPost) {
+                        $igPost->update([
+                            'orders_count' => $igPost->orders_count + 1,
+                            'orders_revenue' => round((float) $igPost->orders_revenue + (float) ($catalogEstimate['total'] ?? 0), 2),
+                        ]);
+                    }
                 }
             }
 
@@ -2379,7 +4073,6 @@ class AiChatService
         $totalLine = $catalogEstimate['total'] !== null
             ? "\n• الإجمالي التقديري حسب الكتالوج: **{$catalogEstimate['total']} {$catalogEstimate['currency']}**"
             : '';
-
         $addressLine = $order->delivery_address ? "\n• الاستلام / العنوان: {$order->delivery_address}" : '';
 
         return [
@@ -3305,6 +4998,9 @@ class AiChatService
      */
     protected function detectHumanHandoffRequest(string $message): bool
     {
+        if (trim($message) === 'HUMAN_HANDOFF') {
+            return true;
+        }
         $norm = $this->normalizeArabic($message);
         $lower = mb_strtolower(trim($message));
 
@@ -3409,6 +5105,52 @@ class AiChatService
                     }
                 }
             }
+        }
+
+        $bookingCfg = BookingSettings::forCompany($company);
+        if (!empty($bookingCfg['schedule']['enabled']) && !empty($bookingCfg['schedule']['doctors'])) {
+            $dayLabels = BookingSettings::dayLabelsArabic();
+            $shiftLabels = BookingSettings::shiftLabelsArabic();
+            $schedLines = ['### جدول العيادات والأطباء الأسبوعي:'];
+            $win = $bookingCfg['registration_window'];
+            if (!empty($win['enabled'])) {
+                $winDays = implode('، ', array_map(fn ($d) => $dayLabels[$d] ?? $d, (array) $win['days']));
+                $schedLines[] = "- أوقات فتح التسجيل: {$winDays} من {$win['start_time']} إلى {$win['end_time']}.";
+            }
+            if (($bookingCfg['horizon']['mode'] ?? '') === 'current_week_sat_thu') {
+                $schedLines[] = '- نطاق الحجز: متاح لأسبوع العيادات الحالي فقط (السبت - الخميس).';
+            }
+            foreach ($bookingCfg['schedule']['doctors'] as $doc) {
+                if (empty($doc['active']) || empty($doc['slots'])) {
+                    continue;
+                }
+                $shiftsCfg = $bookingCfg['schedule']['shifts'] ?? [];
+                $slotParts = [];
+                foreach ($doc['slots'] as $dayKey => $dayShifts) {
+                    foreach (['morning', 'evening'] as $sk) {
+                        if (!empty($dayShifts[$sk]['enabled'])) {
+                            $st = $dayShifts[$sk]['start_time'] ?? ($shiftsCfg[$sk]['default_time'] ?? '');
+                            $en = $dayShifts[$sk]['end_time'] ?? ($shiftsCfg[$sk]['end_time'] ?? '');
+                            $hrNote = ($st && $en) ? " ({$st}-{$en})" : '';
+                            $capNote = !empty($dayShifts[$sk]['capacity']) ? " (سعة {$dayShifts[$sk]['capacity']})" : '';
+                            $slotParts[] = ($dayLabels[$dayKey] ?? $dayKey) . ' ' . ($shiftLabels[$sk] ?? $sk) . $hrNote . $capNote;
+                        }
+                    }
+                }
+                if (!empty($slotParts)) {
+                    $spec = !empty($doc['specialty']) ? " ({$doc['specialty']})" : '';
+                    $docWin = $doc['registration_window'] ?? ['mode' => 'inherit'];
+                    $winNote = '';
+                    if (($docWin['mode'] ?? '') === 'always_open') {
+                        $winNote = ' [التسجيل مفتوح دائماً]';
+                    } elseif (($docWin['mode'] ?? '') === 'custom') {
+                        $wDays = implode('، ', array_map(fn ($d) => $dayLabels[$d] ?? $d, (array) ($docWin['days'] ?? [])));
+                        $winNote = " [تسجيل مخصص: {$wDays} {$docWin['start_time']}-{$docWin['end_time']}]";
+                    }
+                    $schedLines[] = "- {$doc['name']}{$spec}: " . implode('، ', $slotParts) . $winNote;
+                }
+            }
+            $contextParts[] = implode("\n", $schedLines);
         }
 
         return implode("\n", $contextParts);
@@ -3564,7 +5306,10 @@ class AiChatService
             $lines[] = '8. الخدمات الآلية الإضافية المفعّلة لهذه المنشأة: ' . implode('، ', $activeExtras) . '.';
         }
         if ($company->hasModule('orders')) {
-            $lines[] = '9. مهم جداً بخصوص الطلبات: لا تقم أبداً بتأكيد أو قبول أي طلب شراء من تلقاء نفسك (لا تقل "تم قبول طلبك" أو "تم تسجيل طلبك" بدون رقم طلب رسمي). إذا رغب العميل في طلب منتج، وجّهه لكتابة "أبغى أطلب" مع اسم المنتج ليتم تسجيل الطلب رسمياً في النظام.';
+            $storeUrlHint = ($company->hasModule('catalog') && !empty($company->slug))
+                ? ' أو وجّهه لرابط المتجر المباشر: ' . rtrim((string) env('FRONTEND_URL', url('/')), '/') . '/store/' . $company->slug
+                : '';
+            $lines[] = '9. مهم جداً بخصوص الطلبات: لا تقم أبداً بتأكيد أو قبول أي طلب شراء من تلقاء نفسك (لا تقل "تم قبول طلبك" أو "تم تسجيل طلبك" بدون رقم طلب رسمي). إذا رغب العميل في طلب منتج أو أكثر، وجّهه لكتابة "أبغى أطلب" مع أسماء المنتجات' . $storeUrlHint . ' ليتم تسجيل الطلب رسمياً في النظام.';
         }
         $lines[] = '';
         $lines[] = "[بيانات ومستندات المنشأة المعتمدة / Company Knowledge Base]:\n" . $knowledgeContext;

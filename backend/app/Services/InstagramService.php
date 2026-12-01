@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\CatalogItem;
 use App\Models\Company;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -865,6 +866,7 @@ class InstagramService
 
         $quickReplies = [
             ['title' => 'اطلب الآن 🛒', 'payload' => "ORDER_ITEM:{$item->id}"],
+            ['title' => 'أضف للسلة ➕', 'payload' => "ADD_TO_CART:{$item->id}"],
             ['title' => 'المقاسات والألوان', 'payload' => "VARIANTS_ITEM:{$item->id}"],
             ['title' => 'تواصل مع موظف', 'payload' => 'HUMAN_HANDOFF'],
         ];
@@ -886,6 +888,11 @@ class InstagramService
                         'type' => 'postback',
                         'title' => 'اطلب الآن 🛒',
                         'payload' => "ORDER_ITEM:{$item->id}",
+                    ],
+                    [
+                        'type' => 'postback',
+                        'title' => 'أضف للسلة ➕',
+                        'payload' => "ADD_TO_CART:{$item->id}",
                     ],
                 ],
             ];
@@ -919,5 +926,94 @@ class InstagramService
 
         $fallbackText = trim((string) ($introText ?: "{$item->name} — {$subtitle}"));
         return $this->sendQuickReplies($company, $recipientIgId, $fallbackText, $quickReplies);
+    }
+
+    /**
+     * Send a swipeable Meta Generic Template carousel (up to 10 products) in Instagram DM.
+     */
+    public function sendCatalogCarousel(
+        Company $company,
+        string $recipientIgId,
+        Collection $items,
+        ?string $introText = null,
+        ?array $quickReplies = null
+    ): array {
+        $accountId = trim((string) $company->instagram_account_id);
+        $accessToken = trim((string) $company->instagram_access_token);
+        if ($accountId === '' || $accessToken === '') {
+            return ['success' => false, 'error' => 'Missing Instagram credentials'];
+        }
+
+        $base = $this->resolveGraphBase($accessToken);
+        $targetNode = str_starts_with($accessToken, 'IG') ? 'me' : $accountId;
+        $url = "{$base}/{$targetNode}/messages";
+
+        $elements = [];
+        foreach ($items->take(10) as $item) {
+            if (!$item instanceof CatalogItem) {
+                continue;
+            }
+            $price = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
+            $subtitle = "{$price} {$item->currency}"
+                . ($item->stock_quantity !== null ? " • متوفر ({$item->stock_quantity})" : ' • متوفر');
+
+            $el = [
+                'title' => mb_substr($item->name, 0, 80),
+                'subtitle' => mb_substr($subtitle, 0, 80),
+                'buttons' => [
+                    [
+                        'type' => 'postback',
+                        'title' => 'أضف للسلة 🛒',
+                        'payload' => "ADD_TO_CART:{$item->id}",
+                    ],
+                    [
+                        'type' => 'postback',
+                        'title' => 'التفاصيل والمقاسات',
+                        'payload' => "VARIANTS_ITEM:{$item->id}",
+                    ],
+                ],
+            ];
+            if (!empty($item->image_url)) {
+                $el['image_url'] = trim((string) $item->image_url);
+            }
+            $elements[] = $el;
+        }
+
+        $replies = !empty($quickReplies) ? $quickReplies : [
+            ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+            ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
+            ['title' => 'تواصل مع موظف', 'payload' => 'HUMAN_HANDOFF'],
+        ];
+
+        if (!empty($elements)) {
+            try {
+                $resp = Http::timeout(15)
+                    ->withToken($accessToken)
+                    ->withHeaders(['Accept' => 'application/json'])
+                    ->post($url, [
+                        'recipient' => ['id' => $recipientIgId],
+                        'message' => [
+                            'attachment' => [
+                                'type' => 'template',
+                                'payload' => [
+                                    'template_type' => 'generic',
+                                    'elements' => $elements,
+                                ],
+                            ],
+                        ],
+                    ]);
+
+                if ($resp->successful()) {
+                    $followText = trim((string) ($introText ?: 'تصفح المنتجات أعلاه واضغط «أضف للسلة 🛒» على أي منتج تريده:'));
+                    $this->sendQuickReplies($company, $recipientIgId, $followText, $replies);
+                    return ['success' => true, 'carousel_sent' => true, 'count' => count($elements)];
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Instagram catalog carousel failed: ' . $e->getMessage());
+            }
+        }
+
+        $fallbackText = trim((string) ($introText ?: 'اختر المنتجات التي ترغب في إضافتها لطلبك:'));
+        return $this->sendQuickReplies($company, $recipientIgId, $fallbackText, $replies);
     }
 }

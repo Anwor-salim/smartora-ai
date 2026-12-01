@@ -605,6 +605,18 @@ class InstagramService
                 ->withHeaders(['Accept' => 'application/json'])
                 ->post("{$base}/{$targetNode}/media", $containerPayload);
 
+            // Meta's image crawler occasionally returns a transient media-type/fetch error on brand-new URLs; retry once.
+            if (!$cResp->successful()) {
+                $firstErr = (string) ($cResp->json()['error']['message'] ?? '');
+                if (str_contains($firstErr, 'Only photo or video') || str_contains($firstErr, 'could not be fetched')) {
+                    usleep(1200000);
+                    $cResp = Http::timeout(20)
+                        ->withToken($accessToken)
+                        ->withHeaders(['Accept' => 'application/json'])
+                        ->post("{$base}/{$targetNode}/media", $containerPayload);
+                }
+            }
+
             if (!$cResp->successful()) {
                 $error = $cResp->json()['error']['message'] ?? $cResp->body();
                 return ['success' => false, 'error' => "فشل إنشاء حاوية النشر: {$error}"];

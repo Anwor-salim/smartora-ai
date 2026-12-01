@@ -1382,8 +1382,16 @@ class AiChatService
         $doctors = $bookingService->getActiveDoctors($company);
         $justSelectedDoctorByNumber = false;
         $trimmedDigits = strtr($rawTrim, [
-            '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
-            '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+            '٠' => '0',
+            '١' => '1',
+            '٢' => '2',
+            '٣' => '3',
+            '٤' => '4',
+            '٥' => '5',
+            '٦' => '6',
+            '٧' => '7',
+            '٨' => '8',
+            '٩' => '9',
         ]);
         $isPureNumber = (bool) preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', trim($trimmedDigits));
 
@@ -1489,7 +1497,7 @@ class AiChatService
 
             $otherOpen = array_values(array_filter(
                 $doctors,
-                fn (array $d) => $d['name'] !== $selectedDoc['name'] && !empty($bookingService->getDoctorRegistrationWindowStatus($company, $d)['open'])
+                fn(array $d) => $d['name'] !== $selectedDoc['name'] && !empty($bookingService->getDoctorRegistrationWindowStatus($company, $d)['open'])
             ));
             $otherHint = !empty($otherOpen)
                 ? "\n\nيمكنك اختيار طبيب آخر متاح للتسجيل الآن أو إرسال «إلغاء»."
@@ -1511,7 +1519,7 @@ class AiChatService
 
         $validSlots = array_values(array_filter(
             $availableSlots,
-            fn (array $s) => $bookingService->checkCustomerDailyShiftConflict(
+            fn(array $s) => $bookingService->checkCustomerDailyShiftConflict(
                 $company,
                 $conversation->customer_phone,
                 $s['date_string'],
@@ -1580,13 +1588,20 @@ class AiChatService
         $parsedDt = $bookingService->parseArabicDate($rawTrim, $tz);
         $parsedShift = $bookingService->parseShiftFromMessage($incomingMessage);
         $dayKeyWordMap = [
-            'السبت' => 'sat', 'سبت' => 'sat',
-            'الاحد' => 'sun', 'احد' => 'sun',
-            'الاثنين' => 'mon', 'اثنين' => 'mon',
-            'الثلاثاء' => 'tue', 'ثلاثاء' => 'tue',
-            'الاربعاء' => 'wed', 'اربعاء' => 'wed',
-            'الخميس' => 'thu', 'خميس' => 'thu',
-            'الجمعه' => 'fri', 'جمعه' => 'fri',
+            'السبت' => 'sat',
+            'سبت' => 'sat',
+            'الاحد' => 'sun',
+            'احد' => 'sun',
+            'الاثنين' => 'mon',
+            'اثنين' => 'mon',
+            'الثلاثاء' => 'tue',
+            'ثلاثاء' => 'tue',
+            'الاربعاء' => 'wed',
+            'اربعاء' => 'wed',
+            'الخميس' => 'thu',
+            'خميس' => 'thu',
+            'الجمعه' => 'fri',
+            'جمعه' => 'fri',
         ];
         $matchedDayKey = null;
         foreach ($dayKeyWordMap as $arWord => $dk) {
@@ -1847,7 +1862,7 @@ class AiChatService
                 if (!empty($docWin['open'])) {
                     $validSlots = array_values(array_filter(
                         $slots,
-                        fn (array $s) => $bookingService->checkCustomerDailyShiftConflict(
+                        fn(array $s) => $bookingService->checkCustomerDailyShiftConflict(
                             $company,
                             $conversation->customer_phone,
                             $s['date_string'],
@@ -2894,7 +2909,7 @@ class AiChatService
                 $orderConfig = OrderSettings::forCompany($company);
                 $missingRequired = array_values(array_filter(
                     $orderConfig['fields'],
-                    fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+                    fn($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
                 ));
                 $nextField = $missingRequired[0] ?? ['key' => 'address', 'label' => 'العنوان أو حي التوصيل', 'prompt' => ''];
                 $draft['last_asked'] = $nextField['key'];
@@ -2934,7 +2949,7 @@ class AiChatService
         // 5. Explicit product name mention + price/availability/variants question without order intent
         if ($isPriceOrStockQuery && !$this->isOrderTriggerMessage($normMsg)) {
             $items = CatalogItem::where('company_id', $company->id)->get();
-            foreach ($items->sortByDesc(fn (CatalogItem $it) => mb_strlen($this->normalizeArabic($it->name))) as $item) {
+            foreach ($items->sortByDesc(fn(CatalogItem $it) => mb_strlen($this->normalizeArabic($it->name))) as $item) {
                 $normName = $this->normalizeArabic($item->name);
                 if ($normName !== '' && mb_strpos($normMsg, $normName) !== false) {
                     $contextData['active_catalog_item_id'] = $item->id;
@@ -2966,7 +2981,7 @@ class AiChatService
             ->where(function ($q) {
                 $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0);
             })
-            ->when($item->category, fn ($q) => $q->where('category', $item->category))
+            ->when($item->category, fn($q) => $q->where('category', $item->category))
             ->limit(3)
             ->get();
 
@@ -3067,7 +3082,7 @@ class AiChatService
             return null;
         }
 
-        $catalogList = $items->map(fn (CatalogItem $it) => "ID={$it->id}: {$it->name} ({$it->category}) - {$it->description}")->implode("\n");
+        $catalogList = $items->map(fn(CatalogItem $it) => "ID={$it->id}: {$it->name} ({$it->category}) - {$it->description}")->implode("\n");
         $prompt = "انظر إلى صورة المنتج المرفقة وطابقها مع أقرب منتج في قائمة المتجر التالية.\n"
             . "أجب بـ JSON فقط بالشكل: {\"catalog_item_id\": <number|null>}\n\n"
             . $catalogList;
@@ -3252,7 +3267,7 @@ class AiChatService
         $normText = $this->normalizeArabic($ascii);
         $lowerRaw = mb_strtolower($ascii);
 
-        $sorted = $allItems->sortByDesc(fn (CatalogItem $it) => mb_strlen($this->normalizeArabic((string) $it->name)));
+        $sorted = $allItems->sortByDesc(fn(CatalogItem $it) => mb_strlen($this->normalizeArabic((string) $it->name)));
         $workingNorm = $normText;
         $matchedEntries = [];
         $outOfStock = [];
@@ -3336,15 +3351,15 @@ class AiChatService
 
     protected function findCrossSellRecommendations(Company $company, array $cart, int $limit = 2): Collection
     {
-        $inCartIds = array_values(array_filter(array_map(fn ($ci) => (int) ($ci['catalog_item_id'] ?? 0), $cart)));
-        $inCartCategories = array_values(array_unique(array_filter(array_map(fn ($ci) => trim((string) ($ci['category'] ?? '')), $cart))));
+        $inCartIds = array_values(array_filter(array_map(fn($ci) => (int) ($ci['catalog_item_id'] ?? 0), $cart)));
+        $inCartCategories = array_values(array_unique(array_filter(array_map(fn($ci) => trim((string) ($ci['category'] ?? '')), $cart))));
 
         $candidates = CatalogItem::where('company_id', $company->id)
             ->where('is_available', true)
             ->where(function ($q) {
                 $q->whereNull('stock_quantity')->orWhere('stock_quantity', '>', 0);
             })
-            ->when(!empty($inCartIds), fn ($q) => $q->whereNotIn('id', $inCartIds))
+            ->when(!empty($inCartIds), fn($q) => $q->whereNotIn('id', $inCartIds))
             ->orderBy('sort_order')
             ->get();
 
@@ -3353,8 +3368,8 @@ class AiChatService
         }
 
         // Prioritize complementary items from other categories first (e.g. coasters/trays/candles with mugs)
-        $complementary = $candidates->filter(fn (CatalogItem $it) => !empty($it->category) && !in_array($it->category, $inCartCategories, true));
-        $rest = $candidates->reject(fn (CatalogItem $it) => $complementary->contains('id', $it->id));
+        $complementary = $candidates->filter(fn(CatalogItem $it) => !empty($it->category) && !in_array($it->category, $inCartCategories, true));
+        $rest = $candidates->reject(fn(CatalogItem $it) => $complementary->contains('id', $it->id));
 
         return $complementary->concat($rest)->take($limit)->values();
     }
@@ -3399,9 +3414,9 @@ class AiChatService
         if ($storeUrl) {
             $lines[] = "\n🌐 **لتصفح جميع الصور وإضافة عدة منتجات للسلة بسهولة:**\n{$storeUrl}";
         }
-        $lines[] = $inCart
-            ? "\nأرسل **«أضف [اسم المنتج]»** لإضافته للسلة، أو **«إتمام الطلب»** للمتابعة."
-            : "\nلطلب منتج أو أكثر أرسل مثلاً: **أبغى 2 {$list->first()->name}** (أو افتح رابط المتجر أعلاه).";
+        if ($inCart) {
+            $lines[] = "\nأرسل **«أضف [اسم المنتج]»** لإضافته للسلة، أو **«إتمام الطلب»** للمتابعة.";
+        }
 
         $quickReplies = $inCart
             ? [
@@ -3646,11 +3661,11 @@ class AiChatService
                 $contextData['order_draft'] = $draft;
                 $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
 
-                $addedNames = implode('، ', array_map(fn ($x) => "{$x['name']} × {$x['quantity']}", $parsedCart['items']));
+                $addedNames = implode('، ', array_map(fn($x) => "{$x['name']} × {$x['quantity']}", $parsedCart['items']));
                 $crossSell = $this->findCrossSellRecommendations($company, $draft['cart'], 2);
                 $missingReq = array_values(array_filter(
                     $fields,
-                    fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+                    fn($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
                 ));
 
                 $lines = [
@@ -3915,7 +3930,7 @@ class AiChatService
 
         $missingRequired = array_values(array_filter(
             $fields,
-            fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
+            fn($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
         ));
 
         if (!empty($missingRequired)) {
@@ -3945,7 +3960,7 @@ class AiChatService
             if ($isFreshStart && $collectionMode === 'all_at_once') {
                 $draft['asked_overview'] = true;
                 $listLines = array_map(
-                    fn ($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
+                    fn($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
                     $missingRequired
                 );
                 $storeUrlHint = ($hasActiveCatalog && empty($draft['values']['items']) && ($u = $this->buildStorefrontUrl($company)))
@@ -4033,7 +4048,7 @@ class AiChatService
             $catalogEstimate['total'] = round(array_sum(array_column($lineItems, 'subtotal')), 2);
             $catalogEstimate['currency'] = $lineItems[0]['currency'] ?? 'ر.س';
             $itemsSummary = implode(' + ', array_map(
-                fn ($li) => $li['name'] . (!empty($li['variant_choice']) ? " ({$li['variant_choice']})" : '') . " × {$li['quantity']}",
+                fn($li) => $li['name'] . (!empty($li['variant_choice']) ? " ({$li['variant_choice']})" : '') . " × {$li['quantity']}",
                 $lineItems
             ));
         } else {
@@ -5205,7 +5220,7 @@ class AiChatService
             $schedLines = ['### جدول العيادات والأطباء الأسبوعي:'];
             $win = $bookingCfg['registration_window'];
             if (!empty($win['enabled'])) {
-                $winDays = implode('، ', array_map(fn ($d) => $dayLabels[$d] ?? $d, (array) $win['days']));
+                $winDays = implode('، ', array_map(fn($d) => $dayLabels[$d] ?? $d, (array) $win['days']));
                 $schedLines[] = "- أوقات فتح التسجيل: {$winDays} من {$win['start_time']} إلى {$win['end_time']}.";
             }
             if (($bookingCfg['horizon']['mode'] ?? '') === 'current_week_sat_thu') {
@@ -5235,7 +5250,7 @@ class AiChatService
                     if (($docWin['mode'] ?? '') === 'always_open') {
                         $winNote = ' [التسجيل مفتوح دائماً]';
                     } elseif (($docWin['mode'] ?? '') === 'custom') {
-                        $wDays = implode('، ', array_map(fn ($d) => $dayLabels[$d] ?? $d, (array) ($docWin['days'] ?? [])));
+                        $wDays = implode('، ', array_map(fn($d) => $dayLabels[$d] ?? $d, (array) ($docWin['days'] ?? [])));
                         $winNote = " [تسجيل مخصص: {$wDays} {$docWin['start_time']}-{$docWin['end_time']}]";
                     }
                     $schedLines[] = "- {$doc['name']}{$spec}: " . implode('، ', $slotParts) . $winNote;

@@ -3784,13 +3784,16 @@ class AiChatService
             }
         }
 
+        $hasCatalogProducts = $company->hasModule('catalog')
+            && CatalogItem::where('company_id', $company->id)->where('is_available', true)->exists();
+
         // Mid-flow catalog browse / storefront link request while draft is open (do not overwrite delivery_type/address)
-        if ($hasDraft && $company->hasModule('catalog') && preg_match('/^(?:ابغي|ابغا|ابي|اريد|ممكن|عطني|اعطني|ارسل)?\s*(?:اشوف\s*)?(?:المنتجات|منتجاتكم|عرض\s*الكتالوج|الكتالوج|وش\s*عندكم|ايش\s*عندكم|رابط\s*المتجر|المتجر)(?:\s|$)/ui', $normMsg)) {
+        if ($hasDraft && $company->hasModule('catalog') && empty($parsedCart['items']) && preg_match('/(?:كاتلوج|كتالوج|منتجات|وش\s*عندكم|ايش\s*عندكم|رابط\s*المتجر)/ui', $normMsg)) {
             return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, !empty($draft['cart']));
         }
 
         // 2. Single-field answer capture or inline trigger capture
-        $genericOrderWordsPattern = '/^(?:منتج|منتجات|منتجاتكم|صنف|اصناف|غرض|اغراض|شي|حاجه|منكم|هذا|هذه|طلب|طلبيه|بعض\s*المنتجات|product|products|item|items|something)$/ui';
+        $genericOrderWordsPattern = '/^(?:منتج|منتجات|منتجاتكم|منتجاتك|صنف|اصناف|غرض|اغراض|شي|حاجه|منكم|هذا|هذه|طلب|طلبيه|بعض\s*المنتجات|product|products|item|items|something)$/ui';
         $fieldValidationError = null;
         if (!$captured && $hasDraft && !empty($draft['last_asked'])) {
             $target = $draft['last_asked'];
@@ -3805,24 +3808,37 @@ class AiChatService
                 }
                 $draft['last_asked'] = null;
                 $captured = true;
-            } elseif ($target === 'items' && preg_match($genericOrderWordsPattern, $normMsg)) {
-                $fieldValidationError = 'يرجى تحديد **اسم المنتج أو رقمه** من الكتالوج (أو إرسال «عرض الكتالوج» لمشاهدة المنتجات).';
-            } elseif ($target === 'delivery_type' && !preg_match('/(توصيل|شحن|ديليفري|استلام|متجر|فرع|بنفسي|حضوري|delivery|pickup|store)/ui', $normMsg)) {
+            } elseif ($target === 'items') {
+                if (preg_match($genericOrderWordsPattern, $normMsg)) {
+                    $fieldValidationError = 'يرجى تحديد **اسم المنتج أو رقمه** من الكتالوج (أو إرسال «عرض الكتالوج» لمشاهدة المنتجات).';
+                } elseif ($hasCatalogProducts) {
+                    $singleParsed = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx);
+                    if (!empty($singleParsed['out_of_stock']) && empty($singleParsed['items'])) {
+                        return $this->buildOutOfStockAlternativesReply($company, $singleParsed['out_of_stock'][0]);
+                    }
+                    if (!empty($singleParsed['items'])) {
+                        $draft['cart'] = $this->upsertCartItems($draft['cart'], $singleParsed['items']);
+                        $this->syncCartDraftState($draft, $company);
+                        $captured = true;
+                    } else {
+                        $browseRes = $this->buildCatalogBrowseResponse($company, $normMsg, $channel, !empty($draft['cart']));
+                        $browseRes['reply'] = "⚠️ لم أجد منتجاً بهذا الاسم في الكتالوج. يرجى اختيار منتج من القائمة المتوفرة أدناه:\n\n" . $browseRes['reply'];
+                        $browseRes['conversation_state'] = 'ordering';
+                        return $browseRes;
+                    }
+                } else {
+                    $draft['values']['items'] = $rawTrim;
+                    $captured = true;
+                }
+            } elseif ($target === 'delivery_type' && !preg_match('/(توصيل|توصل|شحن|ديليفري|استلام|اتسلام|تسليم|متجر|فرع|بنفسي|حضوري|delivery|pickup|store)/ui', $normMsg)) {
                 $fieldValidationError = 'يرجى تحديد طريقة الاستلام بوضوح: اكتب **توصيل** أو **استلام من المتجر**.';
             } elseif ($target === 'address' && (mb_strlen($normMsg) < 3 || preg_match('/^(.)\1{1,}$/u', preg_replace('/\s+/u', '', $normMsg)))) {
                 $fieldValidationError = 'يرجى كتابة **العنوان أو الحي** بشكل واضح لإتمام التوصيل.';
             } elseif (!$isOrderTrigger || mb_strlen($rawTrim) <= 80) {
                 $draft['values'][$target] = $rawTrim;
-                if ($target === 'items') {
-                    $singleParsed = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx);
-                    if (!empty($singleParsed['items'])) {
-                        $draft['cart'] = $this->upsertCartItems($draft['cart'], $singleParsed['items']);
-                        $this->syncCartDraftState($draft, $company);
-                    }
-                }
                 $captured = true;
             }
-        } elseif (!$hasDraft && !$captured && empty($draft['values']['items'])) {
+        } elseif (!$hasDraft && !$captured && empty($draft['values']['items']) && !$hasCatalogProducts) {
             $inline = trim((string) preg_replace('/^(?:السلام عليكم\s*)?(?:ابغى|أبغى|ابغا|أبغا|ابي|أبي|اريد|أريد|ممكن|بغيت)?\s*(?:اطلب|أطلب|شراء|طلب شراء|توصيل طلب|اشتري|أشتري)\s*/ui', '', $rawTrim));
             $inlineNorm = $this->normalizeArabic($inline);
             if (mb_strlen($inline) >= 4 && !preg_match($genericOrderWordsPattern, $inlineNorm)) {
@@ -3834,10 +3850,10 @@ class AiChatService
         // 3. Smart delivery_type <-> address resolution (pickup needs no delivery address; address implies delivery)
         $deliveryTypeVal = trim((string) ($draft['values']['delivery_type'] ?? ''));
         $addressVal = trim((string) ($draft['values']['address'] ?? ''));
-        if ($deliveryTypeVal !== '' && $addressVal === '' && preg_match('/(استلام|من المتجر|من الفرع|بنفسي|حضوري|pickup|store)/ui', $this->normalizeArabic($deliveryTypeVal))) {
+        if ($deliveryTypeVal !== '' && $addressVal === '' && preg_match('/(استلام|اتسلام|من المتجر|من الفرع|بنفسي|حضوري|pickup|store)/ui', $this->normalizeArabic($deliveryTypeVal))) {
             $draft['values']['address'] = 'استلام من المتجر';
         } elseif ($addressVal !== '' && $deliveryTypeVal === '') {
-            $draft['values']['delivery_type'] = preg_match('/(استلام|من المتجر|من الفرع|pickup)/ui', $this->normalizeArabic($addressVal))
+            $draft['values']['delivery_type'] = preg_match('/(استلام|اتسلام|من المتجر|من الفرع|pickup)/ui', $this->normalizeArabic($addressVal))
                 ? 'استلام من المتجر'
                 : 'توصيل';
         }

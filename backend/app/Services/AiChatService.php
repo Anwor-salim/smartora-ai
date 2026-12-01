@@ -3494,7 +3494,10 @@ class AiChatService
         $isProductSelectionTrigger = !empty($parsedCart['items']) && $isOrderVerb && !$isOrderQuestion;
         $isCartShortcut = in_array($rawTrim, ['ADD_ANOTHER_ITEM', 'VIEW_CART', 'CHECKOUT_CART', 'CLEAR_CART'], true)
             || (bool) preg_match('/^REMOVE_ITEM:(\d+)$/', $rawTrim);
-        $isOrderTrigger = $isExplicitOrderPhrase || $isProductSelectionTrigger || $isCartShortcut;
+        $isContextAffirmativeOrder = !$hasDraft
+            && !empty($contextData['active_catalog_item_id'])
+            && (bool) preg_match('/^(?:نعم|ايوه|ايوا|ايه|اي|اكيد|اطلب|ابغاه|ابغيه|ابيه|ابغا\s*اطلبه|ابغي\s*اطلبه|ابي\s*اطلبه|yes|yeah|sure|ok)$/ui', $normMsg);
+        $isOrderTrigger = $isExplicitOrderPhrase || $isProductSelectionTrigger || $isCartShortcut || $isContextAffirmativeOrder;
 
         if (!$hasDraft && !$isOrderTrigger) {
             // If they tried ordering an out-of-stock product directly with order verb
@@ -3699,11 +3702,21 @@ class AiChatService
             return null;
         }
 
-        // Seed cart from fresh multi-item or single-item trigger message
+        // Seed cart from fresh multi-item or single-item trigger message, or from active_catalog_item_id context (e.g. Comment-to-DM -> "ابغا اطلب")
         if ($isFreshStart && !empty($parsedCart['items'])) {
             $draft['cart'] = $this->upsertCartItems($draft['cart'], $parsedCart['items']);
             $this->syncCartDraftState($draft, $company);
             $captured = true;
+        } elseif ($isFreshStart && empty($draft['cart']) && empty($draft['values']['items']) && !empty($contextData['active_catalog_item_id'])) {
+            $ctxItem = CatalogItem::where('company_id', $company->id)->find((int) $contextData['active_catalog_item_id']);
+            if ($ctxItem) {
+                if (!$ctxItem->isInStock()) {
+                    return $this->buildOutOfStockAlternativesReply($company, $ctxItem);
+                }
+                $draft['cart'] = [$this->buildCartItemEntry($ctxItem, 1, null, $postIdCtx, $mediaIdCtx)];
+                $this->syncCartDraftState($draft, $company);
+                $captured = true;
+            }
         }
 
         // 1. Parse labeled lines AND capture an unlabeled leading variant/field line when mixed with labeled lines
@@ -6068,6 +6081,9 @@ class AiChatService
     {
         if ($channel === 'whatsapp') {
             return preg_replace('/\*\*(.+?)\*\*/u', '*$1*', $reply) ?? $reply;
+        }
+        if (in_array($channel, ['instagram', 'messenger'], true)) {
+            return preg_replace('/\*\*(.+?)\*\*/u', '$1', $reply) ?? $reply;
         }
 
         return $reply;

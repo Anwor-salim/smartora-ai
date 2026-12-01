@@ -567,9 +567,15 @@ const submitCheckout = async () => {
 
   submitting.value = true
   try {
-    const res = await $fetch<any>(`${apiBase}/store/${encodeURIComponent(slug.value)}/checkout`, {
+    const endpoint = typeof window !== 'undefined'
+      ? `/api/store/${encodeURIComponent(slug.value)}/checkout`
+      : `${apiBase}/store/${encodeURIComponent(slug.value)}/checkout`
+
+    const res = await $fetch<any>(endpoint, {
       method: 'POST',
       headers: { Accept: 'application/json' },
+      retry: 1,
+      timeout: 20000,
       body: {
         ...checkoutForm.value,
         items: cart.value.map(c => ({
@@ -584,7 +590,12 @@ const submitCheckout = async () => {
     cartOpen.value = false
     await loadStore()
   } catch (err: any) {
-    checkoutError.value = extractErrorMessage(err, 'تعذر إتمام الطلب، يرجى المحاولة مجدداً.')
+    const raw = String(err?.message || '')
+    if (raw.includes('Failed to fetch') || raw.includes('NetworkError') || raw.includes('no response')) {
+      checkoutError.value = 'تعذر الاتصال بالخادم حالياً، يرجى التأكد من اتصال الإنترنت والمحاولة مرة أخرى.'
+    } else {
+      checkoutError.value = extractErrorMessage(err, 'تعذر إتمام الطلب، يرجى المحاولة مجدداً.')
+    }
   } finally {
     submitting.value = false
   }

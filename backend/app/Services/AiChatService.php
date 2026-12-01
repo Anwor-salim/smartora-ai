@@ -3784,7 +3784,14 @@ class AiChatService
             }
         }
 
+        // Mid-flow catalog browse / storefront link request while draft is open (do not overwrite delivery_type/address)
+        if ($hasDraft && $company->hasModule('catalog') && preg_match('/^(?:ابغي|ابغا|ابي|اريد|ممكن|عطني|اعطني|ارسل)?\s*(?:اشوف\s*)?(?:المنتجات|منتجاتكم|عرض\s*الكتالوج|الكتالوج|وش\s*عندكم|ايش\s*عندكم|رابط\s*المتجر|المتجر)(?:\s|$)/ui', $normMsg)) {
+            return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, !empty($draft['cart']));
+        }
+
         // 2. Single-field answer capture or inline trigger capture
+        $genericOrderWordsPattern = '/^(?:منتج|منتجات|منتجاتكم|صنف|اصناف|غرض|اغراض|شي|حاجه|منكم|هذا|هذه|طلب|طلبيه|بعض\s*المنتجات|product|products|item|items|something)$/ui';
+        $fieldValidationError = null;
         if (!$captured && $hasDraft && !empty($draft['last_asked'])) {
             $target = $draft['last_asked'];
             if ($target === 'name') {
@@ -3798,6 +3805,12 @@ class AiChatService
                 }
                 $draft['last_asked'] = null;
                 $captured = true;
+            } elseif ($target === 'items' && preg_match($genericOrderWordsPattern, $normMsg)) {
+                $fieldValidationError = 'يرجى تحديد **اسم المنتج أو رقمه** من الكتالوج (أو إرسال «عرض الكتالوج» لمشاهدة المنتجات).';
+            } elseif ($target === 'delivery_type' && !preg_match('/(توصيل|شحن|ديليفري|استلام|متجر|فرع|بنفسي|حضوري|delivery|pickup|store)/ui', $normMsg)) {
+                $fieldValidationError = 'يرجى تحديد طريقة الاستلام بوضوح: اكتب **توصيل** أو **استلام من المتجر**.';
+            } elseif ($target === 'address' && (mb_strlen($normMsg) < 3 || preg_match('/^(.)\1{1,}$/u', preg_replace('/\s+/u', '', $normMsg)))) {
+                $fieldValidationError = 'يرجى كتابة **العنوان أو الحي** بشكل واضح لإتمام التوصيل.';
             } elseif (!$isOrderTrigger || mb_strlen($rawTrim) <= 80) {
                 $draft['values'][$target] = $rawTrim;
                 if ($target === 'items') {
@@ -3811,7 +3824,8 @@ class AiChatService
             }
         } elseif (!$hasDraft && !$captured && empty($draft['values']['items'])) {
             $inline = trim((string) preg_replace('/^(?:السلام عليكم\s*)?(?:ابغى|أبغى|ابغا|أبغا|ابي|أبي|اريد|أريد|ممكن|بغيت)?\s*(?:اطلب|أطلب|شراء|طلب شراء|توصيل طلب|اشتري|أشتري)\s*/ui', '', $rawTrim));
-            if (mb_strlen($inline) >= 4 && !preg_match('/^(منكم|هذا|هذه)$/ui', $this->normalizeArabic($inline))) {
+            $inlineNorm = $this->normalizeArabic($inline);
+            if (mb_strlen($inline) >= 4 && !preg_match($genericOrderWordsPattern, $inlineNorm)) {
                 $draft['values']['items'] = $inline;
                 $captured = true;
             }
@@ -3863,9 +3877,16 @@ class AiChatService
                 $reply = $cartBanner . $welcome . ($welcomeMsg !== '' ? "\n" : ' ') . "يرجى تزويدي بالبيانات التالية:\n" . implode("\n", $listLines) . $crossSellHint;
             } else {
                 $draft['asked_overview'] = false;
-                $prefix = $isFreshStart ? ($welcome . "\n") : 'شكراً لك! ';
-                $promptHint = !empty($nextField['prompt']) ? "\n({$nextField['prompt']})" : '';
-                $reply = "{$cartBanner}{$prefix}يرجى تزويدي بـ **{$nextField['label']}** للمتابعة.{$promptHint}{$crossSellHint}";
+                if ($fieldValidationError !== null) {
+                    $reply = $fieldValidationError;
+                } else {
+                    $prefix = $isFreshStart ? ($welcome . "\n") : 'شكراً لك! ';
+                    $promptHint = !empty($nextField['prompt']) ? "\n({$nextField['prompt']})" : '';
+                    $storeUrlHint = ($nextField['key'] === 'items' && $company->hasModule('catalog') && ($sUrl = $this->buildStorefrontUrl($company)))
+                        ? "\n\n🌐 أو تصفح الكتالوج واطلب مباشرة من المتجر:\n{$sUrl}"
+                        : '';
+                    $reply = "{$cartBanner}{$prefix}يرجى تزويدي بـ **{$nextField['label']}** للمتابعة.{$promptHint}{$crossSellHint}{$storeUrlHint}";
+                }
             }
 
             $contextData['order_draft'] = $draft;

@@ -847,9 +847,11 @@ class InstagramService
             }
 
             $error = $response->json()['error']['message'] ?? $response->body();
-            return ['success' => false, 'error' => $error];
+            Log::warning("Instagram sendQuickReplies failed for company {$company->id}, falling back to plain DM: {$error}");
+            return $this->sendDirectMessage($company, $recipientIgId, $text);
         } catch (\Throwable $e) {
-            return ['success' => false, 'error' => $e->getMessage()];
+            Log::warning("Instagram sendQuickReplies exception for company {$company->id}, falling back to plain DM: " . $e->getMessage());
+            return $this->sendDirectMessage($company, $recipientIgId, $text);
         }
     }
 

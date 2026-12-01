@@ -231,9 +231,16 @@ class WebhookController extends Controller
      */
     public function handleInstagramWebhook(Request $request, ?string $company = null): JsonResponse
     {
+        $payload = $request->all();
+        Log::info('Instagram webhook received', [
+            'company_param' => $company,
+            'object' => $payload['object'] ?? null,
+            'entries' => count($payload['entry'] ?? []),
+            'has_sig' => !empty($signatureHeader),
+        ]);
+
         // Optional HMAC-SHA256 signature verification when META_INSTAGRAM_APP_SECRET is configured
         $appSecret = (string) (config('services.meta_instagram.app_secret') ?: env('META_INSTAGRAM_APP_SECRET', ''));
-        $signatureHeader = $request->header('X-Hub-Signature-256');
         if (!empty($appSecret) && !empty($signatureHeader)) {
             $expected = 'sha256=' . hash_hmac('sha256', $request->getContent(), $appSecret);
             if (!hash_equals($expected, $signatureHeader)) {
@@ -242,7 +249,6 @@ class WebhookController extends Controller
             }
         }
 
-        $payload = $request->all();
         if (($payload['object'] ?? null) !== 'instagram') {
             return response()->json(['status' => 'ignored'], 200);
         }
@@ -252,8 +258,16 @@ class WebhookController extends Controller
         foreach (($payload['entry'] ?? []) as $entry) {
             $entryIgId = (string) ($entry['id'] ?? '');
 
+            // Merge standard messaging[] events with changes[] when field === 'messages'
+            $messagingEvents = is_array($entry['messaging'] ?? null) ? $entry['messaging'] : [];
+            foreach (($entry['changes'] ?? []) as $chg) {
+                if (($chg['field'] ?? null) === 'messages' && is_array($chg['value'] ?? null)) {
+                    $messagingEvents[] = $chg['value'];
+                }
+            }
+
             // Branch A: Direct Messages, Story Replies, Postbacks, Quick Replies & Shared Posts
-            foreach (($entry['messaging'] ?? []) as $event) {
+            foreach ($messagingEvents as $event) {
                 $message = $event['message'] ?? null;
                 $postback = $event['postback'] ?? null;
                 if (!is_array($message) && !is_array($postback)) {
@@ -373,6 +387,14 @@ class WebhookController extends Controller
                     $channelContext
                 );
 
+                if (!$targetCompany->isInstagramConnected()) {
+                    Log::warning('Instagram DM ignored because company is not connected.', [
+                        'company_id' => $targetCompany->id,
+                        'status' => $targetCompany->instagram_status,
+                        'has_token' => !empty($targetCompany->instagram_access_token),
+                    ]);
+                }
+
                 if (!empty($result['reply']) && $targetCompany->isInstagramConnected()) {
                     $carouselIds = array_values(array_filter(array_map('intval', (array) ($result['instagram_carousel_item_ids'] ?? []))));
                     $cardItemId = (int) ($result['instagram_product_card_item_id'] ?? 0);
@@ -473,6 +495,14 @@ class WebhookController extends Controller
                     $commentChannelContext
                 );
 
+                if (!$targetCompany->isInstagramConnected()) {
+                    Log::warning('Instagram DM ignored because company is not connected.', [
+                        'company_id' => $targetCompany->id,
+                        'status' => $targetCompany->instagram_status,
+                        'has_token' => !empty($targetCompany->instagram_access_token),
+                    ]);
+                }
+
                 if (!empty($result['reply']) && $targetCompany->isInstagramConnected()) {
                     $instagramService->sendPrivateReplyToComment($targetCompany, $commentId, $result['reply']);
 
@@ -492,21 +522,31 @@ class WebhookController extends Controller
      */
     protected function resolveInstagramCompany(?string $companyIdentifier, string $recipientId, string $entryId): ?Company
     {
+        $ids = array_values(array_unique(array_filter([$recipientId, $entryId])));
+
+        $byParam = null;
         if ($companyIdentifier) {
             $byParam = Company::where('id', $companyIdentifier)
                 ->orWhere('slug', $companyIdentifier)
                 ->first();
-            if ($byParam) {
-                return $byParam;
+
+            // Prefer the URL-specified company when it is actively connected and owns (or matches) this IG ID
+            if ($byParam && $byParam->isInstagramConnected()) {
+                if (empty($ids) || in_array((string) $byParam->instagram_account_id, $ids, true)) {
+                    return $byParam;
+                }
             }
         }
 
-        $ids = array_values(array_unique(array_filter([$recipientId, $entryId])));
+        // Otherwise match by the actual Instagram Account ID from Meta payload (handles moved accounts cleanly)
         if (!empty($ids)) {
-            return Company::whereIn('instagram_account_id', $ids)->first();
+            $byIgId = Company::whereIn('instagram_account_id', $ids)->first();
+            if ($byIgId) {
+                return $byIgId;
+            }
         }
 
-        return null;
+        return $byParam;
     }
 
     /**

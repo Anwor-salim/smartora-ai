@@ -921,6 +921,7 @@ class InstagramService
                     $this->sendQuickReplies($company, $recipientIgId, $followText, $quickReplies);
                     return ['success' => true, 'card_sent' => true, 'data' => $cardResp->json()];
                 }
+                Log::warning("Instagram product card rejected for item {$item->id}: " . ($cardResp->json()['error']['message'] ?? $cardResp->body()));
             } catch (\Throwable $e) {
                 Log::warning("Instagram product card fallback for item {$item->id}: " . $e->getMessage());
             }
@@ -1010,6 +1011,7 @@ class InstagramService
                     $this->sendQuickReplies($company, $recipientIgId, $followText, $replies);
                     return ['success' => true, 'carousel_sent' => true, 'count' => count($elements)];
                 }
+                Log::warning("Instagram catalog carousel rejected for company {$company->id}: " . ($resp->json()['error']['message'] ?? $resp->body()));
             } catch (\Throwable $e) {
                 Log::warning('Instagram catalog carousel failed: ' . $e->getMessage());
             }

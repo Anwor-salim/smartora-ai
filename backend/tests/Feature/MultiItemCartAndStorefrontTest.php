@@ -252,4 +252,46 @@ class MultiItemCartAndStorefrontTest extends TestCase
             ->assertOk()
             ->assertJsonCount(2, 'items');
     }
+
+    public function test_instagram_webhook_routes_moved_account_and_changes_messages_payload(): void
+    {
+        $oldCompany = Company::create([
+            'name' => 'شركة قديمة غير متصلة',
+            'slug' => 'old-disconnected-' . uniqid(),
+            'industry_type' => 'store',
+            'enabled_channels' => ['instagram'],
+            'enabled_modules' => ['orders'],
+            'instagram_status' => 'disconnected',
+            'status' => 'active',
+            'subscription_plan' => 'monthly_pro',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonth(),
+        ]);
+
+        [$activeStore] = $this->createMugsStore();
+
+        Http::fake([
+            'https://graph.instagram.com/v21.0/me/messages*' => Http::response(['message_id' => 'dm_moved_1'], 200),
+            'https://graph.instagram.com/v21.0/IG_MOVED_SENDER*' => Http::response(['username' => 'tariq_buyer'], 200),
+        ]);
+
+        // Webhook hits old company URL, AND uses changes[].field === 'messages' payload -> still resolves activeStore by instagram_account_id!
+        $this->postJson("/api/webhook/instagram/{$oldCompany->id}", [
+            'object' => 'instagram',
+            'entry' => [[
+                'id' => $activeStore->instagram_account_id,
+                'changes' => [[
+                    'field' => 'messages',
+                    'value' => [
+                        'sender' => ['id' => 'IG_MOVED_SENDER'],
+                        'recipient' => ['id' => $activeStore->instagram_account_id],
+                        'message' => ['text' => 'أبغى كوب سيراميك يدوي بملمس مطفي'],
+                    ],
+                ]],
+            ]],
+        ])->assertOk();
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), '/me/messages')
+            && ($req->data()['recipient']['id'] ?? '') === 'IG_MOVED_SENDER');
+    }
 }

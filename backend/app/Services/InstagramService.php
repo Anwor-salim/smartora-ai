@@ -487,7 +487,7 @@ class InstagramService
                 Http::timeout(10)
                     ->withToken($accessToken)
                     ->post("https://graph.facebook.com/{$this->apiVersion}/{$accountId}/subscribed_apps", [
-                        'subscribed_fields' => 'messages,messaging_postbacks,messaging_seen,message_reactions,comments',
+                        'subscribed_fields' => 'messages,messaging_postbacks,messaging_seen,message_reactions,comments,story_insights',
                     ]);
             } catch (\Throwable $e) {
                 Log::warning("Instagram subscribed_apps best-effort skipped for {$accountId}: " . $e->getMessage());
@@ -507,7 +507,7 @@ class InstagramService
 
     /**
      * Re-subscribe webhook fields for an already-connected Instagram account.
-     * Call this after OAuth to ensure messages/comments events are routed.
+     * Call this after OAuth to ensure messages/comments/story_insights events are routed.
      */
     public function resubscribeWebhook(Company $company): array
     {
@@ -522,7 +522,7 @@ class InstagramService
             $resp = Http::timeout(15)
                 ->withToken($accessToken)
                 ->post("https://graph.facebook.com/{$this->apiVersion}/{$accountId}/subscribed_apps", [
-                    'subscribed_fields' => 'messages,messaging_postbacks,messaging_seen,message_reactions,comments',
+                    'subscribed_fields' => 'messages,messaging_postbacks,messaging_seen,message_reactions,comments,story_insights',
                 ]);
 
             $body = $resp->json();
@@ -758,23 +758,76 @@ class InstagramService
     }
 
     /**
-     * Fetch recent Instagram feed media from Meta Graph API for importing & product linking.
+     * Resolve account ID, token, Graph base URL, and target node cleanly.
+     *
+     * @return array{ok: bool, account_id?: string, token?: string, base?: string, node?: string, error?: string}
      */
-    public function fetchRecentMedia(Company $company, int $limit = 25): array
+    protected function resolveInstagramApiContext(Company $company): array
     {
         $accountId = trim((string) $company->instagram_account_id);
         $accessToken = trim((string) $company->instagram_access_token);
         if ($accountId === '' || $accessToken === '') {
-            return ['success' => false, 'error' => 'حساب انستقرام غير مربوط', 'items' => []];
+            return ['ok' => false, 'error' => 'حساب انستقرام غير مربوط أو التوكن مفقود'];
         }
 
         $base = $this->resolveGraphBase($accessToken);
         $targetNode = str_starts_with($accessToken, 'IG') ? 'me' : $accountId;
 
+        return [
+            'ok' => true,
+            'account_id' => $accountId,
+            'token' => $accessToken,
+            'base' => $base,
+            'node' => $targetNode,
+        ];
+    }
+
+    /**
+     * Fetch recent Instagram feed media (with likes, comments_count, is_comment_enabled) from Meta Graph API.
+     */
+    public function fetchRecentMedia(Company $company, int $limit = 25): array
+    {
+        $ctx = $this->resolveInstagramApiContext($company);
+        if (!$ctx['ok']) {
+            return ['success' => false, 'error' => $ctx['error'], 'items' => []];
+        }
+
         try {
             $resp = Http::timeout(15)
-                ->withToken($accessToken)
-                ->get("{$base}/{$targetNode}/media", [
+                ->withToken($ctx['token'])
+                ->get("{$ctx['base']}/{$ctx['node']}/media", [
+                    'fields' => 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count,is_comment_enabled',
+                    'limit' => max(1, min(50, $limit)),
+                ]);
+
+            if (!$resp->successful()) {
+                $error = $resp->json()['error']['message'] ?? $resp->body();
+                return ['success' => false, 'error' => $error, 'items' => []];
+            }
+
+            return [
+                'success' => true,
+                'items' => (array) ($resp->json()['data'] ?? []),
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage(), 'items' => []];
+        }
+    }
+
+    /**
+     * Fetch currently active Instagram Stories (last 24h) for the connected business/creator account.
+     */
+    public function fetchActiveStories(Company $company, int $limit = 25): array
+    {
+        $ctx = $this->resolveInstagramApiContext($company);
+        if (!$ctx['ok']) {
+            return ['success' => false, 'error' => $ctx['error'], 'items' => []];
+        }
+
+        try {
+            $resp = Http::timeout(15)
+                ->withToken($ctx['token'])
+                ->get("{$ctx['base']}/{$ctx['node']}/stories", [
                     'fields' => 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp',
                     'limit' => max(1, min(50, $limit)),
                 ]);
@@ -790,6 +843,185 @@ class InstagramService
             ];
         } catch (\Throwable $e) {
             return ['success' => false, 'error' => $e->getMessage(), 'items' => []];
+        }
+    }
+
+    /**
+     * Fetch Instagram Graph API insights metrics (views/impressions, reach, saved, shares, replies, exits).
+     */
+    public function fetchMediaInsights(Company $company, string $mediaId, string $postType = 'feed'): array
+    {
+        $ctx = $this->resolveInstagramApiContext($company);
+        if (!$ctx['ok']) {
+            return ['success' => false, 'error' => $ctx['error'], 'metrics' => []];
+        }
+
+        $metricLists = $postType === 'story'
+            ? ['views,reach,replies,exits,shares', 'reach,replies,exits']
+            : ['views,reach,saved,shares', 'reach,saved,shares'];
+
+        foreach ($metricLists as $metricStr) {
+            try {
+                $resp = Http::timeout(10)
+                    ->withToken($ctx['token'])
+                    ->get("{$ctx['base']}/{$mediaId}/insights", ['metric' => $metricStr]);
+
+                if ($resp->successful()) {
+                    $metrics = [];
+                    foreach ((array) ($resp->json()['data'] ?? []) as $row) {
+                        $name = (string) ($row['name'] ?? '');
+                        $val = (int) ($row['values'][0]['value'] ?? ($row['value'] ?? 0));
+                        if ($name !== '') {
+                            $metrics[$name] = $val;
+                        }
+                    }
+                    return ['success' => true, 'metrics' => $metrics];
+                }
+
+                $errCode = (int) ($resp->json()['error']['code'] ?? 0);
+                $errMsg = (string) ($resp->json()['error']['message'] ?? $resp->body());
+                if ($errCode === 10 || str_contains($errMsg, 'Not enough viewers')) {
+                    return ['success' => false, 'too_few_viewers' => true, 'error' => 'أقل من 5 مشاهدين حالياً', 'metrics' => []];
+                }
+            } catch (\Throwable $e) {
+                return ['success' => false, 'error' => $e->getMessage(), 'metrics' => []];
+            }
+        }
+
+        return ['success' => false, 'error' => 'تعذر جلب الإحصائيات (تأكد من صلاحية instagram_manage_insights)', 'metrics' => []];
+    }
+
+    /**
+     * List comments & nested replies on an Instagram post.
+     */
+    public function fetchMediaComments(Company $company, string $mediaId, int $limit = 50): array
+    {
+        $ctx = $this->resolveInstagramApiContext($company);
+        if (!$ctx['ok']) {
+            return ['success' => false, 'error' => $ctx['error'], 'comments' => []];
+        }
+
+        try {
+            $resp = Http::timeout(15)
+                ->withToken($ctx['token'])
+                ->get("{$ctx['base']}/{$mediaId}/comments", [
+                    'fields' => 'id,text,username,timestamp,hidden,replies{id,text,username,timestamp}',
+                    'limit' => max(1, min(100, $limit)),
+                ]);
+
+            if (!$resp->successful()) {
+                $error = $resp->json()['error']['message'] ?? $resp->body();
+                return ['success' => false, 'error' => $error, 'comments' => []];
+            }
+
+            return [
+                'success' => true,
+                'comments' => (array) ($resp->json()['data'] ?? []),
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage(), 'comments' => []];
+        }
+    }
+
+    /**
+     * Hide or unhide a public comment using Meta's official `hide=true|false` mutation parameter.
+     */
+    public function toggleHideComment(Company $company, string $commentId, bool $hide): array
+    {
+        $ctx = $this->resolveInstagramApiContext($company);
+        if (!$ctx['ok']) {
+            return ['success' => false, 'error' => $ctx['error']];
+        }
+
+        try {
+            $resp = Http::timeout(12)
+                ->withToken($ctx['token'])
+                ->post("{$ctx['base']}/{$commentId}?" . http_build_query(['hide' => $hide ? 'true' : 'false']));
+
+            if ($resp->successful() && !empty($resp->json()['success'])) {
+                return ['success' => true, 'hidden' => $hide];
+            }
+
+            return ['success' => false, 'error' => $resp->json()['error']['message'] ?? $resp->body()];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Delete a comment via Meta Graph API.
+     */
+    public function deleteComment(Company $company, string $commentId): array
+    {
+        $ctx = $this->resolveInstagramApiContext($company);
+        if (!$ctx['ok']) {
+            return ['success' => false, 'error' => $ctx['error']];
+        }
+
+        try {
+            $resp = Http::timeout(12)
+                ->withToken($ctx['token'])
+                ->delete("{$ctx['base']}/{$commentId}");
+
+            if ($resp->successful() && !empty($resp->json()['success'])) {
+                return ['success' => true];
+            }
+
+            return ['success' => false, 'error' => $resp->json()['error']['message'] ?? $resp->body()];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Enable or disable public comments on an Instagram post.
+     */
+    public function updateMediaCommentStatus(Company $company, string $mediaId, bool $enabled): array
+    {
+        $ctx = $this->resolveInstagramApiContext($company);
+        if (!$ctx['ok']) {
+            return ['success' => false, 'error' => $ctx['error']];
+        }
+
+        try {
+            $resp = Http::timeout(12)
+                ->withToken($ctx['token'])
+                ->post("{$ctx['base']}/{$mediaId}", [
+                    'comment_enabled' => $enabled,
+                ]);
+
+            if ($resp->successful() && !empty($resp->json()['success'])) {
+                return ['success' => true, 'comment_enabled' => $enabled];
+            }
+
+            return ['success' => false, 'error' => $resp->json()['error']['message'] ?? $resp->body()];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Attempt deleting a published Instagram post/media via Meta Graph API (requires `instagram_manage_contents`).
+     */
+    public function deletePublishedMedia(Company $company, string $mediaId): array
+    {
+        $ctx = $this->resolveInstagramApiContext($company);
+        if (!$ctx['ok']) {
+            return ['success' => false, 'error' => $ctx['error']];
+        }
+
+        try {
+            $resp = Http::timeout(15)
+                ->withToken($ctx['token'])
+                ->delete("{$ctx['base']}/{$mediaId}");
+
+            if ($resp->successful() && (!isset($resp->json()['success']) || !empty($resp->json()['success']))) {
+                return ['success' => true];
+            }
+
+            return ['success' => false, 'error' => $resp->json()['error']['message'] ?? $resp->body()];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
         }
     }
 

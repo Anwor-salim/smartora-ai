@@ -145,10 +145,11 @@
       </div>
     </div>
 
-    <!-- ==================== TAB 2: PUBLISHING & SCHEDULING ==================== -->
+    <!-- ==================== TAB 2: PUBLISHING, STORIES & MODERATION ==================== -->
     <div v-else-if="activeTab === 'posts'" class="space-y-5">
+      <!-- Quota & Actions Toolbar -->
       <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-100 bg-white p-4 sm:p-5">
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3">
           <div class="rounded-xl bg-emerald-50 px-3.5 py-2 text-xs">
             <span class="font-bold text-slate-600">الاستهلاك اليومي المسموح (Meta API): </span>
             <span class="font-black text-emerald-700">{{ postsMeta.published_last_24h }} / {{ postsMeta.daily_limit }} منشور</span>
@@ -157,12 +158,21 @@
         <div class="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            :disabled="syncing"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+            @click="syncPosts"
+          >
+            <RefreshCw class="h-4 w-4 text-emerald-700" :class="{ 'animate-spin': syncing }" />
+            <span>{{ syncing ? 'جاري المزامنة...' : 'مزامنة المنشورات والستوري والأرقام' }}</span>
+          </button>
+          <button
+            type="button"
             :disabled="importing"
             class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             @click="importPosts"
           >
             <DownloadCloud class="h-4 w-4 text-emerald-600" />
-            <span>{{ importing ? 'جاري الاستيراد...' : 'استيراد منشورات الحساب الحالية' }}</span>
+            <span>{{ importing ? 'جاري الاستيراد...' : 'استيراد سريع' }}</span>
           </button>
           <button
             type="button"
@@ -175,38 +185,115 @@
         </div>
       </div>
 
+      <!-- KPI Summary Strip -->
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <div class="rounded-2xl border border-gray-100 bg-white p-3.5">
+          <p class="text-[11px] font-bold text-slate-400">إجمالي المنشورات</p>
+          <p class="mt-1 text-xl font-black text-[#181A1F]">{{ postsSummary.total_posts ?? posts.length }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-3.5">
+          <p class="text-[11px] font-bold text-slate-400">الستوري (القصص)</p>
+          <p class="mt-1 text-xl font-black text-sky-700">{{ postsSummary.stories_count ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-3.5">
+          <p class="text-[11px] font-bold text-slate-400">❤️ الإعجابات</p>
+          <p class="mt-1 text-xl font-black text-rose-600">{{ postsSummary.total_likes ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-3.5">
+          <p class="text-[11px] font-bold text-slate-400">💬 التعليقات</p>
+          <p class="mt-1 text-xl font-black text-[#181A1F]">{{ postsSummary.total_comments ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-3.5">
+          <p class="text-[11px] font-bold text-slate-400">👁️ المشاهدات</p>
+          <p class="mt-1 text-xl font-black text-slate-800">{{ postsSummary.total_views ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-3.5">
+          <p class="text-[11px] font-bold text-slate-400">🛒 الطلبات المحققة</p>
+          <p class="mt-1 text-xl font-black text-[#10B981]">{{ postsSummary.total_orders ?? 0 }}</p>
+        </div>
+      </div>
+
+      <!-- Filters & Search -->
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-100 bg-white px-4 py-3">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-for="f in ([
+              { key: 'all', label: 'الكل' },
+              { key: 'feed', label: 'بوست' },
+              { key: 'carousel', label: 'ألبوم' },
+              { key: 'story', label: 'ستوري' },
+              { key: 'scheduled', label: 'مجدول' },
+              { key: 'draft', label: 'مسودة' },
+            ] as const)"
+            :key="f.key"
+            type="button"
+            class="rounded-xl px-3 py-1.5 text-xs font-extrabold transition"
+            :class="postFilter === f.key ? 'bg-[#181A1F] text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
+            @click="postFilter = f.key"
+          >
+            {{ f.label }}
+          </button>
+        </div>
+        <input
+          v-model="postSearch"
+          type="text"
+          placeholder="بحث في الوصف أو الملاحظات أو اسم المنتج..."
+          class="w-full sm:w-72 rounded-xl border border-gray-200 px-3 py-1.5 text-xs font-bold focus:border-[#10B981] focus:outline-none"
+        />
+      </div>
+
+      <!-- Posts & Stories Table -->
       <div class="overflow-hidden rounded-2xl border border-gray-100 bg-white">
-        <div v-if="!posts.length" class="p-10 text-center text-sm font-bold text-slate-400">
-          لا توجد منشورات بعد. أضف منشوراً من منتجات الكتالوج أو استورد منشورات حسابك لربطها بالمنتجات.
+        <div v-if="!filteredPosts.length" class="p-10 text-center text-sm font-bold text-slate-400">
+          {{ posts.length ? 'لا توجد عناصر مطابقة للفلتر الحالي.' : 'لا توجد منشورات بعد. أضف منشوراً من منتجات الكتالوج أو اضغط على زر المزامنة أعلاه.' }}
         </div>
         <div v-else class="overflow-x-auto">
-          <table class="w-full min-w-[820px] text-start text-sm">
+          <table class="w-full min-w-[960px] text-start text-sm">
             <thead class="border-b border-gray-100 bg-slate-50/70 text-xs font-extrabold text-slate-500">
               <tr>
-                <th class="px-4 py-3.5 text-start">المنشور / النوع</th>
-                <th class="px-4 py-3.5 text-start">المنتج المرتبط في الكتالوج</th>
-                <th class="px-4 py-3.5 text-start">التفاعل والطلبات</th>
+                <th class="px-4 py-3.5 text-start">المنشور / النوع والملاحظات</th>
+                <th class="px-4 py-3.5 text-start">المنتج المرتبط</th>
+                <th class="px-4 py-3.5 text-start">الإعجابات والمشاهدات والطلبات</th>
                 <th class="px-4 py-3.5 text-start">الحالة</th>
-                <th class="px-4 py-3.5 text-end">الإجراءات</th>
+                <th class="px-4 py-3.5 text-end">التحكم والإجراءات</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
-              <tr v-for="p in posts" :key="p.id" class="transition hover:bg-slate-50/50">
+              <tr v-for="p in filteredPosts" :key="p.id" class="transition hover:bg-slate-50/50">
                 <td class="px-4 py-3.5">
-                  <div class="flex items-center gap-3">
+                  <div class="flex items-start gap-3">
                     <img
                       v-if="p.media_urls?.[0]"
                       :src="p.media_urls[0]"
                       alt=""
                       class="h-12 w-12 shrink-0 rounded-xl border border-gray-200 object-cover"
                     />
-                    <div class="min-w-0 max-w-xs">
-                      <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-black text-slate-600">
-                        {{ p.post_type === 'carousel' ? 'ألبوم صور' : (p.post_type === 'story' ? 'ستوري' : 'بوست') }}
-                      </span>
-                      <p class="mt-1 truncate text-xs font-bold text-[#181A1F]">{{ p.caption || 'بدون وصف نصي' }}</p>
-                      <p v-if="p.scheduled_at && p.status === 'scheduled'" class="text-[11px] text-sky-700 font-bold">مجدول: {{ p.scheduled_at }}</p>
-                      <p v-if="p.error_message" class="text-[11px] text-rose-600 truncate">{{ p.error_message }}</p>
+                    <div class="min-w-0 max-w-xs space-y-1">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-black text-slate-600">
+                          {{ p.post_type === 'carousel' ? 'ألبوم صور' : (p.post_type === 'story' ? 'ستوري' : 'بوست') }}
+                        </span>
+                        <span
+                          v-if="p.post_type === 'story' && p.status === 'published'"
+                          class="rounded px-2 py-0.5 text-[10px] font-black"
+                          :class="p.is_story_expired ? 'bg-slate-100 text-slate-500' : 'bg-emerald-50 text-emerald-700'"
+                        >
+                          {{ p.is_story_expired ? 'مؤرشف (منتهي 24 س)' : 'ستوري نشطة الآن' }}
+                        </span>
+                        <span
+                          v-if="p.comments_enabled === false && p.post_type !== 'story'"
+                          class="rounded bg-rose-50 px-2 py-0.5 text-[10px] font-black text-rose-700"
+                        >
+                          التعليقات مغلقة
+                        </span>
+                      </div>
+                      <p class="truncate text-xs font-bold text-[#181A1F]">{{ p.caption || (p.post_type === 'story' ? 'قصة إنستقرام' : 'بدون وصف نصي') }}</p>
+                      <p v-if="p.admin_notes" class="flex items-center gap-1 truncate rounded-lg bg-emerald-50/60 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                        <StickyNote class="h-3 w-3 shrink-0" />
+                        <span class="truncate">{{ p.admin_notes }}</span>
+                      </p>
+                      <p v-if="p.scheduled_at && p.status === 'scheduled'" class="text-[11px] font-bold text-sky-700">مجدول: {{ p.scheduled_at }}</p>
+                      <p v-if="p.error_message" class="truncate text-[11px] text-rose-600">{{ p.error_message }}</p>
                     </div>
                   </div>
                 </td>
@@ -214,7 +301,7 @@
                 <td class="px-4 py-3.5">
                   <select
                     :value="p.catalog_item_id || ''"
-                    class="rounded-xl border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                    class="w-44 rounded-xl border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700"
                     @change="linkProduct(p, ($event.target as HTMLSelectElement).value)"
                   >
                     <option value="">— غير مرتبط بمنتج —</option>
@@ -225,10 +312,12 @@
                 </td>
 
                 <td class="px-4 py-3.5 text-xs">
-                  <div class="flex flex-wrap gap-1.5 font-bold">
-                    <span class="rounded bg-slate-100 px-2 py-0.5 text-slate-600">💬 {{ p.comments_count }}</span>
-                    <span class="rounded bg-sky-50 px-2 py-0.5 text-sky-700">📩 {{ p.dm_inquiries_count }}</span>
-                    <span class="rounded bg-emerald-50 px-2 py-0.5 text-emerald-700">🛒 {{ p.orders_count }}</span>
+                  <div class="flex max-w-[260px] flex-wrap gap-1.5 font-bold">
+                    <span class="rounded bg-rose-50 px-2 py-0.5 text-rose-700" title="الإعجابات">❤️ {{ p.likes_count ?? 0 }}</span>
+                    <span class="rounded bg-slate-100 px-2 py-0.5 text-slate-700" title="التعليقات">💬 {{ p.comments_count ?? 0 }}</span>
+                    <span class="rounded bg-indigo-50 px-2 py-0.5 text-indigo-700" title="المشاهدات">👁️ {{ p.views_count ?? 0 }}</span>
+                    <span class="rounded bg-sky-50 px-2 py-0.5 text-sky-700" title="رسائل الخاص">📩 {{ p.dm_inquiries_count ?? 0 }}</span>
+                    <span class="rounded bg-emerald-50 px-2 py-0.5 text-emerald-700" title="الطلبات">🛒 {{ p.orders_count ?? 0 }}</span>
                   </div>
                 </td>
 
@@ -241,7 +330,7 @@
                 </td>
 
                 <td class="px-4 py-3.5">
-                  <div class="flex items-center justify-end gap-1.5">
+                  <div class="flex flex-wrap items-center justify-end gap-1.5">
                     <a
                       v-if="p.permalink"
                       :href="p.permalink"
@@ -259,9 +348,39 @@
                       نشر الآن
                     </button>
                     <button
+                      v-if="p.instagram_media_id && p.post_type !== 'story'"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                      title="عرض وإدارة التعليقات"
+                      @click="openCommentsModal(p)"
+                    >
+                      <MessageSquare class="h-3.5 w-3.5 text-emerald-600" />
+                      <span>التعليقات</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                      title="تعديل وملاحظات"
+                      @click="openEditModal(p)"
+                    >
+                      <Pencil class="h-3.5 w-3.5 text-slate-600" />
+                      <span>تعديل</span>
+                    </button>
+                    <button
+                      v-if="p.status === 'published'"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                      title="استنساخ ونشر بوصف محدث"
+                      @click="openRepublishModal(p)"
+                    >
+                      <Copy class="h-3.5 w-3.5" />
+                      <span>إعادة نشر</span>
+                    </button>
+                    <button
                       type="button"
                       class="rounded-lg bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100"
-                      @click="deletePost(p)"
+                      title="حذف"
+                      @click="openDeleteModal(p)"
                     >
                       <Trash2 class="h-4 w-4" />
                     </button>
@@ -274,7 +393,7 @@
       </div>
     </div>
 
-    <!-- ==================== TAB 3: POST-TO-ORDER ANALYTICS ==================== -->
+    <!-- ==================== TAB 3: POST-TO-ORDER & ENGAGEMENT ANALYTICS ==================== -->
     <div v-else class="space-y-5">
       <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <div class="rounded-2xl border border-gray-100 bg-white p-4">
@@ -297,31 +416,61 @@
         </div>
       </div>
 
+      <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <div class="rounded-2xl border border-gray-100 bg-white p-4">
+          <p class="text-xs font-bold text-slate-400">❤️ إجمالي الإعجابات</p>
+          <p class="mt-1 text-2xl font-black text-rose-600">{{ analytics.summary?.total_likes ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-4">
+          <p class="text-xs font-bold text-slate-400">👁️ إجمالي المشاهدات</p>
+          <p class="mt-1 text-2xl font-black text-[#181A1F]">{{ analytics.summary?.total_views ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-4">
+          <p class="text-xs font-bold text-slate-400">👥 الوصول (Reach)</p>
+          <p class="mt-1 text-2xl font-black text-slate-700">{{ analytics.summary?.total_reach ?? 0 }}</p>
+        </div>
+        <div class="rounded-2xl border border-gray-100 bg-white p-4">
+          <p class="text-xs font-bold text-slate-400">🔖 الحفظ والمشاركات</p>
+          <p class="mt-1 text-2xl font-black text-emerald-700">
+            {{ (analytics.summary?.total_saved ?? 0) + (analytics.summary?.total_shares ?? 0) }}
+          </p>
+        </div>
+      </div>
+
       <div class="overflow-hidden rounded-2xl border border-gray-100 bg-white">
         <div class="border-b border-gray-100 px-5 py-4">
-          <h3 class="text-sm font-black text-[#181A1F]">أداء المنشورات وتحويلها إلى مبيعات</h3>
+          <h3 class="text-sm font-black text-[#181A1F]">أداء المنشورات والستوري وتحويلها إلى مبيعات</h3>
         </div>
         <div v-if="!analytics.top_posts?.length" class="p-10 text-center text-sm font-bold text-slate-400">
           لا توجد بيانات تحليلات بعد.
         </div>
         <div v-else class="overflow-x-auto">
-          <table class="w-full min-w-[700px] text-start text-sm">
+          <table class="w-full min-w-[820px] text-start text-sm">
             <thead class="border-b border-gray-100 bg-slate-50/70 text-xs font-extrabold text-slate-500">
               <tr>
                 <th class="px-4 py-3 text-start">المنتج / المنشور</th>
+                <th class="px-4 py-3 text-center">❤️ إعجابات</th>
+                <th class="px-4 py-3 text-center">👁️ مشاهدات</th>
                 <th class="px-4 py-3 text-center">تعليقات</th>
-                <th class="px-4 py-3 text-center">استفسارات الخاص</th>
+                <th class="px-4 py-3 text-center">الخاص</th>
                 <th class="px-4 py-3 text-center">الطلبات</th>
                 <th class="px-4 py-3 text-center">الإيرادات</th>
-                <th class="px-4 py-3 text-center">نسبة التحويل</th>
+                <th class="px-4 py-3 text-center">التحويل</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
               <tr v-for="tp in analytics.top_posts" :key="tp.id">
                 <td class="px-4 py-3">
-                  <p class="font-black text-[#181A1F]">{{ tp.catalog_item?.name || 'منشور عام' }}</p>
+                  <div class="flex items-center gap-1.5">
+                    <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-black text-slate-600">
+                      {{ tp.post_type === 'story' ? 'ستوري' : (tp.post_type === 'carousel' ? 'ألبوم' : 'بوست') }}
+                    </span>
+                    <p class="font-black text-[#181A1F]">{{ tp.catalog_item?.name || 'منشور عام' }}</p>
+                  </div>
                   <p class="max-w-xs truncate text-xs text-slate-500">{{ tp.caption || tp.post_type }}</p>
                 </td>
+                <td class="px-4 py-3 text-center font-bold text-rose-600">{{ tp.likes_count ?? 0 }}</td>
+                <td class="px-4 py-3 text-center font-bold text-slate-700">{{ tp.views_count ?? 0 }}</td>
                 <td class="px-4 py-3 text-center font-bold">{{ tp.comments_count }}</td>
                 <td class="px-4 py-3 text-center font-bold text-sky-700">{{ tp.dm_inquiries_count }}</td>
                 <td class="px-4 py-3 text-center font-black text-emerald-700">{{ tp.orders_count }}</td>
@@ -400,11 +549,297 @@
         </div>
       </div>
     </UiModalDialog>
+
+    <!-- Edit Post / Admin Notes Modal -->
+    <UiModalDialog
+      :open="editModalOpen"
+      title="تعديل المنشور والملاحظات وإعدادات التعليقات"
+      @close="editModalOpen = false"
+    >
+      <div v-if="editingPost" class="space-y-4">
+        <div
+          v-if="editingPost.status === 'published'"
+          class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-bold text-slate-700"
+        >
+          ملاحظة Meta: لا يمكن تعديل نص أو صور المنشور بعد نشره على إنستقرام؛ يمكنك هنا تعديل الملاحظات الإدارية أو ربط المنتج أو إغلاق/فتح التعليقات، كما يمكنك استخدام خيار <span class="font-black text-emerald-700">«إعادة نشر»</span> لنشر نسخة جديدة بنص محدث.
+        </div>
+
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">ملاحظة إدارية داخلية (لا تظهر للمتابعين)</label>
+          <textarea
+            v-model="editForm.admin_notes"
+            rows="2"
+            placeholder="مثال: حملة الصيف، خصم 15% لأول 50 عميل..."
+            class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none"
+          ></textarea>
+        </div>
+
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">المنتج المرتبط في الكتالوج</label>
+          <select v-model="editForm.catalog_item_id" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold">
+            <option value="">— غير مرتبط بمنتج —</option>
+            <option v-for="c in catalogItems" :key="c.id" :value="c.id">{{ c.name }} ({{ c.price }} {{ c.currency }})</option>
+          </select>
+        </div>
+
+        <template v-if="editingPost.status !== 'published'">
+          <div class="grid grid-cols-3 gap-2">
+            <button
+              v-for="pt in ([{ key: 'feed', label: 'بوست صورة' }, { key: 'carousel', label: 'ألبوم صور' }, { key: 'story', label: 'ستوري' }] as const)"
+              :key="pt.key"
+              type="button"
+              class="rounded-xl border px-3 py-2 text-xs font-black"
+              :class="editForm.post_type === pt.key ? 'border-[#10B981] bg-emerald-50 text-emerald-800' : 'border-gray-200 text-slate-600'"
+              @click="editForm.post_type = pt.key"
+            >
+              {{ pt.label }}
+            </button>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">الكابشن</label>
+            <textarea v-model="editForm.caption" rows="3" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs"></textarea>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">روابط الصور HTTPS (سطر لكل رابط)</label>
+            <textarea v-model="editForm.media_text" rows="2" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs"></textarea>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">الحالة</label>
+              <select v-model="editForm.status" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold">
+                <option value="draft">مسودة</option>
+                <option value="scheduled">مجدول</option>
+              </select>
+            </div>
+            <div v-if="editForm.status === 'scheduled'">
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">موعد النشر</label>
+              <input v-model="editForm.scheduled_at" type="datetime-local" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold" />
+            </div>
+          </div>
+        </template>
+
+        <div v-if="editingPost.post_type !== 'story'" class="flex items-center justify-between rounded-xl border border-gray-200 px-3.5 py-2.5">
+          <div>
+            <p class="text-xs font-black text-[#181A1F]">تفعيل التعليقات على المنشور</p>
+            <p class="text-[11px] font-bold text-slate-500">يتم المزامنة مباشرة مع حساب إنستقرام عند التغيير</p>
+          </div>
+          <input v-model="editForm.comments_enabled" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="editModalOpen = false">إلغاء</button>
+          <button
+            type="button"
+            :disabled="savingEdit"
+            class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-60"
+            @click="saveEdit"
+          >
+            {{ savingEdit ? 'جاري الحفظ...' : 'حفظ التعديلات' }}
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
+
+    <!-- Clone & Republish Modal -->
+    <UiModalDialog
+      :open="republishModalOpen"
+      title="استنساخ المنشور وإعادة نشره بوصف محدث"
+      @close="republishModalOpen = false"
+    >
+      <div class="space-y-4">
+        <div class="rounded-xl bg-emerald-50/70 px-3.5 py-2.5 text-xs font-bold text-emerald-900">
+          سيتم إنشاء منشور جديد بنفس الوسائط مع التعديلات التي تكتبها هنا (مع الاحتفاظ بالمنشور القديم وإحصاءاته).
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">المنتج المرتبط</label>
+          <select v-model="republishForm.catalog_item_id" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold">
+            <option value="">— غير مرتبط بمنتج —</option>
+            <option v-for="c in catalogItems" :key="c.id" :value="c.id">{{ c.name }} ({{ c.price }} {{ c.currency }})</option>
+          </select>
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">الكابشن المحدث</label>
+          <textarea v-model="republishForm.caption" rows="4" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs"></textarea>
+        </div>
+        <div>
+          <label class="mb-1 block text-xs font-extrabold text-slate-700">ملاحظة إدارية (اختياري)</label>
+          <input v-model="republishForm.admin_notes" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">التنفيذ</label>
+            <select v-model="republishForm.action" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold">
+              <option value="publish_now">نشر الآن</option>
+              <option value="schedule">جدولة لوقت لاحق</option>
+              <option value="draft">حفظ كمسودة</option>
+            </select>
+          </div>
+          <div v-if="republishForm.action === 'schedule'">
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">موعد النشر</label>
+            <input v-model="republishForm.scheduled_at" type="datetime-local" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold" />
+          </div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="republishModalOpen = false">إلغاء</button>
+          <button
+            type="button"
+            :disabled="savingRepublish"
+            class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-60"
+            @click="submitRepublish"
+          >
+            {{ savingRepublish ? 'جاري التنفيذ...' : 'تأكيد وإعادة النشر' }}
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
+
+    <!-- Live Comments Moderation Modal -->
+    <UiModalDialog
+      :open="commentsModalOpen"
+      title="إدارة التعليقات على المنشور"
+      @close="commentsModalOpen = false"
+    >
+      <div class="space-y-4">
+        <div class="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs">
+          <p class="truncate font-bold text-slate-700">{{ commentsPost?.caption || 'منشور إنستقرام' }}</p>
+          <button
+            type="button"
+            class="shrink-0 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-extrabold text-slate-700 hover:bg-slate-100"
+            @click="commentsPost && loadPostComments(commentsPost)"
+          >
+            تحديث التعليقات
+          </button>
+        </div>
+
+        <div v-if="loadingComments" class="py-8 text-center text-xs font-bold text-slate-400">
+          جاري جلب التعليقات الحية من إنستقرام...
+        </div>
+        <div v-else-if="!postComments.length" class="py-8 text-center text-xs font-bold text-slate-400">
+          لا توجد تعليقات على هذا المنشور بعد.
+        </div>
+        <div v-else class="max-h-96 space-y-3 overflow-y-auto pe-1">
+          <div
+            v-for="c in postComments"
+            :key="c.id"
+            class="rounded-2xl border p-3.5 transition"
+            :class="c.hidden ? 'border-slate-200 bg-slate-50/70 opacity-85' : 'border-gray-100 bg-white'"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-black text-[#181A1F]">@{{ c.username || 'مستخدم' }}</span>
+                <span v-if="c.hidden" class="rounded bg-slate-200 px-2 py-0.5 text-[10px] font-black text-slate-700">مخفي</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  :disabled="commentBusyId === c.id"
+                  class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  @click="toggleHideCommentItem(c)"
+                >
+                  <component :is="c.hidden ? Eye : EyeOff" class="h-3 w-3" />
+                  <span>{{ c.hidden ? 'إظهار' : 'إخفاء' }}</span>
+                </button>
+                <button
+                  type="button"
+                  :disabled="commentBusyId === c.id"
+                  class="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-600 hover:bg-rose-100 disabled:opacity-50"
+                  @click="deleteCommentItem(c)"
+                >
+                  <Trash2 class="h-3 w-3" />
+                  <span>حذف</span>
+                </button>
+              </div>
+            </div>
+
+            <p class="mt-2 text-xs font-bold text-slate-800 whitespace-pre-wrap">{{ c.text }}</p>
+
+            <div v-if="c.replies?.data?.length" class="mt-2.5 space-y-1.5 border-s-2 border-emerald-200 ps-3">
+              <div v-for="rep in c.replies.data" :key="rep.id" class="text-[11px] text-slate-600">
+                <span class="font-black text-emerald-700">@{{ rep.username || 'المتجر' }}: </span>
+                <span>{{ rep.text }}</span>
+              </div>
+            </div>
+
+            <div class="mt-3 flex items-center gap-2">
+              <input
+                v-model="commentReplyDrafts[c.id]"
+                type="text"
+                placeholder="اكتب رداً عاماً على التعليق..."
+                class="flex-1 rounded-xl border border-gray-200 px-3 py-1.5 text-xs focus:border-[#10B981] focus:outline-none"
+                @keyup.enter="replyToCommentItem(c)"
+              />
+              <button
+                type="button"
+                :disabled="commentBusyId === c.id || !(commentReplyDrafts[c.id] || '').trim()"
+                class="inline-flex items-center gap-1 rounded-xl bg-[#10B981] px-3 py-1.5 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-50"
+                @click="replyToCommentItem(c)"
+              >
+                <Send class="h-3 w-3" />
+                <span>رد</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </UiModalDialog>
+
+    <!-- Delete Confirmation Modal -->
+    <UiModalDialog
+      :open="deleteModalOpen"
+      title="تأكيد حذف السجل / المنشور"
+      @close="deleteModalOpen = false"
+    >
+      <div v-if="deletingPost" class="space-y-4">
+        <p class="text-xs font-bold text-slate-700">
+          هل تريد حذف هذا السجل؟
+          <span class="block mt-1 text-slate-500 truncate">{{ deletingPost.caption || deletingPost.post_type }}</span>
+        </p>
+
+        <label
+          v-if="deletingPost.instagram_media_id"
+          class="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-xs font-bold text-rose-900 cursor-pointer"
+        >
+          <input v-model="deleteFromInstagram" type="checkbox" class="mt-0.5 h-4 w-4 accent-rose-600" />
+          <div>
+            <span>حذف المنشور أيضاً من حساب إنستقرام الرسمي (Meta API)</span>
+            <span class="block mt-0.5 text-[11px] font-medium text-rose-700">
+              يتطلب ربط الحساب بصفحة فيسبوك وصلاحية instagram_manage_contents (الستوري قد لا تقبل الحذف عبر API).
+            </span>
+          </div>
+        </label>
+
+        <div v-if="deleteMetaFailedError" class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-700">
+          {{ deleteMetaFailedError }}
+        </div>
+
+        <div class="flex flex-wrap justify-end gap-2 pt-2">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600" @click="deleteModalOpen = false">إلغاء</button>
+          <button
+            v-if="deleteMetaFailedError"
+            type="button"
+            :disabled="deletingBusy"
+            class="rounded-xl bg-[#181A1F] px-4 py-2 text-xs font-black text-white disabled:opacity-60"
+            @click="confirmDeletePost(true)"
+          >
+            حذف السجل محلياً فقط
+          </button>
+          <button
+            v-else
+            type="button"
+            :disabled="deletingBusy"
+            class="rounded-xl bg-rose-600 px-5 py-2 text-xs font-black text-white hover:bg-rose-700 disabled:opacity-60"
+            @click="confirmDeletePost(false)"
+          >
+            {{ deletingBusy ? 'جاري الحذف...' : 'تأكيد الحذف' }}
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { BarChart3, CalendarPlus, DownloadCloud, Instagram, Plus, Trash2 } from 'lucide-vue-next'
+import { BarChart3, CalendarPlus, Copy, DownloadCloud, Eye, EyeOff, Instagram, MessageSquare, Pencil, Plus, RefreshCw, Send, StickyNote, Trash2 } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
@@ -425,9 +860,13 @@ const simMsg = ref('بكم هذا المنتج؟')
 const simReply = ref('')
 
 const posts = ref<any[]>([])
+const postsSummary = ref<any>({})
+const postFilter = ref<'all' | 'feed' | 'carousel' | 'story' | 'scheduled' | 'draft'>('all')
+const postSearch = ref('')
 const catalogItems = ref<any[]>([])
 const postsMeta = ref({ published_last_24h: 0, daily_limit: 50 })
 const importing = ref(false)
+const syncing = ref(false)
 const postModalOpen = ref(false)
 const savingPost = ref(false)
 const newPost = ref({
@@ -437,6 +876,59 @@ const newPost = ref({
   media_text: '',
   action: 'publish_now' as 'publish_now' | 'schedule' | 'draft',
   scheduled_at: '',
+})
+
+const editModalOpen = ref(false)
+const savingEdit = ref(false)
+const editingPost = ref<any>(null)
+const editForm = ref({
+  catalog_item_id: '' as string | number,
+  post_type: 'feed' as 'feed' | 'carousel' | 'story',
+  caption: '',
+  media_text: '',
+  admin_notes: '',
+  comments_enabled: true,
+  status: 'draft' as 'draft' | 'scheduled',
+  scheduled_at: '',
+})
+
+const republishModalOpen = ref(false)
+const savingRepublish = ref(false)
+const republishSource = ref<any>(null)
+const republishForm = ref({
+  catalog_item_id: '' as string | number,
+  post_type: 'feed' as 'feed' | 'carousel' | 'story',
+  caption: '',
+  admin_notes: '',
+  action: 'publish_now' as 'publish_now' | 'schedule' | 'draft',
+  scheduled_at: '',
+})
+
+const commentsModalOpen = ref(false)
+const loadingComments = ref(false)
+const commentsPost = ref<any>(null)
+const postComments = ref<any[]>([])
+const commentReplyDrafts = ref<Record<string, string>>({})
+const commentBusyId = ref<string | null>(null)
+
+const deleteModalOpen = ref(false)
+const deletingPost = ref<any>(null)
+const deleteFromInstagram = ref(false)
+const deleteMetaFailedError = ref('')
+const deletingBusy = ref(false)
+
+const filteredPosts = computed(() => {
+  const q = postSearch.value.trim().toLowerCase()
+  return posts.value.filter((p: any) => {
+    if (postFilter.value === 'feed' || postFilter.value === 'carousel' || postFilter.value === 'story') {
+      if (p.post_type !== postFilter.value) return false
+    } else if (postFilter.value === 'scheduled' || postFilter.value === 'draft') {
+      if (p.status !== postFilter.value) return false
+    }
+    if (!q) return true
+    const hay = `${p.caption || ''} ${p.admin_notes || ''} ${p.catalog_item?.name || ''}`.toLowerCase()
+    return hay.includes(q)
+  })
 })
 
 const analytics = ref<any>({ summary: {}, top_posts: [] })
@@ -471,6 +963,7 @@ const loadPosts = async () => {
   try {
     const res = await request<any>('/company/channels/instagram/posts')
     posts.value = res.posts || []
+    postsSummary.value = res.summary || {}
     catalogItems.value = res.catalog_items || []
     postsMeta.value = {
       published_last_24h: Number(res.published_last_24h || 0),
@@ -616,13 +1109,212 @@ const importPosts = async () => {
   }
 }
 
-const deletePost = async (p: any) => {
+const syncPosts = async () => {
+  syncing.value = true
   try {
-    const res = await request<any>(`/company/channels/instagram/posts/${p.id}`, { method: 'DELETE' })
+    const res = await request<any>('/company/channels/instagram/posts/sync', { method: 'POST' })
     toast.success(res.message)
+    if (Array.isArray(res.warnings) && res.warnings.length) {
+      toast.warning('ملاحظة من Meta API', res.warnings[0])
+    }
+    await Promise.all([loadPosts(), loadAnalytics()])
+  } catch (err: any) {
+    toast.error('تعذرت المزامنة', extractErrorMessage(err))
+  } finally {
+    syncing.value = false
+  }
+}
+
+const openEditModal = (p: any) => {
+  editingPost.value = p
+  editForm.value = {
+    catalog_item_id: p.catalog_item_id || '',
+    post_type: (p.post_type || 'feed') as 'feed' | 'carousel' | 'story',
+    caption: p.caption || '',
+    media_text: Array.isArray(p.media_urls) ? p.media_urls.join('\n') : '',
+    admin_notes: p.admin_notes || '',
+    comments_enabled: p.comments_enabled !== false,
+    status: p.status === 'scheduled' ? 'scheduled' : 'draft',
+    scheduled_at: p.scheduled_at ? String(p.scheduled_at).replace(' ', 'T').slice(0, 16) : '',
+  }
+  editModalOpen.value = true
+}
+
+const saveEdit = async () => {
+  if (!editingPost.value) return
+  savingEdit.value = true
+  try {
+    const body: any = {
+      admin_notes: editForm.value.admin_notes,
+      catalog_item_id: editForm.value.catalog_item_id ? Number(editForm.value.catalog_item_id) : null,
+    }
+    if (editingPost.value.post_type !== 'story') {
+      body.comments_enabled = editForm.value.comments_enabled
+    }
+    if (editingPost.value.status !== 'published') {
+      body.post_type = editForm.value.post_type
+      body.caption = editForm.value.caption
+      body.media_urls = editForm.value.media_text.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+      body.status = editForm.value.status
+      body.scheduled_at = editForm.value.status === 'scheduled' ? editForm.value.scheduled_at : null
+    }
+    const res = await request<any>(`/company/channels/instagram/posts/${editingPost.value.id}`, {
+      method: 'PUT',
+      body,
+    })
+    toast.success(res.message)
+    editModalOpen.value = false
     await loadPosts()
   } catch (err: any) {
-    toast.error('تعذر الحذف', extractErrorMessage(err))
+    toast.error('تعذر حفظ التعديلات', extractErrorMessage(err))
+  } finally {
+    savingEdit.value = false
+  }
+}
+
+const openRepublishModal = (p: any) => {
+  republishSource.value = p
+  republishForm.value = {
+    catalog_item_id: p.catalog_item_id || '',
+    post_type: (p.post_type || 'feed') as 'feed' | 'carousel' | 'story',
+    caption: p.caption || '',
+    admin_notes: p.admin_notes || '',
+    action: 'publish_now',
+    scheduled_at: '',
+  }
+  republishModalOpen.value = true
+}
+
+const submitRepublish = async () => {
+  if (!republishSource.value) return
+  savingRepublish.value = true
+  try {
+    const res = await request<any>(`/company/channels/instagram/posts/${republishSource.value.id}/republish`, {
+      method: 'POST',
+      body: {
+        catalog_item_id: republishForm.value.catalog_item_id ? Number(republishForm.value.catalog_item_id) : null,
+        post_type: republishForm.value.post_type,
+        caption: republishForm.value.caption,
+        admin_notes: republishForm.value.admin_notes,
+        action: republishForm.value.action,
+        scheduled_at: republishForm.value.action === 'schedule' ? republishForm.value.scheduled_at : null,
+      },
+    })
+    toast.success(res.message)
+    republishModalOpen.value = false
+    await loadPosts()
+  } catch (err: any) {
+    toast.error('تعذرت إعادة النشر', extractErrorMessage(err))
+  } finally {
+    savingRepublish.value = false
+  }
+}
+
+const loadPostComments = async (p: any) => {
+  loadingComments.value = true
+  try {
+    const res = await request<any>(`/company/channels/instagram/posts/${p.id}/comments`)
+    postComments.value = res.comments || []
+  } catch (err: any) {
+    toast.error('تعذر جلب التعليقات', extractErrorMessage(err))
+  } finally {
+    loadingComments.value = false
+  }
+}
+
+const openCommentsModal = async (p: any) => {
+  commentsPost.value = p
+  postComments.value = []
+  commentReplyDrafts.value = {}
+  commentsModalOpen.value = true
+  await loadPostComments(p)
+}
+
+const replyToCommentItem = async (c: any) => {
+  if (!commentsPost.value) return
+  const replyText = (commentReplyDrafts.value[c.id] || '').trim()
+  if (!replyText) return
+  commentBusyId.value = c.id
+  try {
+    const res = await request<any>(`/company/channels/instagram/posts/${commentsPost.value.id}/comments/${c.id}/reply`, {
+      method: 'POST',
+      body: { reply: replyText },
+    })
+    toast.success(res.message)
+    commentReplyDrafts.value[c.id] = ''
+    await Promise.all([loadPostComments(commentsPost.value), loadPosts()])
+  } catch (err: any) {
+    toast.error('تعذر إرسال الرد', extractErrorMessage(err))
+  } finally {
+    commentBusyId.value = null
+  }
+}
+
+const toggleHideCommentItem = async (c: any) => {
+  if (!commentsPost.value) return
+  commentBusyId.value = c.id
+  try {
+    const res = await request<any>(`/company/channels/instagram/posts/${commentsPost.value.id}/comments/${c.id}/toggle-hide`, {
+      method: 'POST',
+      body: { hide: !c.hidden },
+    })
+    toast.success(res.message)
+    c.hidden = Boolean(res.hidden)
+  } catch (err: any) {
+    toast.error('تعذر تحديث التعليق', extractErrorMessage(err))
+  } finally {
+    commentBusyId.value = null
+  }
+}
+
+const deleteCommentItem = async (c: any) => {
+  if (!commentsPost.value) return
+  commentBusyId.value = c.id
+  try {
+    const res = await request<any>(`/company/channels/instagram/posts/${commentsPost.value.id}/comments/${c.id}`, {
+      method: 'DELETE',
+    })
+    toast.success(res.message)
+    postComments.value = postComments.value.filter(x => x.id !== c.id)
+    await loadPosts()
+  } catch (err: any) {
+    toast.error('تعذر حذف التعليق', extractErrorMessage(err))
+  } finally {
+    commentBusyId.value = null
+  }
+}
+
+const openDeleteModal = (p: any) => {
+  deletingPost.value = p
+  deleteFromInstagram.value = false
+  deleteMetaFailedError.value = ''
+  deleteModalOpen.value = true
+}
+
+const confirmDeletePost = async (forceLocal = false) => {
+  if (!deletingPost.value) return
+  deletingBusy.value = true
+  deleteMetaFailedError.value = ''
+  try {
+    const res = await request<any>(`/company/channels/instagram/posts/${deletingPost.value.id}`, {
+      method: 'DELETE',
+      body: {
+        delete_from_instagram: forceLocal ? false : deleteFromInstagram.value,
+        force_local: forceLocal,
+      },
+    })
+    toast.success(res.message)
+    deleteModalOpen.value = false
+    await Promise.all([loadPosts(), loadAnalytics()])
+  } catch (err: any) {
+    const msg = extractErrorMessage(err)
+    if (deleteFromInstagram.value && !forceLocal) {
+      deleteMetaFailedError.value = msg
+    } else {
+      toast.error('تعذر الحذف', msg)
+    }
+  } finally {
+    deletingBusy.value = false
   }
 }
 

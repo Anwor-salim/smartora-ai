@@ -8,6 +8,7 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-Schedule::command('appointments:sync-sheets')->everyMinute()->withoutOverlapping();
-Schedule::command('smartora:send-reminders')->everyFiveMinutes()->withoutOverlapping();
-Schedule::command('smartora:publish-instagram-posts')->everyMinute()->withoutOverlapping();
+Schedule::command('appointments:sync-sheets')->everyMinute()->withoutOverlapping(5);
+Schedule::command('smartora:send-reminders')->everyFiveMinutes()->withoutOverlapping(5);
+Schedule::command('smartora:publish-instagram-posts')->everyMinute()->withoutOverlapping(5);
+Schedule::command('smartora:sync-instagram-insights')->hourly()->withoutOverlapping();

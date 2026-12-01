@@ -631,9 +631,21 @@ class CompanyChannelsController extends Controller
             return $resp;
         }
 
+        $postsQuery = InstagramPost::where('company_id', $company->id);
+        $summary = [
+            'total_posts' => (clone $postsQuery)->count(),
+            'stories_count' => (clone $postsQuery)->where('post_type', 'story')->count(),
+            'total_likes' => (int) (clone $postsQuery)->sum('likes_count'),
+            'total_comments' => (int) (clone $postsQuery)->sum('comments_count'),
+            'total_views' => (int) (clone $postsQuery)->sum('views_count'),
+            'total_orders' => (int) (clone $postsQuery)->sum('orders_count'),
+            'total_revenue' => round((float) (clone $postsQuery)->sum('orders_revenue'), 2),
+        ];
+
         $posts = InstagramPost::with('catalogItem:id,name,price,currency,image_url,is_available,stock_quantity')
             ->where('company_id', $company->id)
-            ->orderByDesc('created_at')
+            ->orderByRaw('COALESCE(published_at, created_at) DESC')
+            ->orderByDesc('id')
             ->limit(100)
             ->get()
             ->map(function (InstagramPost $p) {
@@ -651,6 +663,7 @@ class CompanyChannelsController extends Controller
 
         return response()->json([
             'posts' => $posts,
+            'summary' => $summary,
             'catalog_items' => $catalogItems,
             'published_last_24h' => $publisher->countPublishedLast24Hours($company),
             'daily_limit' => InstagramPublishingService::MAX_DAILY_POSTS,
@@ -820,7 +833,40 @@ class CompanyChannelsController extends Controller
         ]);
     }
 
-    public function deleteInstagramPost(Request $request, int $id): JsonResponse
+    public function syncInstagramPosts(Request $request, InstagramPublishingService $publisher): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $res = $publisher->syncAllMediaAndMetrics($company);
+        if (empty($res['ok'])) {
+            return response()->json(['message' => $res['error'] ?? 'تعذر مزامنة المنشورات والستوري'], 422);
+        }
+
+        $parts = [];
+        if (($res['synced'] ?? 0) > 0) {
+            $parts[] = "{$res['synced']} منشور جديد";
+        }
+        if (($res['stories_synced'] ?? 0) > 0) {
+            $parts[] = "{$res['stories_synced']} ستوري جديدة";
+        }
+        $summaryText = !empty($parts) ? implode(' و ', $parts) : 'تحديث كافة الأرقام والإحصاءات';
+
+        return response()->json([
+            'message' => "تمت المزامنة بنجاح: {$summaryText} (تم تحديث {$res['updated']} سجل)",
+            'synced' => $res['synced'] ?? 0,
+            'stories_synced' => $res['stories_synced'] ?? 0,
+            'updated' => $res['updated'] ?? 0,
+            'warnings' => $res['warnings'] ?? [],
+        ]);
+    }
+
+    public function updateInstagramPost(Request $request, int $id, InstagramService $igService): JsonResponse
     {
         $company = $this->resolveCompany($request);
         if (!$company) {
@@ -831,9 +877,328 @@ class CompanyChannelsController extends Controller
         }
 
         $post = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+
+        $validated = $request->validate([
+            'admin_notes' => 'nullable|string|max:2000',
+            'catalog_item_id' => 'nullable|integer',
+            'comments_enabled' => 'nullable|boolean',
+            'caption' => 'nullable|string|max:2200',
+            'media_urls' => 'nullable|array|min:1|max:10',
+            'media_urls.*' => 'required|string|max:1000',
+            'post_type' => 'nullable|in:feed,carousel,story',
+            'scheduled_at' => 'nullable|date',
+            'status' => 'nullable|in:draft,scheduled',
+        ]);
+
+        $updates = [];
+
+        if ($request->exists('admin_notes')) {
+            $notes = trim((string) ($validated['admin_notes'] ?? ''));
+            $updates['admin_notes'] = $notes !== '' ? $notes : null;
+        }
+
+        if ($request->exists('catalog_item_id')) {
+            if (!empty($validated['catalog_item_id'])) {
+                $item = CatalogItem::where('company_id', $company->id)->findOrFail((int) $validated['catalog_item_id']);
+                $updates['catalog_item_id'] = $item->id;
+            } else {
+                $updates['catalog_item_id'] = null;
+            }
+        }
+
+        if ($post->status !== 'published') {
+            if ($request->exists('caption')) {
+                $caption = trim((string) ($validated['caption'] ?? ''));
+                $updates['caption'] = $caption !== '' ? $caption : null;
+            }
+            if ($request->exists('media_urls') && !empty($validated['media_urls'])) {
+                $updates['media_urls'] = array_values(array_filter(array_map('trim', (array) $validated['media_urls'])));
+            }
+            if ($request->exists('post_type') && !empty($validated['post_type'])) {
+                $updates['post_type'] = $validated['post_type'];
+            }
+            if ($request->exists('scheduled_at')) {
+                if (!empty($validated['scheduled_at'])) {
+                    $tz = trim((string) ($company->settings['booking_timezone'] ?? 'Asia/Riyadh')) ?: 'Asia/Riyadh';
+                    $updates['scheduled_at'] = Carbon::parse($validated['scheduled_at'], $tz)->setTimezone(config('app.timezone', 'UTC'));
+                } else {
+                    $updates['scheduled_at'] = null;
+                }
+            }
+            if ($request->exists('status') && !empty($validated['status'])) {
+                $updates['status'] = $validated['status'];
+            }
+            if ($request->exists('comments_enabled')) {
+                $updates['comments_enabled'] = (bool) $validated['comments_enabled'];
+            }
+        } elseif ($request->exists('comments_enabled') && (bool) $validated['comments_enabled'] !== (bool) $post->comments_enabled) {
+            if ($post->instagram_media_id) {
+                $igRes = $igService->updateMediaCommentStatus(
+                    $company,
+                    (string) $post->instagram_media_id,
+                    (bool) $validated['comments_enabled']
+                );
+                if (empty($igRes['success'])) {
+                    return response()->json([
+                        'message' => $igRes['error'] ?? 'تعذر تحديث حالة التعليقات على إنستقرام',
+                    ], 422);
+                }
+            }
+            $updates['comments_enabled'] = (bool) $validated['comments_enabled'];
+        }
+
+        if (!empty($updates)) {
+            $post->update($updates);
+        }
+
+        $fresh = $post->fresh('catalogItem');
+        $arr = $fresh->toArray();
+        $arr['status_label'] = $fresh->statusLabelArabic();
+
+        return response()->json([
+            'message' => 'تم حفظ تعديلات المنشور بنجاح',
+            'post' => $arr,
+        ]);
+    }
+
+    public function republishInstagramPost(Request $request, int $id, InstagramPublishingService $publisher): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $source = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+
+        $validated = $request->validate([
+            'caption' => 'nullable|string|max:2200',
+            'catalog_item_id' => 'nullable|integer',
+            'media_urls' => 'nullable|array|min:1|max:10',
+            'media_urls.*' => 'required|string|max:1000',
+            'post_type' => 'nullable|in:feed,carousel,story',
+            'action' => 'nullable|in:publish_now,schedule,draft',
+            'scheduled_at' => 'nullable|date',
+            'admin_notes' => 'nullable|string|max:2000',
+        ]);
+
+        $catalogItemId = $source->catalog_item_id;
+        if ($request->exists('catalog_item_id')) {
+            $catalogItemId = !empty($validated['catalog_item_id'])
+                ? CatalogItem::where('company_id', $company->id)->findOrFail((int) $validated['catalog_item_id'])->id
+                : null;
+        }
+
+        $mediaUrls = $request->exists('media_urls') && !empty($validated['media_urls'])
+            ? array_values(array_filter(array_map('trim', (array) $validated['media_urls'])))
+            : array_values((array) ($source->media_urls ?? []));
+
+        if (empty($mediaUrls)) {
+            return response()->json(['message' => 'لا توجد صور أو وسائط في هذا المنشور لإعادة نشرها'], 422);
+        }
+
+        $action = $validated['action'] ?? 'publish_now';
+        $scheduledAt = null;
+        if ($action === 'schedule') {
+            $tz = trim((string) ($company->settings['booking_timezone'] ?? 'Asia/Riyadh')) ?: 'Asia/Riyadh';
+            $scheduledAt = !empty($validated['scheduled_at'])
+                ? Carbon::parse($validated['scheduled_at'], $tz)->setTimezone(config('app.timezone', 'UTC'))
+                : Carbon::now()->addHour();
+        }
+
+        $caption = $request->exists('caption')
+            ? trim((string) ($validated['caption'] ?? ''))
+            : trim((string) ($source->caption ?? ''));
+
+        $adminNotes = $request->exists('admin_notes')
+            ? trim((string) ($validated['admin_notes'] ?? ''))
+            : trim((string) ($source->admin_notes ?? ''));
+
+        $clone = InstagramPost::create([
+            'company_id' => $company->id,
+            'catalog_item_id' => $catalogItemId,
+            'post_type' => $validated['post_type'] ?? $source->post_type ?? 'feed',
+            'caption' => $caption !== '' ? $caption : null,
+            'media_urls' => $mediaUrls,
+            'admin_notes' => $adminNotes !== '' ? $adminNotes : null,
+            'status' => $action === 'schedule' ? 'scheduled' : 'draft',
+            'scheduled_at' => $scheduledAt,
+        ]);
+
+        if ($action === 'publish_now') {
+            $pubRes = $publisher->publishPost($clone);
+            if (empty($pubRes['ok'])) {
+                return response()->json([
+                    'message' => $pubRes['error'] ?? 'تعذر إعادة النشر على إنستقرام',
+                    'post' => $clone->fresh('catalogItem'),
+                ], 422);
+            }
+
+            return response()->json([
+                'message' => 'تم استنساخ المنشور ونشره على إنستقرام بنجاح!',
+                'post' => $pubRes['post'],
+            ], 201);
+        }
+
+        return response()->json([
+            'message' => $action === 'schedule' ? 'تم استنساخ وجدولة المنشور بنجاح' : 'تم حفظ نسخة مسودة جديدة بنجاح',
+            'post' => $clone->load('catalogItem'),
+        ], 201);
+    }
+
+    public function instagramPostComments(Request $request, int $id, InstagramService $igService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $post = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+        if (!$post->instagram_media_id) {
+            return response()->json([
+                'comments' => [],
+                'comments_enabled' => (bool) $post->comments_enabled,
+                'message' => 'هذا المنشور لم يُنشر بعد على إنستقرام',
+            ]);
+        }
+
+        $res = $igService->fetchMediaComments($company, (string) $post->instagram_media_id);
+        if (empty($res['success'])) {
+            return response()->json(['message' => $res['error'] ?? 'تعذر جلب التعليقات'], 422);
+        }
+
+        $comments = (array) ($res['comments'] ?? []);
+        if (count($comments) > (int) $post->comments_count) {
+            $post->update(['comments_count' => count($comments)]);
+        }
+
+        return response()->json([
+            'post_id' => $post->id,
+            'comments_enabled' => (bool) $post->comments_enabled,
+            'comments' => $comments,
+        ]);
+    }
+
+    public function replyInstagramPostComment(Request $request, int $id, string $commentId, InstagramService $igService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $post = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+        $validated = $request->validate([
+            'reply' => 'required|string|max:1000',
+        ]);
+
+        $res = $igService->replyToComment($company, $commentId, $validated['reply']);
+        if (empty($res['success'])) {
+            return response()->json(['message' => $res['error'] ?? 'تعذر إرسال الرد على التعليق'], 422);
+        }
+
+        $post->increment('comments_count');
+
+        return response()->json([
+            'message' => 'تم إرسال الرد على التعليق بنجاح',
+            'reply_id' => $res['data']['id'] ?? $res['reply_id'] ?? null,
+        ]);
+    }
+
+    public function toggleHideInstagramPostComment(Request $request, int $id, string $commentId, InstagramService $igService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        InstagramPost::where('company_id', $company->id)->findOrFail($id);
+        $validated = $request->validate([
+            'hide' => 'required|boolean',
+        ]);
+
+        $hide = (bool) $validated['hide'];
+        $res = $igService->toggleHideComment($company, $commentId, $hide);
+        if (empty($res['success'])) {
+            return response()->json(['message' => $res['error'] ?? 'تعذر تحديث حالة إخفاء التعليق'], 422);
+        }
+
+        return response()->json([
+            'message' => $hide ? 'تم إخفاء التعليق عن المتابعين' : 'تم إظهار التعليق للجميع',
+            'hidden' => $hide,
+        ]);
+    }
+
+    public function deleteInstagramPostComment(Request $request, int $id, string $commentId, InstagramService $igService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $post = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+        $res = $igService->deleteComment($company, $commentId);
+        if (empty($res['success'])) {
+            return response()->json(['message' => $res['error'] ?? 'تعذر حذف التعليق من إنستقرام'], 422);
+        }
+
+        if ($post->comments_count > 0) {
+            $post->decrement('comments_count');
+        }
+
+        return response()->json(['message' => 'تم حذف التعليق بنجاح']);
+    }
+
+    public function deleteInstagramPost(Request $request, int $id, InstagramService $igService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'instagram')) {
+            return $resp;
+        }
+
+        $post = InstagramPost::where('company_id', $company->id)->findOrFail($id);
+        $deleteFromIg = $request->boolean('delete_from_instagram', false);
+        $forceLocal = $request->boolean('force_local', false);
+        $deletedFromInstagram = false;
+
+        if ($deleteFromIg && $post->instagram_media_id) {
+            $delRes = $igService->deletePublishedMedia($company, (string) $post->instagram_media_id);
+            if (empty($delRes['success'])) {
+                if (!$forceLocal) {
+                    return response()->json([
+                        'message' => $delRes['error'] ?? 'تعذر الحذف من إنستقرام (قد يتطلب حساب إنستقرام مربوطاً بصفحة فيسبوك أو لا يدعم حذف الستوري).',
+                        'instagram_delete_failed' => true,
+                    ], 422);
+                }
+            } else {
+                $deletedFromInstagram = true;
+            }
+        }
+
         $post->delete();
 
-        return response()->json(['message' => 'تم حذف السجل بنجاح']);
+        return response()->json([
+            'message' => $deletedFromInstagram
+                ? 'تم حذف المنشور من إنستقرام ومن لوحة SmartOra بنجاح'
+                : 'تم حذف السجل من لوحة SmartOra بنجاح',
+            'deleted_from_instagram' => $deletedFromInstagram,
+        ]);
     }
 
     public function instagramAnalytics(Request $request, InstagramPublishingService $publisher): JsonResponse
@@ -850,13 +1215,18 @@ class CompanyChannelsController extends Controller
             ->where('company_id', $company->id)
             ->get();
 
+        $totalLikes = (int) $posts->sum('likes_count');
+        $totalViews = (int) $posts->sum('views_count');
+        $totalReach = (int) $posts->sum('reach_count');
+        $totalSaved = (int) $posts->sum('saved_count');
+        $totalShares = (int) $posts->sum('shares_count');
         $totalComments = (int) $posts->sum('comments_count');
         $totalDm = (int) $posts->sum('dm_inquiries_count');
         $totalOrders = (int) $posts->sum('orders_count');
         $totalRevenue = round((float) $posts->sum('orders_revenue'), 2);
-        $totalEngagements = $totalComments + $totalDm;
+        $totalEngagements = $totalLikes + $totalComments + $totalDm;
 
-        $topPosts = $posts->sortByDesc(fn(InstagramPost $p) => ($p->orders_revenue * 1000) + $p->comments_count + $p->dm_inquiries_count)
+        $topPosts = $posts->sortByDesc(fn(InstagramPost $p) => ($p->orders_revenue * 1000) + $p->views_count + ($p->likes_count * 5) + $p->comments_count + $p->dm_inquiries_count)
             ->take(20)
             ->values()
             ->map(function (InstagramPost $p) {
@@ -868,10 +1238,18 @@ class CompanyChannelsController extends Controller
                     'permalink' => $p->permalink,
                     'status' => $p->status,
                     'status_label' => $p->statusLabelArabic(),
+                    'is_story_expired' => (bool) $p->is_story_expired,
                     'catalog_item' => $p->catalogItem,
-                    'comments_count' => $p->comments_count,
-                    'dm_inquiries_count' => $p->dm_inquiries_count,
-                    'orders_count' => $p->orders_count,
+                    'likes_count' => (int) $p->likes_count,
+                    'views_count' => (int) $p->views_count,
+                    'reach_count' => (int) $p->reach_count,
+                    'saved_count' => (int) $p->saved_count,
+                    'shares_count' => (int) $p->shares_count,
+                    'replies_count' => (int) $p->replies_count,
+                    'exits_count' => (int) $p->exits_count,
+                    'comments_count' => (int) $p->comments_count,
+                    'dm_inquiries_count' => (int) $p->dm_inquiries_count,
+                    'orders_count' => (int) $p->orders_count,
                     'orders_revenue' => (float) $p->orders_revenue,
                     'conversion_rate' => $eng > 0 ? round(($p->orders_count / $eng) * 100, 1) : 0,
                     'published_at' => $p->published_at?->format('Y-m-d H:i'),
@@ -881,10 +1259,16 @@ class CompanyChannelsController extends Controller
         return response()->json([
             'summary' => [
                 'total_posts' => $posts->count(),
+                'stories_count' => $posts->where('post_type', 'story')->count(),
                 'published_posts' => $posts->where('status', 'published')->count(),
                 'scheduled_posts' => $posts->where('status', 'scheduled')->count(),
                 'published_last_24h' => $publisher->countPublishedLast24Hours($company),
                 'daily_limit' => InstagramPublishingService::MAX_DAILY_POSTS,
+                'total_likes' => $totalLikes,
+                'total_views' => $totalViews,
+                'total_reach' => $totalReach,
+                'total_saved' => $totalSaved,
+                'total_shares' => $totalShares,
                 'total_comments' => $totalComments,
                 'total_dm_inquiries' => $totalDm,
                 'total_orders' => $totalOrders,

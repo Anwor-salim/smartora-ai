@@ -421,9 +421,40 @@ class WebhookController extends Controller
                 }
             }
 
-            // Branch B: Comments Automation (Comment-to-DM with post/product awareness)
+            // Branch B: Comments Automation & Story Insights Archiving
             foreach (($entry['changes'] ?? []) as $change) {
-                if (($change['field'] ?? null) !== 'comments') {
+                $field = $change['field'] ?? null;
+
+                if ($field === 'story_insights') {
+                    $sv = is_array($change['value'] ?? null) ? $change['value'] : [];
+                    $sMediaId = trim((string) ($sv['media_id'] ?? ''));
+                    if ($sMediaId !== '') {
+                        $sCompany = $this->resolveInstagramCompany($company, $entryIgId, $entryIgId);
+                        if ($sCompany) {
+                            $storyPost = InstagramPost::firstOrNew([
+                                'company_id' => $sCompany->id,
+                                'instagram_media_id' => $sMediaId,
+                            ]);
+                            if (!$storyPost->exists) {
+                                $storyPost->post_type = 'story';
+                                $storyPost->status = 'published';
+                                $storyPost->published_at = now();
+                            }
+                            $views = (int) ($sv['views'] ?? $sv['impressions'] ?? $storyPost->views_count);
+                            $storyPost->views_count = max((int) $storyPost->views_count, $views);
+                            $storyPost->reach_count = max((int) $storyPost->reach_count, (int) ($sv['reach'] ?? 0));
+                            $storyPost->replies_count = max((int) $storyPost->replies_count, (int) ($sv['replies'] ?? 0));
+                            $storyPost->shares_count = max((int) $storyPost->shares_count, (int) ($sv['shares'] ?? 0));
+                            $storyPost->exits_count = max((int) $storyPost->exits_count, (int) ($sv['exits'] ?? 0));
+                            $storyPost->is_story_expired = true;
+                            $storyPost->last_synced_at = now();
+                            $storyPost->save();
+                        }
+                    }
+                    continue;
+                }
+
+                if ($field !== 'comments') {
                     continue;
                 }
 

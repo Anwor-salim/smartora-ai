@@ -222,10 +222,17 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/instagram/analytics', [CompanyChannelsController::class, 'instagramAnalytics']);
             Route::post('/instagram/posts', [CompanyChannelsController::class, 'createInstagramPost']);
             Route::post('/instagram/posts/import', [CompanyChannelsController::class, 'importInstagramPosts']);
+            Route::post('/instagram/posts/sync', [CompanyChannelsController::class, 'syncInstagramPosts']);
             Route::post('/instagram/upload-media', [CompanyChannelsController::class, 'uploadInstagramMedia']);
             Route::post('/instagram/resubscribe', [CompanyChannelsController::class, 'resubscribeInstagramWebhook']);
             Route::post('/instagram/posts/{id}/publish', [CompanyChannelsController::class, 'publishInstagramPostNow']);
+            Route::post('/instagram/posts/{id}/republish', [CompanyChannelsController::class, 'republishInstagramPost']);
+            Route::put('/instagram/posts/{id}', [CompanyChannelsController::class, 'updateInstagramPost']);
             Route::put('/instagram/posts/{id}/link-product', [CompanyChannelsController::class, 'linkInstagramPostProduct']);
+            Route::get('/instagram/posts/{id}/comments', [CompanyChannelsController::class, 'instagramPostComments']);
+            Route::post('/instagram/posts/{id}/comments/{commentId}/reply', [CompanyChannelsController::class, 'replyInstagramPostComment']);
+            Route::post('/instagram/posts/{id}/comments/{commentId}/toggle-hide', [CompanyChannelsController::class, 'toggleHideInstagramPostComment']);
+            Route::delete('/instagram/posts/{id}/comments/{commentId}', [CompanyChannelsController::class, 'deleteInstagramPostComment']);
             Route::delete('/instagram/posts/{id}', [CompanyChannelsController::class, 'deleteInstagramPost']);
 
             Route::get('/messenger', [CompanyChannelsController::class, 'messengerStatus']);

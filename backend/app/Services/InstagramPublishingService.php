@@ -205,6 +205,7 @@ class InstagramPublishingService
         }
 
         $imported = 0;
+        $now = Carbon::now();
         foreach ((array) ($res['items'] ?? []) as $item) {
             $mediaId = trim((string) ($item['id'] ?? ''));
             if ($mediaId === '') {
@@ -214,6 +215,9 @@ class InstagramPublishingService
             $mediaUrl = trim((string) ($item['media_url'] ?? $item['thumbnail_url'] ?? ''));
             $mediaType = strtoupper((string) ($item['media_type'] ?? 'IMAGE'));
             $postType = $mediaType === 'CAROUSEL_ALBUM' ? 'carousel' : 'feed';
+            $likesCount = isset($item['like_count']) ? (int) $item['like_count'] : null;
+            $commentsCount = isset($item['comments_count']) ? (int) $item['comments_count'] : null;
+            $commentsEnabled = array_key_exists('is_comment_enabled', $item) ? (bool) $item['is_comment_enabled'] : null;
 
             $existing = InstagramPost::where('company_id', $company->id)
                 ->where('instagram_media_id', $mediaId)
@@ -223,6 +227,10 @@ class InstagramPublishingService
                 $existing->update([
                     'permalink' => $item['permalink'] ?? $existing->permalink,
                     'caption' => $existing->caption ?: ($item['caption'] ?? null),
+                    'likes_count' => $likesCount ?? $existing->likes_count,
+                    'comments_count' => $commentsCount ?? $existing->comments_count,
+                    'comments_enabled' => $commentsEnabled ?? $existing->comments_enabled,
+                    'last_synced_at' => $now,
                 ]);
                 continue;
             }
@@ -235,12 +243,202 @@ class InstagramPublishingService
                 'instagram_media_id' => $mediaId,
                 'permalink' => $item['permalink'] ?? null,
                 'status' => 'published',
-                'published_at' => !empty($item['timestamp']) ? Carbon::parse($item['timestamp']) : Carbon::now(),
+                'likes_count' => $likesCount ?? 0,
+                'comments_count' => $commentsCount ?? 0,
+                'comments_enabled' => $commentsEnabled ?? true,
+                'last_synced_at' => $now,
+                'published_at' => !empty($item['timestamp']) ? Carbon::parse($item['timestamp']) : $now,
             ]);
             $imported++;
         }
 
         return ['ok' => true, 'imported' => $imported];
+    }
+
+    /**
+     * مزامنة شاملة للمنشورات والستوري النشطة وإحصاءاتها (الإعجابات، المشاهدات، الوصول، الحفظ، المشاركات).
+     */
+    public function syncAllMediaAndMetrics(Company $company, int $limit = 30): array
+    {
+        $now = Carbon::now();
+        $warnings = [];
+        $syncedFeed = 0;
+        $syncedStories = 0;
+        $updated = 0;
+
+        $mediaRes = $this->instagramService->fetchRecentMedia($company, $limit);
+        if (empty($mediaRes['success'])) {
+            return [
+                'ok' => false,
+                'error' => $mediaRes['error'] ?? 'تعذر مزامنة منشورات إنستقرام',
+                'synced' => 0,
+                'stories_synced' => 0,
+                'updated' => 0,
+            ];
+        }
+
+        foreach ((array) ($mediaRes['items'] ?? []) as $item) {
+            $mediaId = trim((string) ($item['id'] ?? ''));
+            if ($mediaId === '') {
+                continue;
+            }
+
+            $mediaUrl = trim((string) ($item['media_url'] ?? $item['thumbnail_url'] ?? ''));
+            $mediaType = strtoupper((string) ($item['media_type'] ?? 'IMAGE'));
+            $postType = $mediaType === 'CAROUSEL_ALBUM' ? 'carousel' : 'feed';
+
+            $likesCount = isset($item['like_count']) ? (int) $item['like_count'] : null;
+            $commentsCount = isset($item['comments_count']) ? (int) $item['comments_count'] : null;
+            $commentsEnabled = array_key_exists('is_comment_enabled', $item) ? (bool) $item['is_comment_enabled'] : null;
+
+            $existing = InstagramPost::where('company_id', $company->id)
+                ->where('instagram_media_id', $mediaId)
+                ->first();
+
+            if ($existing) {
+                $existing->update([
+                    'permalink' => $item['permalink'] ?? $existing->permalink,
+                    'caption' => $existing->caption ?: ($item['caption'] ?? null),
+                    'media_urls' => !empty($existing->media_urls) ? $existing->media_urls : ($mediaUrl !== '' ? [$mediaUrl] : []),
+                    'likes_count' => $likesCount ?? $existing->likes_count,
+                    'comments_count' => $commentsCount ?? $existing->comments_count,
+                    'comments_enabled' => $commentsEnabled ?? $existing->comments_enabled,
+                    'last_synced_at' => $now,
+                ]);
+                $updated++;
+            } else {
+                InstagramPost::create([
+                    'company_id' => $company->id,
+                    'post_type' => $postType,
+                    'caption' => $item['caption'] ?? null,
+                    'media_urls' => $mediaUrl !== '' ? [$mediaUrl] : [],
+                    'instagram_media_id' => $mediaId,
+                    'permalink' => $item['permalink'] ?? null,
+                    'status' => 'published',
+                    'likes_count' => $likesCount ?? 0,
+                    'comments_count' => $commentsCount ?? 0,
+                    'comments_enabled' => $commentsEnabled ?? true,
+                    'last_synced_at' => $now,
+                    'published_at' => !empty($item['timestamp']) ? Carbon::parse($item['timestamp']) : $now,
+                ]);
+                $syncedFeed++;
+            }
+        }
+
+        $activeStoryIds = [];
+        $storiesRes = $this->instagramService->fetchActiveStories($company, $limit);
+        if (!empty($storiesRes['success'])) {
+            foreach ((array) ($storiesRes['items'] ?? []) as $story) {
+                $storyId = trim((string) ($story['id'] ?? ''));
+                if ($storyId === '') {
+                    continue;
+                }
+                $activeStoryIds[] = $storyId;
+                $storyUrl = trim((string) ($story['media_url'] ?? $story['thumbnail_url'] ?? ''));
+
+                $existingStory = InstagramPost::where('company_id', $company->id)
+                    ->where('instagram_media_id', $storyId)
+                    ->first();
+
+                if ($existingStory) {
+                    $existingStory->update([
+                        'post_type' => 'story',
+                        'permalink' => $story['permalink'] ?? $existingStory->permalink,
+                        'media_urls' => !empty($existingStory->media_urls) ? $existingStory->media_urls : ($storyUrl !== '' ? [$storyUrl] : []),
+                        'is_story_expired' => false,
+                        'last_synced_at' => $now,
+                    ]);
+                    $updated++;
+                } else {
+                    InstagramPost::create([
+                        'company_id' => $company->id,
+                        'post_type' => 'story',
+                        'caption' => $story['caption'] ?? null,
+                        'media_urls' => $storyUrl !== '' ? [$storyUrl] : [],
+                        'instagram_media_id' => $storyId,
+                        'permalink' => $story['permalink'] ?? null,
+                        'status' => 'published',
+                        'is_story_expired' => false,
+                        'last_synced_at' => $now,
+                        'published_at' => !empty($story['timestamp']) ? Carbon::parse($story['timestamp']) : $now,
+                    ]);
+                    $syncedStories++;
+                }
+            }
+
+            // تعليم الستوري القديمة التي انتهت صلاحيتها (تجاوزت 24 ساعة أو لم تعد نشطة لدى Meta) مع الحفاظ على أرقامها المؤرشفة
+            $expireQuery = InstagramPost::where('company_id', $company->id)
+                ->where('post_type', 'story')
+                ->where('status', 'published')
+                ->whereNotNull('instagram_media_id');
+
+            if (!empty($activeStoryIds)) {
+                $expireQuery->where(function ($q) use ($activeStoryIds, $now) {
+                    $q->whereNotIn('instagram_media_id', $activeStoryIds)
+                        ->orWhere('published_at', '<', $now->copy()->subHours(24));
+                });
+            }
+
+            $expireQuery->update(['is_story_expired' => true]);
+        } elseif (!empty($storiesRes['error'])) {
+            $warnings[] = 'تعذر جلب الستوري النشطة: ' . $storiesRes['error'];
+        }
+
+        // تحديث إحصاءات المشاهدات والوصول والحفظ والمشاركات لأحدث 25 منشوراً وستوري منشوراً
+        $postsToInspect = InstagramPost::where('company_id', $company->id)
+            ->where('status', 'published')
+            ->whereNotNull('instagram_media_id')
+            ->orderByDesc('published_at')
+            ->limit(25)
+            ->get();
+
+        foreach ($postsToInspect as $post) {
+            if ($post->post_type === 'story' && $post->is_story_expired) {
+                continue;
+            }
+
+            $insights = $this->instagramService->fetchMediaInsights(
+                $company,
+                (string) $post->instagram_media_id,
+                (string) $post->post_type
+            );
+
+            if (empty($insights['success'])) {
+                if (!empty($insights['too_few_viewers'])) {
+                    $warnings[] = 'بعض الستوري أقل من 5 مشاهدات حالياً (قيود Meta).';
+                }
+                continue;
+            }
+
+            $m = (array) ($insights['metrics'] ?? []);
+            if ($post->post_type === 'story') {
+                $post->update([
+                    'views_count' => max((int) $post->views_count, (int) ($m['views'] ?? 0)),
+                    'reach_count' => max((int) $post->reach_count, (int) ($m['reach'] ?? 0)),
+                    'replies_count' => max((int) $post->replies_count, (int) ($m['replies'] ?? 0)),
+                    'shares_count' => max((int) $post->shares_count, (int) ($m['shares'] ?? 0)),
+                    'exits_count' => max((int) $post->exits_count, (int) ($m['exits'] ?? 0)),
+                    'last_synced_at' => $now,
+                ]);
+            } else {
+                $post->update([
+                    'views_count' => max((int) $post->views_count, (int) ($m['views'] ?? 0)),
+                    'reach_count' => max((int) $post->reach_count, (int) ($m['reach'] ?? 0)),
+                    'saved_count' => max((int) $post->saved_count, (int) ($m['saved'] ?? 0)),
+                    'shares_count' => max((int) $post->shares_count, (int) ($m['shares'] ?? 0)),
+                    'last_synced_at' => $now,
+                ]);
+            }
+            $updated++;
+        }
+
+        return [
+            'ok' => true,
+            'synced' => $syncedFeed,
+            'stories_synced' => $syncedStories,
+            'updated' => $updated,
+            'warnings' => array_values(array_unique($warnings)),
+        ];
     }
 
     /**

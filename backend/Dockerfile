@@ -10,13 +10,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libzip-dev \
     libpng-dev \
     libjpeg62-turbo-dev \
+    libwebp-dev \
     libfreetype6-dev \
     libonig-dev \
     libxml2-dev \
     libicu-dev \
     unzip \
     poppler-utils \
-    && docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
     && docker-php-ext-install pdo_sqlite mbstring zip gd xml dom simplexml xmlreader xmlwriter intl \
     && rm -rf /var/lib/apt/lists/*
 

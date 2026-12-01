@@ -1076,44 +1076,12 @@ class CompanyChannelsController extends Controller
             'file' => 'required|file|mimes:jpeg,jpg,png,webp,gif,mp4,mov|max:51200', // 50 MB
         ]);
 
-        $file = $request->file('file');
-        $ext  = strtolower($file->getClientOriginalExtension() ?: 'jpg');
-        $disk = \Illuminate\Support\Facades\Storage::disk('public');
-        $dir  = "instagram-media/{$company->id}";
+        $path = InstagramPublishingService::storeUploadedMediaFile(
+            $request->file('file'),
+            "instagram-media/{$company->id}"
+        );
 
-        // Meta Instagram Publishing API only accepts baseline JPEG for photos (PNG/WebP fail with "The image format is not supported").
-        $isImage = in_array($ext, ['jpeg', 'jpg', 'png', 'webp', 'gif'], true)
-            || str_starts_with((string) $file->getMimeType(), 'image/');
-
-        $path = null;
-        if ($isImage && function_exists('imagecreatefromstring') && function_exists('imagejpeg')) {
-            $raw = @file_get_contents($file->getRealPath());
-            $src = $raw !== false ? @imagecreatefromstring($raw) : false;
-            if ($src !== false) {
-                $w = imagesx($src);
-                $h = imagesy($src);
-                $canvas = imagecreatetruecolor($w, $h);
-                $white = imagecolorallocate($canvas, 255, 255, 255);
-                imagefill($canvas, 0, 0, $white);
-                imagecopy($canvas, $src, 0, 0, 0, 0, $w, $h);
-                ob_start();
-                imagejpeg($canvas, null, 92);
-                $jpegBytes = ob_get_clean();
-                imagedestroy($canvas);
-                imagedestroy($src);
-
-                if (is_string($jpegBytes) && $jpegBytes !== '') {
-                    $path = "{$dir}/" . Str::uuid() . '.jpg';
-                    $disk->put($path, $jpegBytes);
-                }
-            }
-        }
-
-        if ($path === null) {
-            $path = $file->storeAs($dir, Str::uuid() . '.' . $ext, 'public');
-        }
-
-        $baseUrl = rtrim((string) (config('app.url') ?: $request->getSchemeAndHttpHost()), '/');
+        $baseUrl = InstagramPublishingService::resolvePublicBaseUrl($request);
         $publicUrl = "{$baseUrl}/api/public-media/{$path}";
 
         return response()->json([

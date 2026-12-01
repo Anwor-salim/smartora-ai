@@ -6,7 +6,11 @@ use App\Models\CatalogItem;
 use App\Models\Company;
 use App\Models\InstagramPost;
 use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class InstagramPublishingService
 {
@@ -107,6 +111,14 @@ class InstagramPublishingService
             $msg = 'يجب إرفاق صورة واحدة على الأقل بصيغة رابط HTTPS صالح للنشر على انستقرام.';
             $post->update(['status' => 'failed', 'error_message' => $msg]);
             return ['ok' => false, 'error' => $msg];
+        }
+        foreach ($mediaUrls as $chkUrl) {
+            $host = strtolower((string) parse_url($chkUrl, PHP_URL_HOST));
+            if ($host === '' || in_array($host, ['localhost', '127.0.0.1'], true)) {
+                $msg = "رابط الصورة غير قابل للوصول من Meta ({$chkUrl}). تأكد من ضبط APP_URL على الدومين العام https://smartora.orderssoft.com وإعادة رفع الصورة.";
+                $post->update(['status' => 'failed', 'error_message' => $msg]);
+                return ['ok' => false, 'error' => $msg];
+            }
         }
 
         $caption = (string) ($post->caption ?? '');
@@ -220,6 +232,74 @@ class InstagramPublishingService
     }
 
     /**
+     * Resolve a public base URL for media (ignoring Laravel's default http://localhost when a real host is present).
+     */
+    public static function resolvePublicBaseUrl(?Request $request = null, ?string $originalUrl = null): string
+    {
+        $configured = rtrim((string) config('app.url'), '/');
+        $configuredHost = strtolower((string) parse_url($configured, PHP_URL_HOST));
+        if ($configured !== '' && $configuredHost !== '' && !in_array($configuredHost, ['localhost', '127.0.0.1'], true)) {
+            return $configured;
+        }
+
+        if ($originalUrl) {
+            $scheme = strtolower((string) parse_url($originalUrl, PHP_URL_SCHEME));
+            $host = strtolower((string) parse_url($originalUrl, PHP_URL_HOST));
+            $port = parse_url($originalUrl, PHP_URL_PORT);
+            if ($host !== '' && !in_array($host, ['localhost', '127.0.0.1'], true)) {
+                return ($scheme ?: 'https') . '://' . $host . ($port ? ":{$port}" : '');
+            }
+        }
+
+        $req = $request ?: (app()->bound('request') ? request() : null);
+        if ($req) {
+            $reqHost = strtolower((string) $req->getHost());
+            if ($reqHost !== '' && !in_array($reqHost, ['localhost', '127.0.0.1'], true)) {
+                return rtrim($req->getSchemeAndHttpHost(), '/');
+            }
+        }
+
+        return $configured;
+    }
+
+    /**
+     * Store an uploaded image/video on the public disk, converting raster images (PNG/WebP/GIF) to baseline JPEG for Meta compatibility.
+     */
+    public static function storeUploadedMediaFile(UploadedFile $file, string $dir): string
+    {
+        $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
+        $disk = Storage::disk('public');
+        $isImage = in_array($ext, ['jpeg', 'jpg', 'png', 'webp', 'gif'], true)
+            || str_starts_with((string) $file->getMimeType(), 'image/');
+
+        if ($isImage && function_exists('imagecreatefromstring') && function_exists('imagejpeg')) {
+            $raw = @file_get_contents($file->getRealPath());
+            $src = $raw !== false ? @imagecreatefromstring($raw) : false;
+            if ($src !== false) {
+                $w = imagesx($src);
+                $h = imagesy($src);
+                $canvas = imagecreatetruecolor($w, $h);
+                $white = imagecolorallocate($canvas, 255, 255, 255);
+                imagefill($canvas, 0, 0, $white);
+                imagecopy($canvas, $src, 0, 0, 0, 0, $w, $h);
+                ob_start();
+                imagejpeg($canvas, null, 92);
+                $jpegBytes = ob_get_clean();
+                imagedestroy($canvas);
+                imagedestroy($src);
+
+                if (is_string($jpegBytes) && $jpegBytes !== '') {
+                    $path = trim($dir, '/') . '/' . Str::uuid() . '.jpg';
+                    $disk->put($path, $jpegBytes);
+                    return $path;
+                }
+            }
+        }
+
+        return (string) $file->storeAs(trim($dir, '/'), Str::uuid() . '.' . $ext, 'public');
+    }
+
+    /**
      * Rewrite local /storage/... URLs to /api/public-media/... (served by Laravel behind /api/*)
      * and convert PNG/WebP local images to baseline JPEG for Meta Graph API compatibility.
      */
@@ -241,7 +321,7 @@ class InstagramPublishingService
             return $url;
         }
 
-        $disk = \Illuminate\Support\Facades\Storage::disk('public');
+        $disk = Storage::disk('public');
         if (!$disk->exists($relPath)) {
             return $url;
         }
@@ -271,7 +351,7 @@ class InstagramPublishingService
             }
         }
 
-        $baseUrl = rtrim((string) config('app.url'), '/');
+        $baseUrl = self::resolvePublicBaseUrl(null, $url);
         return $baseUrl !== '' ? "{$baseUrl}/api/public-media/{$relPath}" : $url;
     }
 }

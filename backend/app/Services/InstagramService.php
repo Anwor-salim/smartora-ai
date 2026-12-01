@@ -592,10 +592,20 @@ class InstagramService
         $base = $this->resolveGraphBase($accessToken);
         $targetNode = str_starts_with($accessToken, 'IG') ? 'me' : $accountId;
 
-        $containerPayload = ['image_url' => trim($imageUrl)];
-        if ($isStory) {
+        $cleanUrl = trim($imageUrl);
+        $pathExt = strtolower((string) pathinfo((string) parse_url($cleanUrl, PHP_URL_PATH), PATHINFO_EXTENSION));
+        $isVideo = in_array($pathExt, ['mp4', 'mov'], true);
+
+        $containerPayload = $isVideo
+            ? [
+                'video_url' => $cleanUrl,
+                'media_type' => $isStory ? 'STORIES' : 'REELS',
+            ]
+            : ['image_url' => $cleanUrl];
+
+        if ($isStory && !$isVideo) {
             $containerPayload['media_type'] = 'STORIES';
-        } elseif (trim($caption) !== '') {
+        } elseif (!$isStory && trim($caption) !== '') {
             $containerPayload['caption'] = mb_substr(trim($caption), 0, 2200);
         }
 
@@ -608,6 +618,10 @@ class InstagramService
             // Meta's image crawler occasionally returns a transient media-type/fetch error on brand-new URLs; retry once.
             if (!$cResp->successful()) {
                 $firstErr = (string) ($cResp->json()['error']['message'] ?? '');
+                Log::warning("Instagram container attempt 1 failed for company {$company->id}", [
+                    'media_url' => $cleanUrl,
+                    'error' => $firstErr ?: $cResp->body(),
+                ]);
                 if (str_contains($firstErr, 'Only photo or video') || str_contains($firstErr, 'could not be fetched')) {
                     usleep(1200000);
                     $cResp = Http::timeout(20)

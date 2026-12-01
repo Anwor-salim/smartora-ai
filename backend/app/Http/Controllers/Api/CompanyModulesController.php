@@ -1224,12 +1224,14 @@ class CompanyModulesController extends Controller
         $item = CatalogItem::where('company_id', $company->id)->findOrFail($id);
 
         $request->validate([
-            'image' => 'required|image|mimes:jpg,jpeg,png,webp|max:8192',
+            'image' => 'required|image|mimes:jpg,jpeg,png,webp,gif|max:8192',
         ]);
 
-        $file = $request->file('image');
-        $path = $file->store("catalog/{$company->id}", 'public');
-        $baseUrl = rtrim((string) (config('app.url') ?: $request->getSchemeAndHttpHost()), '/');
+        $path = \App\Services\InstagramPublishingService::storeUploadedMediaFile(
+            $request->file('image'),
+            "catalog/{$company->id}"
+        );
+        $baseUrl = \App\Services\InstagramPublishingService::resolvePublicBaseUrl($request);
         $url = "{$baseUrl}/api/public-media/{$path}";
 
         if ($request->boolean('as_gallery')) {

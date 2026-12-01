@@ -540,4 +540,42 @@ class InstagramStoreCommerceTest extends TestCase
             && $req->method() === 'POST'
             && str_contains($req->data()['subscribed_fields'] ?? '', 'messages'));
     }
+
+    public function test_catalog_image_upload_converts_png_to_jpeg_and_blocks_localhost_publish(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('public');
+        [$company, $manager] = $this->createStoreAndManager();
+
+        $item = CatalogItem::create([
+            'company_id' => $company->id,
+            'name' => 'كوب اختبار',
+            'price' => 45,
+            'currency' => 'ر.س',
+            'is_available' => true,
+        ]);
+
+        // Even when config('app.url') defaults to http://localhost, request host is preserved cleanly as HTTPS JPEG URL
+        config(['app.url' => 'http://localhost']);
+        $png = \Illuminate\Http\UploadedFile::fake()->image('mug.png', 300, 300);
+
+        $uploadRes = $this->actingAs($manager)
+            ->post('https://smartora.orderssoft.com/api/company/catalog/' . $item->id . '/image', [
+                'image' => $png,
+            ], ['Accept' => 'application/json']);
+
+        $uploadRes->assertOk();
+        $savedUrl = (string) $uploadRes->json('image_url');
+        $this->assertStringStartsWith('https://smartora.orderssoft.com/api/public-media/', $savedUrl);
+        $this->assertStringEndsWith('.jpg', $savedUrl);
+
+        // Localhost media URLs are rejected clearly before calling Meta
+        $badPub = $this->actingAs($manager)->postJson('/api/company/channels/instagram/posts', [
+            'catalog_item_id' => $item->id,
+            'post_type' => 'feed',
+            'media_urls' => ['http://localhost/api/public-media/test.jpg'],
+            'action' => 'publish_now',
+        ]);
+        $badPub->assertStatus(422);
+        $this->assertStringContainsString('localhost', $badPub->json('message'));
+    }
 }

@@ -238,6 +238,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::get('/messenger', [CompanyChannelsController::class, 'messengerStatus']);
             Route::post('/messenger/credentials', [CompanyChannelsController::class, 'saveMessengerCredentials']);
             Route::post('/messenger/disconnect', [CompanyChannelsController::class, 'disconnectMessenger']);
+            Route::post('/messenger/resubscribe', [CompanyChannelsController::class, 'resubscribeMessengerWebhook']);
             Route::put('/messenger/comments', [CompanyChannelsController::class, 'saveMessengerComments']);
             Route::post('/messenger/simulate', [CompanyChannelsController::class, 'simulateMessengerReply']);
         });

@@ -129,6 +129,7 @@ class CompanyChannelsController extends Controller
             'meta_waba_id' => $company->meta_waba_id,
             'meta_access_token' => $company->meta_access_token,
             'meta_verify_token' => $company->getEffectiveVerifyToken(),
+            'meta_app_secret' => $company->meta_app_secret,
             'meta_webhook_url' => url("/api/webhook/meta/{$company->id}"),
             'voice_notes_enabled' => $company->hasModule('voice_notes'),
             'voice_engine_ready' => app(AudioTranscriptionService::class)->hasConfiguredEngine($company),
@@ -298,18 +299,23 @@ class CompanyChannelsController extends Controller
             'meta_waba_id' => 'nullable|string|max:100',
             'meta_access_token' => 'nullable|string',
             'meta_verify_token' => 'nullable|string|max:100',
+            'meta_app_secret' => 'nullable|string|max:160',
         ]);
 
         $phoneId = trim((string) ($validated['meta_phone_number_id'] ?? ''));
         $token = trim((string) ($validated['meta_access_token'] ?? ''));
 
-        $company->update([
+        $updates = [
             'whatsapp_provider' => 'meta_cloud',
             'meta_phone_number_id' => $phoneId ?: null,
             'meta_waba_id' => trim((string) ($validated['meta_waba_id'] ?? '')) ?: null,
             'meta_access_token' => $token ?: null,
             'meta_verify_token' => trim((string) ($validated['meta_verify_token'] ?? '')) ?: null,
-        ]);
+        ];
+        if ($request->exists('meta_app_secret')) {
+            $updates['meta_app_secret'] = trim((string) ($validated['meta_app_secret'] ?? '')) ?: null;
+        }
+        $company->update($updates);
 
         $verifiedInfo = null;
         if ($phoneId !== '' && $token !== '') {
@@ -458,6 +464,7 @@ class CompanyChannelsController extends Controller
             'instagram_username' => $company->instagram_username,
             'instagram_access_token' => $company->instagram_access_token,
             'instagram_verify_token' => $company->getEffectiveInstagramVerifyToken(),
+            'instagram_app_secret' => $company->instagram_app_secret,
             'webhook_url' => url("/api/webhook/instagram/{$company->id}"),
             'comment_reply_enabled' => (bool) $company->instagram_comment_reply_enabled,
             'comment_keywords' => $company->instagram_comment_keywords ?? '',
@@ -495,17 +502,22 @@ class CompanyChannelsController extends Controller
             'instagram_username' => 'nullable|string|max:100',
             'instagram_access_token' => 'nullable|string',
             'instagram_verify_token' => 'nullable|string|max:120',
+            'instagram_app_secret' => 'nullable|string|max:160',
         ]);
 
         $accountId = trim((string) ($validated['instagram_account_id'] ?? ''));
         $token = trim((string) ($validated['instagram_access_token'] ?? ''));
 
-        $company->update([
+        $updates = [
             'instagram_account_id' => $accountId ?: null,
             'instagram_username' => trim((string) ($validated['instagram_username'] ?? ''), "@ \t\n\r") ?: null,
             'instagram_access_token' => $token ?: null,
             'instagram_verify_token' => trim((string) ($validated['instagram_verify_token'] ?? '')) ?: null,
-        ]);
+        ];
+        if ($request->exists('instagram_app_secret')) {
+            $updates['instagram_app_secret'] = trim((string) ($validated['instagram_app_secret'] ?? '')) ?: null;
+        }
+        $company->update($updates);
 
         $followersCount = null;
         if ($token !== '') {
@@ -1292,6 +1304,7 @@ class CompanyChannelsController extends Controller
             'messenger_page_name' => $company->messenger_page_name,
             'messenger_access_token' => $company->messenger_access_token,
             'messenger_verify_token' => $company->getEffectiveMessengerVerifyToken(),
+            'messenger_app_secret' => $company->messenger_app_secret,
             'webhook_url' => url("/api/webhook/messenger/{$company->id}"),
             'comment_reply_enabled' => (bool) $company->messenger_comment_reply_enabled,
             'comment_keywords' => $company->messenger_comment_keywords ?? '',
@@ -1329,17 +1342,22 @@ class CompanyChannelsController extends Controller
             'messenger_page_name' => 'nullable|string|max:150',
             'messenger_access_token' => 'nullable|string',
             'messenger_verify_token' => 'nullable|string|max:120',
+            'messenger_app_secret' => 'nullable|string|max:160',
         ]);
 
         $pageId = trim((string) ($validated['messenger_page_id'] ?? ''));
         $token = trim((string) ($validated['messenger_access_token'] ?? ''));
 
-        $company->update([
+        $updates = [
             'messenger_page_id' => $pageId ?: null,
             'messenger_page_name' => trim((string) ($validated['messenger_page_name'] ?? '')) ?: null,
             'messenger_access_token' => $token ?: null,
             'messenger_verify_token' => trim((string) ($validated['messenger_verify_token'] ?? '')) ?: null,
-        ]);
+        ];
+        if ($request->exists('messenger_app_secret')) {
+            $updates['messenger_app_secret'] = trim((string) ($validated['messenger_app_secret'] ?? '')) ?: null;
+        }
+        $company->update($updates);
 
         $fanCount = null;
         if ($token !== '') {
@@ -1395,6 +1413,27 @@ class CompanyChannelsController extends Controller
 
         return response()->json(array_merge(
             ['message' => 'تم فصل صفحة ماسنجر فيسبوك بنجاح'],
+            $this->buildMessengerPayload($company->fresh(), $messengerService)
+        ));
+    }
+
+    public function resubscribeMessengerWebhook(Request $request, MessengerService $messengerService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureChannel($company, 'messenger')) {
+            return $resp;
+        }
+
+        $res = $messengerService->subscribePageWebhook($company);
+        if (empty($res['success'])) {
+            return response()->json(['message' => $res['error'] ?? 'تعذر تجديد اشتراك Webhook لفيسبوك'], 422);
+        }
+
+        return response()->json(array_merge(
+            ['message' => $res['message']],
             $this->buildMessengerPayload($company->fresh(), $messengerService)
         ));
     }

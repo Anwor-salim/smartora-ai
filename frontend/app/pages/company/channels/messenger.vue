@@ -18,8 +18,11 @@
 
     <div v-else class="grid grid-cols-1 gap-5 lg:grid-cols-2">
       <div class="rounded-2xl border border-gray-100 bg-white p-6 space-y-4">
-        <div class="flex items-center justify-between">
-          <h3 class="text-base font-black text-[#181A1F]">بيانات الصفحة</h3>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-black text-[#181A1F]">الربط الرسمي (تطبيق وتوكن العميل — 3 حقول فقط)</h3>
+            <p class="text-xs font-medium text-slate-500">ربط صفحة فيسبوك مباشرة بتوكن دائم وتطبيق العميل.</p>
+          </div>
           <a
             v-if="state.is_oauth_configured && state.oauth_url"
             :href="state.oauth_url"
@@ -29,34 +32,58 @@
           </a>
         </div>
 
-        <div class="rounded-xl bg-slate-50 p-3 text-xs space-y-1">
-          <p class="font-bold text-slate-500">Webhook URL:</p>
-          <p class="font-mono font-bold text-[#181A1F] break-all" dir="ltr">{{ state.webhook_url }}</p>
-          <p class="pt-1 font-bold text-slate-500">Verify Token:</p>
-          <p class="font-mono font-bold text-[#181A1F]" dir="ltr">{{ state.messenger_verify_token }}</p>
-        </div>
-
         <div class="space-y-3">
           <div>
-            <label class="mb-1 block text-xs font-extrabold text-slate-700">Facebook Page ID</label>
-            <input v-model="credForm.messenger_page_id" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">1️⃣ Facebook Page ID</label>
+            <input v-model="credForm.messenger_page_id" type="text" dir="ltr" placeholder="مثال: 109876543210987" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
           </div>
           <div>
-            <label class="mb-1 block text-xs font-extrabold text-slate-700">اسم الصفحة</label>
-            <input v-model="credForm.messenger_page_name" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">2️⃣ التوكن الدائم (Page / System User Token)</label>
+            <input v-model="credForm.messenger_access_token" type="password" dir="ltr" placeholder="EAA..." class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
           </div>
           <div>
-            <label class="mb-1 block text-xs font-extrabold text-slate-700">Page Access Token</label>
-            <input v-model="credForm.messenger_access_token" type="password" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">3️⃣ App Secret (لتوقيع الـ Webhook)</label>
+            <input v-model="credForm.messenger_app_secret" type="password" dir="ltr" placeholder="مفتاح التطبيق السري من Basic Settings" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
           </div>
+
+          <details class="rounded-xl border border-gray-200 px-3.5 py-2.5 text-xs">
+            <summary class="cursor-pointer font-extrabold text-slate-600 select-none">خيارات إضافية اختيارية (اسم الصفحة / Verify Token)</summary>
+            <div class="mt-3 space-y-2.5">
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">اسم الصفحة (يُجلب تلقائياً عند الفحص)</label>
+                <input v-model="credForm.messenger_page_name" type="text" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-extrabold text-slate-700">Verify Token مخصص</label>
+                <input v-model="credForm.messenger_verify_token" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs" />
+              </div>
+            </div>
+          </details>
         </div>
 
+        <ChannelsMetaByoaGuideBox
+          :webhook-url="state.webhook_url || ''"
+          :verify-token="state.messenger_verify_token || ''"
+          channel-label="ماسنجر فيسبوك"
+          id-label="Facebook Page ID"
+          webhook-fields-hint="messages, messaging_postbacks, feed"
+        />
+
         <div class="flex flex-wrap gap-2">
-          <button type="button" class="rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white" @click="saveCredentials">
+          <button type="button" class="rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white hover:bg-[#059669]" @click="saveCredentials">
             حفظ وفحص الربط
           </button>
           <button v-if="state.connection_status === 'connected'" type="button" class="rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-600" @click="disconnect">
             فصل الصفحة
+          </button>
+          <button
+            v-if="state.connection_status === 'connected'"
+            type="button"
+            :disabled="resubscribing"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-60"
+            @click="resubscribeWebhook"
+          >
+            <span>{{ resubscribing ? 'جاري التجديد...' : '🔁 تجديد اشتراك Webhook' }}</span>
           </button>
         </div>
       </div>
@@ -105,8 +132,9 @@ const { request, extractErrorMessage } = useApi()
 const toast = useToast()
 
 const loading = ref(true)
+const resubscribing = ref(false)
 const state = ref<any>({})
-const credForm = ref({ messenger_page_id: '', messenger_page_name: '', messenger_access_token: '', messenger_verify_token: '' })
+const credForm = ref({ messenger_page_id: '', messenger_page_name: '', messenger_access_token: '', messenger_verify_token: '', messenger_app_secret: '' })
 const commentForm = ref({ comment_reply_enabled: false, comment_keywords: '', comment_public_reply: '' })
 const simMsg = ref('ما هي المنتجات والأسعار المتوفرة لديكم؟')
 const simReply = ref('')
@@ -118,6 +146,7 @@ const applyPayload = (res: any) => {
     messenger_page_name: res.messenger_page_name || '',
     messenger_access_token: res.messenger_access_token || '',
     messenger_verify_token: res.messenger_verify_token || '',
+    messenger_app_secret: res.messenger_app_secret || '',
   }
   commentForm.value = {
     comment_reply_enabled: Boolean(res.comment_reply_enabled),
@@ -154,6 +183,19 @@ const disconnect = async () => {
     toast.warning(res.message)
   } catch (err: any) {
     toast.error('تعذر الفصل', extractErrorMessage(err))
+  }
+}
+
+const resubscribeWebhook = async () => {
+  resubscribing.value = true
+  try {
+    const res = await request<any>('/company/channels/messenger/resubscribe', { method: 'POST' })
+    applyPayload(res)
+    toast.success(res.message)
+  } catch (err: any) {
+    toast.error('فشل تجديد الاشتراك', extractErrorMessage(err))
+  } finally {
+    resubscribing.value = false
   }
 }
 

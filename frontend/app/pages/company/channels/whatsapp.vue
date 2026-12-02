@@ -116,33 +116,55 @@
         </div>
       </div>
 
-      <!-- Meta Cloud API Section -->
+      <!-- Meta Cloud API Section (Simple 3-Field Client App Setup) -->
       <div v-else class="rounded-2xl border border-gray-100 bg-white p-6 space-y-4">
-        <h3 class="text-base font-black text-[#181A1F]">بيانات Meta WhatsApp Cloud API</h3>
-        <div class="rounded-xl bg-slate-50 p-3 text-xs">
-          <p class="font-bold text-slate-500">Webhook URL:</p>
-          <p class="mt-0.5 font-mono font-bold text-[#181A1F]" dir="ltr">{{ state.meta_webhook_url }}</p>
-          <p class="mt-2 font-bold text-slate-500">Verify Token:</p>
-          <p class="mt-0.5 font-mono font-bold text-[#181A1F]" dir="ltr">{{ state.meta_verify_token }}</p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-black text-[#181A1F]">الربط الرسمي (تطبيق وتوكن العميل — 3 حقول فقط)</h3>
+            <p class="text-xs font-medium text-slate-500">ربط رسمي مباشر من تطبيق العميل في Meta بدون سجل تجاري أو حظر.</p>
+          </div>
+          <span class="rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-black text-emerald-700">Done-For-You Ready</span>
         </div>
 
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
-            <label class="mb-1 block text-xs font-extrabold text-slate-700">Phone Number ID</label>
-            <input v-model="metaForm.meta_phone_number_id" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">1️⃣ Phone Number ID</label>
+            <input v-model="metaForm.meta_phone_number_id" type="text" dir="ltr" placeholder="مثال: 412345678901234" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
           </div>
           <div>
-            <label class="mb-1 block text-xs font-extrabold text-slate-700">WABA ID</label>
-            <input v-model="metaForm.meta_waba_id" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">2️⃣ التوكن الدائم (System User Token)</label>
+            <input v-model="metaForm.meta_access_token" type="password" dir="ltr" placeholder="EAA..." class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
           </div>
-          <div class="sm:col-span-2">
-            <label class="mb-1 block text-xs font-extrabold text-slate-700">Access Token</label>
-            <input v-model="metaForm.meta_access_token" type="password" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">3️⃣ App Secret (لتوقيع الـ Webhook)</label>
+            <input v-model="metaForm.meta_app_secret" type="password" dir="ltr" placeholder="مفتاح التطبيق السري من Basic Settings" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm" />
           </div>
         </div>
+
+        <details class="rounded-xl border border-gray-200 px-3.5 py-2.5 text-xs">
+          <summary class="cursor-pointer font-extrabold text-slate-600 select-none">خيارات إضافية اختيارية (WABA ID / Verify Token مخصص)</summary>
+          <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">WABA ID (اختياري)</label>
+              <input v-model="metaForm.meta_waba_id" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-extrabold text-slate-700">Verify Token مخصص (اختياري)</label>
+              <input v-model="metaForm.meta_verify_token" type="text" dir="ltr" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs" />
+            </div>
+          </div>
+        </details>
+
+        <ChannelsMetaByoaGuideBox
+          :webhook-url="state.meta_webhook_url || ''"
+          :verify-token="state.meta_verify_token || ''"
+          channel-label="واتساب Meta Cloud"
+          id-label="Phone Number ID"
+          webhook-fields-hint="messages"
+        />
 
         <div class="flex flex-wrap gap-2">
-          <button type="button" class="rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white" @click="saveMeta">
+          <button type="button" class="rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white hover:bg-[#059669]" @click="saveMeta">
             حفظ وفحص الربط الرسمي
           </button>
           <button v-if="state.connection_status === 'connected'" type="button" class="rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-600" @click="disconnect">
@@ -273,7 +295,7 @@ const toast = useToast()
 const loading = ref(true)
 const state = ref<any>({})
 const numbersForm = ref({ whatsapp_number: '', support_phone: '' })
-const metaForm = ref({ meta_phone_number_id: '', meta_waba_id: '', meta_access_token: '', meta_verify_token: '' })
+const metaForm = ref({ meta_phone_number_id: '', meta_waba_id: '', meta_access_token: '', meta_verify_token: '', meta_app_secret: '' })
 const testForm = ref({ phone: '', message: 'مرحباً، هذه رسالة تجريبية من نظام سمارتورا!' })
 
 const voiceFileInput = ref<HTMLInputElement | null>(null)
@@ -293,6 +315,7 @@ const applyPayload = (res: any) => {
     meta_waba_id: res.meta_waba_id || '',
     meta_access_token: res.meta_access_token || '',
     meta_verify_token: res.meta_verify_token || '',
+    meta_app_secret: res.meta_app_secret || '',
   }
 }
 

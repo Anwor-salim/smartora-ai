@@ -84,12 +84,63 @@ class WebhookController extends Controller
     }
 
     /**
+     * Resolve per-company App Secret (BYOA) or global secret, then validate X-Hub-Signature-256.
+     */
+    protected function resolveCompanySignatureSecret(?string $companyParam, string $column, callable $fallbackLookup): ?string
+    {
+        $resolved = null;
+        if ($companyParam) {
+            $resolved = Company::where('id', $companyParam)
+                ->orWhere('slug', $companyParam)
+                ->first();
+        }
+        if (!$resolved) {
+            $resolved = $fallbackLookup();
+        }
+
+        $companySecret = $resolved ? trim((string) ($resolved->{$column} ?? '')) : '';
+        return $companySecret !== '' ? $companySecret : null;
+    }
+
+    protected function isValidMetaSignature(Request $request, ?string $secret, bool $requireHeaderWhenSecretSet = true): bool
+    {
+        $secret = trim((string) $secret);
+        if ($secret === '') {
+            return true;
+        }
+
+        $signatureHeader = trim((string) $request->header('X-Hub-Signature-256', ''));
+        if ($signatureHeader === '') {
+            return !$requireHeaderWhenSecretSet;
+        }
+
+        $expected = 'sha256=' . hash_hmac('sha256', $request->getContent(), $secret);
+        return hash_equals($expected, $signatureHeader);
+    }
+
+    /**
      * Meta WhatsApp Cloud API Inbound Messages (POST).
      * Receives message from Meta, finds tenant company, passes to AiChatService, and replies via Meta Graph API.
      */
     public function handleMetaWebhook(Request $request, ?string $company = null): JsonResponse
     {
         $payload = $request->all();
+
+        $companySecret = $this->resolveCompanySignatureSecret($company, 'meta_app_secret', function () use ($payload) {
+            $pid = (string) ($payload['entry'][0]['changes'][0]['value']['metadata']['phone_number_id'] ?? '');
+            return $pid !== '' ? Company::where('meta_phone_number_id', $pid)->first() : null;
+        });
+        $globalWaSecret = trim((string) env('META_WHATSAPP_APP_SECRET', ''));
+
+        if ($companySecret !== null) {
+            if (!$this->isValidMetaSignature($request, $companySecret, true)) {
+                Log::warning('WhatsApp Meta webhook per-company signature mismatch rejected.');
+                return response()->json(['status' => 'forbidden'], 403);
+            }
+        } elseif ($globalWaSecret !== '' && !$this->isValidMetaSignature($request, $globalWaSecret, false)) {
+            Log::warning('WhatsApp Meta webhook global signature mismatch rejected.');
+            return response()->json(['status' => 'forbidden'], 403);
+        }
 
         if (($payload['object'] ?? null) !== 'whatsapp_business_account') {
             return response()->json(['status' => 'ignored'], 200);
@@ -232,6 +283,7 @@ class WebhookController extends Controller
     public function handleInstagramWebhook(Request $request, ?string $company = null): JsonResponse
     {
         $payload = $request->all();
+        $signatureHeader = $request->header('X-Hub-Signature-256');
         Log::info('Instagram webhook received', [
             'company_param' => $company,
             'object' => $payload['object'] ?? null,
@@ -239,14 +291,21 @@ class WebhookController extends Controller
             'has_sig' => !empty($signatureHeader),
         ]);
 
-        // Optional HMAC-SHA256 signature verification when META_INSTAGRAM_APP_SECRET is configured
-        $appSecret = (string) (config('services.meta_instagram.app_secret') ?: env('META_INSTAGRAM_APP_SECRET', ''));
-        if (!empty($appSecret) && !empty($signatureHeader)) {
-            $expected = 'sha256=' . hash_hmac('sha256', $request->getContent(), $appSecret);
-            if (!hash_equals($expected, $signatureHeader)) {
-                Log::warning('Instagram webhook signature mismatch rejected.');
+        // Per-company BYOA secret check first (strict), then optional global secret fallback
+        $companySecret = $this->resolveCompanySignatureSecret($company, 'instagram_app_secret', function () use ($payload) {
+            $entryId = (string) ($payload['entry'][0]['id'] ?? '');
+            return $entryId !== '' ? Company::where('instagram_account_id', $entryId)->first() : null;
+        });
+        $globalIgSecret = trim((string) (config('services.meta_instagram.app_secret') ?: env('META_INSTAGRAM_APP_SECRET', '')));
+
+        if ($companySecret !== null) {
+            if (!$this->isValidMetaSignature($request, $companySecret, true)) {
+                Log::warning('Instagram webhook per-company signature mismatch rejected.');
                 return response()->json(['status' => 'forbidden'], 403);
             }
+        } elseif ($globalIgSecret !== '' && !$this->isValidMetaSignature($request, $globalIgSecret, false)) {
+            Log::warning('Instagram webhook signature mismatch rejected.');
+            return response()->json(['status' => 'forbidden'], 403);
         }
 
         if (($payload['object'] ?? null) !== 'instagram') {
@@ -718,18 +777,25 @@ class WebhookController extends Controller
      */
     public function handleMessengerWebhook(Request $request, ?string $company = null): JsonResponse
     {
-        // HMAC-SHA256 signature verification when META_MESSENGER_APP_SECRET is configured
-        $appSecret = env('META_MESSENGER_APP_SECRET');
-        $signatureHeader = $request->header('X-Hub-Signature-256');
-        if (!empty($appSecret)) {
-            $expected = 'sha256=' . hash_hmac('sha256', $request->getContent(), $appSecret);
-            if (empty($signatureHeader) || !hash_equals($expected, $signatureHeader)) {
-                Log::warning('Messenger webhook signature mismatch or missing header rejected.');
+        $payload = $request->all();
+
+        // Per-company BYOA secret check first (strict), fallback to global META_MESSENGER_APP_SECRET
+        $companySecret = $this->resolveCompanySignatureSecret($company, 'messenger_app_secret', function () use ($payload) {
+            $entryPage = (string) ($payload['entry'][0]['id'] ?? '');
+            return $entryPage !== '' ? Company::where('messenger_page_id', $entryPage)->first() : null;
+        });
+        $globalFbSecret = trim((string) env('META_MESSENGER_APP_SECRET', ''));
+
+        if ($companySecret !== null) {
+            if (!$this->isValidMetaSignature($request, $companySecret, true)) {
+                Log::warning('Messenger webhook per-company signature mismatch or missing header rejected.');
                 return response()->json(['status' => 'forbidden'], 403);
             }
+        } elseif ($globalFbSecret !== '' && !$this->isValidMetaSignature($request, $globalFbSecret, true)) {
+            Log::warning('Messenger webhook signature mismatch or missing header rejected.');
+            return response()->json(['status' => 'forbidden'], 403);
         }
 
-        $payload = $request->all();
         if (($payload['object'] ?? null) !== 'page') {
             return response()->json(['status' => 'ignored'], 200);
         }

@@ -378,6 +378,36 @@ class MessengerService
     }
 
     /**
+     * Subscribe the connected Facebook Page to Messenger & Feed webhooks using the Page/System User token.
+     */
+    public function subscribePageWebhook(Company $company): array
+    {
+        $pageId = trim((string) $company->messenger_page_id);
+        $accessToken = trim((string) $company->messenger_access_token);
+        if ($pageId === '' || $accessToken === '') {
+            return ['success' => false, 'error' => 'بيانات الصفحة أو التوكن غير مكتملة'];
+        }
+
+        try {
+            $resp = Http::timeout(12)
+                ->withToken($accessToken)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->post($this->graphBase() . "/{$pageId}/subscribed_apps", [
+                    'subscribed_fields' => 'messages,messaging_postbacks,feed',
+                ]);
+
+            $body = $resp->json();
+            if ($resp->successful() && !empty($body['success'])) {
+                return ['success' => true, 'message' => 'تم تفعيل وتجديد اشتراك Webhook لصفحة فيسبوك بنجاح ✅'];
+            }
+
+            return ['success' => false, 'error' => $body['error']['message'] ?? $resp->body()];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
      * Split text cleanly into chunks within Messenger's 2000-char limit.
      */
     protected function splitMessage(string $text, int $maxLen = 1900): array

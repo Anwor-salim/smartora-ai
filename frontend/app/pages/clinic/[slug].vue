@@ -176,6 +176,14 @@
             </div>
           </div>
 
+          <!-- Registration Window Closed Notice -->
+          <div
+            v-if="registrationClosedMessage"
+            class="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-800"
+          >
+            {{ registrationClosedMessage }}
+          </div>
+
           <!-- Date & Time -->
           <div class="grid gap-4 sm:grid-cols-2">
             <div>
@@ -187,8 +195,8 @@
                 class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
               >
                 <option value="" disabled>اختر التاريخ</option>
-                <option v-for="d in availableDatesForSelection" :key="d.date || d" :value="d.date || d">
-                  {{ d.label || d.date || d }}
+                <option v-for="d in availableDatesForSelection" :key="d.date" :value="d.date">
+                  {{ d.label }}
                 </option>
               </select>
               <input
@@ -201,8 +209,22 @@
             </div>
 
             <div>
-              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الوقت / الفترة (اختياري)</label>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">
+                {{ availableShiftsForDate.length ? 'الفترة / الموعد المتاح *' : 'الوقت / الفترة (اختياري)' }}
+              </label>
+              <select
+                v-if="availableShiftsForDate.length"
+                v-model="aptForm.shift"
+                required
+                class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              >
+                <option value="" disabled>اختر الفترة</option>
+                <option v-for="s in availableShiftsForDate" :key="s.shift" :value="s.shift">
+                  {{ s.shift_label }} ({{ s.time_range }}) • متاح {{ s.remaining }}
+                </option>
+              </select>
               <input
+                v-else
                 v-model="aptForm.appointment_time"
                 type="text"
                 placeholder="مثال: 10:30 ص أو الفترة الصباحية"
@@ -212,8 +234,8 @@
           </div>
 
           <!-- Dynamic Booking Fields from Clinic Settings -->
-          <div v-if="clinic.booking.fields?.length" class="grid gap-4 sm:grid-cols-2">
-            <div v-for="field in clinic.booking.fields" :key="field.key">
+          <div v-if="customBookingFields.length" class="grid gap-4 sm:grid-cols-2">
+            <div v-for="field in customBookingFields" :key="field.key">
               <label class="mb-1.5 block text-xs font-extrabold text-slate-700">
                 {{ field.label }} <span v-if="field.required">*</span>
               </label>
@@ -507,14 +529,89 @@ const inqForm = reactive({
   notes: '',
 })
 
+const selectedDoctor = computed(() => {
+  if (!clinic.value?.booking?.doctor_schedule_enabled || !aptForm.doctor_name) return null
+  return clinic.value.booking.doctors?.find((d: any) => d.name === aptForm.doctor_name) || null
+})
+
+const registrationClosedMessage = computed(() => {
+  const b = clinic.value?.booking
+  if (!b) return ''
+  if (selectedDoctor.value?.registration_status && !selectedDoctor.value.registration_status.open) {
+    return selectedDoctor.value.registration_status.message || 'التسجيل لهذا الطبيب مغلق حالياً وفقاً لإعدادات العيادة.'
+  }
+  if (b.registration_status && !b.registration_status.open) {
+    return b.registration_status.message || 'التسجيل مغلق حالياً وفقاً لإعدادات العيادة.'
+  }
+  return ''
+})
+
+const customBookingFields = computed(() => {
+  const fields = clinic.value?.booking?.fields || []
+  const excluded = new Set(['name', 'customer_name', 'phone', 'customer_phone'])
+  return fields.filter((f: any) => !excluded.has(String(f.key || '').toLowerCase()))
+})
+
 const availableDatesForSelection = computed(() => {
   if (!clinic.value?.booking) return []
-  if (clinic.value.booking.doctor_schedule_enabled && aptForm.doctor_name) {
-    const doc = clinic.value.booking.doctors?.find((d: any) => d.name === aptForm.doctor_name)
-    if (doc?.available_slots?.length) return doc.available_slots
+  if (clinic.value.booking.doctor_schedule_enabled && selectedDoctor.value) {
+    const slots = selectedDoctor.value.available_slots || []
+    const seen = new Set<string>()
+    const dates: Array<{ date: string; label: string }> = []
+    for (const s of slots) {
+      const dateStr = String(s.date || '').slice(0, 10)
+      if (!dateStr || seen.has(dateStr)) continue
+      seen.add(dateStr)
+      dates.push({
+        date: dateStr,
+        label: s.arabic_day ? `${s.arabic_day} — ${dateStr}` : dateStr,
+      })
+    }
+    return dates
   }
-  return clinic.value.booking.available_dates || []
+  return (clinic.value.booking.available_dates || []).map((d: any) => {
+    const dateStr = String(d.date || d).slice(0, 10)
+    return {
+      date: dateStr,
+      label: d.label || (d.arabic_day ? `${d.arabic_day} — ${dateStr}` : dateStr),
+    }
+  })
 })
+
+const availableShiftsForDate = computed(() => {
+  if (!selectedDoctor.value || !aptForm.appointment_date) return []
+  return (selectedDoctor.value.available_slots || []).filter(
+    (s: any) => String(s.date || '').slice(0, 10) === aptForm.appointment_date
+  )
+})
+
+watch(
+  () => [aptForm.doctor_name, aptForm.appointment_date],
+  () => {
+    if (availableDatesForSelection.value.length && !availableDatesForSelection.value.some((d: any) => d.date === aptForm.appointment_date)) {
+      aptForm.appointment_date = availableDatesForSelection.value[0]?.date || ''
+    }
+    if (availableShiftsForDate.value.length) {
+      const currentValid = availableShiftsForDate.value.some((s: any) => s.shift === aptForm.shift)
+      if (!currentValid) {
+        aptForm.shift = availableShiftsForDate.value[0].shift
+        aptForm.appointment_time = availableShiftsForDate.value[0].start_time || ''
+      }
+    } else {
+      aptForm.shift = ''
+    }
+  }
+)
+
+watch(
+  () => aptForm.shift,
+  (val) => {
+    const matched = availableShiftsForDate.value.find((s: any) => s.shift === val)
+    if (matched) {
+      aptForm.appointment_time = matched.start_time || ''
+    }
+  }
+)
 
 function selectDoctor(doc: any) {
   aptForm.doctor_name = doc.name

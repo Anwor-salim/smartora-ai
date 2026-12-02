@@ -37,15 +37,35 @@ class ClinicPortalController extends Controller
 
         $bookingCfg = BookingSettings::forCompany($company);
         $doctorScheduleEnabled = $bookingService->isDoctorScheduleEnabled($company);
+        $registrationStatus = $bookingService->getRegistrationWindowStatus($company);
         $doctors = [];
 
         if ($doctorScheduleEnabled) {
             foreach ($bookingService->getActiveDoctors($company) as $doc) {
+                $docReg = $bookingService->getDoctorRegistrationWindowStatus($company, $doc);
+                $rawSlots = array_slice($bookingService->getAvailableSlotsForDoctor($company, $doc, null, true), 0, 20);
+                $slots = array_map(static function (array $slot): array {
+                    return [
+                        'date' => (string) ($slot['date_string'] ?? ''),
+                        'arabic_day' => (string) ($slot['arabic_day'] ?? ''),
+                        'shift' => (string) ($slot['shift'] ?? 'morning'),
+                        'shift_label' => (string) ($slot['shift_label'] ?? ''),
+                        'time_range' => (string) ($slot['time_range'] ?? ''),
+                        'start_time' => (string) ($slot['start_time'] ?? ''),
+                        'remaining' => (int) ($slot['remaining'] ?? 0),
+                        'capacity' => (int) ($slot['capacity'] ?? 0),
+                    ];
+                }, $rawSlots);
+
                 $doctors[] = [
                     'name' => $doc['name'] ?? '',
                     'specialty' => $doc['specialty'] ?? '',
                     'shifts' => $doc['shifts'] ?? ['morning', 'evening'],
-                    'available_slots' => array_slice($bookingService->getAvailableSlotsForDoctor($company, $doc, null, true), 0, 14),
+                    'registration_status' => [
+                        'open' => (bool) ($docReg['open'] ?? true),
+                        'message' => $docReg['message'] ?? null,
+                    ],
+                    'available_slots' => $slots,
                 ];
             }
         }
@@ -69,6 +89,10 @@ class ClinicPortalController extends Controller
             ],
             'booking' => [
                 'enabled' => $company->hasModule('appointments'),
+                'registration_status' => [
+                    'open' => (bool) ($registrationStatus['open'] ?? true),
+                    'message' => $registrationStatus['message'] ?? null,
+                ],
                 'fields' => array_values((array) ($bookingCfg['fields'] ?? BookingSettings::defaultFields())),
                 'doctor_schedule_enabled' => $doctorScheduleEnabled,
                 'doctors' => $doctors,

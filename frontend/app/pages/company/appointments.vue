@@ -1596,7 +1596,7 @@
       v-model="manualModalOpen"
       title="إضافة حجز يدوي جديد"
       subtitle="يتم الحجز وفق إعدادات التسجيل وجدول الأطباء والفترات المتاحة."
-      max-width="2xl"
+      max-width="lg"
     >
       <div v-if="manualLoading" class="py-10 text-center text-xs font-bold text-slate-500">
         جاري تحميل جدول المواعيد المتاحة...

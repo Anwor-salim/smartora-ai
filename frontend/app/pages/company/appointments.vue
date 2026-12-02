@@ -10,6 +10,15 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2 self-start">
+        <NuxtLink
+          v-if="activeCompany?.slug"
+          :to="`/clinic/${activeCompany.slug}`"
+          target="_blank"
+          class="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-extrabold text-emerald-700 transition hover:bg-emerald-100 sm:text-sm"
+        >
+          <span>بوابة العيادة</span>
+        </NuxtLink>
+
         <button
           v-if="activeView === 'appointments'"
           type="button"

@@ -1368,19 +1368,12 @@ class CompanyChannelsController extends Controller
                 $resolvedName = $data['name'] ?? $company->messenger_page_name;
                 $fanCount = isset($data['fan_count']) ? (int) $data['fan_count'] : null;
 
-                $resolvedToken = trim((string) ($data['access_token'] ?? ''));
-
-                $pageUpdate = [
+                $company->update([
                     'messenger_page_id' => $resolvedId ?: null,
                     'messenger_page_name' => $resolvedName ?: null,
                     'messenger_status' => 'connected',
                     'messenger_connected_at' => $company->messenger_connected_at ?? now(),
-                ];
-                if ($resolvedToken !== '') {
-                    $pageUpdate['messenger_access_token'] = $resolvedToken;
-                }
-
-                $company->update($pageUpdate);
+                ]);
             } else {
                 $company->update(['messenger_status' => 'disconnected']);
 

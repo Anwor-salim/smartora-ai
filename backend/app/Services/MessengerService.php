@@ -52,7 +52,10 @@ class MessengerService
             ];
 
             try {
-                $response = $this->postWithPageTokenRetry($company, $url, $payload);
+                $response = Http::timeout(15)
+                    ->withToken($accessToken)
+                    ->withHeaders(['Accept' => 'application/json'])
+                    ->post($url, $payload);
 
                 if (!$response->successful()) {
                     $error = $response->json()['error']['message'] ?? $response->body();
@@ -110,7 +113,10 @@ class MessengerService
         ];
 
         try {
-            $response = $this->postWithPageTokenRetry($company, $url, $payload);
+            $response = Http::timeout(15)
+                ->withToken($accessToken)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->post($url, $payload);
 
             if ($response->successful()) {
                 return ['success' => true, 'data' => $response->json()];
@@ -178,17 +184,8 @@ class MessengerService
                 ->withToken($accessToken)
                 ->withHeaders(['Accept' => 'application/json'])
                 ->get($this->graphBase() . "/{$node}", [
-                    'fields' => 'id,name,username,fan_count,link,access_token',
+                    'fields' => 'id,name,username,fan_count,link',
                 ]);
-
-            if (!$response->successful() && $pageId !== '') {
-                $response = Http::timeout(10)
-                    ->withToken($accessToken)
-                    ->withHeaders(['Accept' => 'application/json'])
-                    ->get($this->graphBase() . "/{$node}", [
-                        'fields' => 'id,name,username,fan_count,link',
-                    ]);
-            }
 
             if ($response->successful()) {
                 return [
@@ -392,11 +389,12 @@ class MessengerService
         }
 
         try {
-            $resp = $this->postWithPageTokenRetry(
-                $company,
-                $this->graphBase() . "/{$pageId}/subscribed_apps",
-                ['subscribed_fields' => 'messages,messaging_postbacks,feed']
-            );
+            $resp = Http::timeout(12)
+                ->withToken($accessToken)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->post($this->graphBase() . "/{$pageId}/subscribed_apps", [
+                    'subscribed_fields' => 'messages,messaging_postbacks,feed',
+                ]);
 
             $body = $resp->json();
             if ($resp->successful() && !empty($body['success'])) {
@@ -407,63 +405,6 @@ class MessengerService
         } catch (\Throwable $e) {
             return ['success' => false, 'error' => $e->getMessage()];
         }
-    }
-
-    /**
-     * Send a Page POST request and auto-exchange a System User Token for its Page Access Token on error #210.
-     */
-    protected function postWithPageTokenRetry(Company $company, string $url, array $payload): \Illuminate\Http\Client\Response
-    {
-        $token = trim((string) $company->messenger_access_token);
-        $resp = Http::timeout(15)
-            ->withToken($token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post($url, $payload);
-
-        if ($resp->successful()) {
-            return $resp;
-        }
-
-        $errCode = (int) ($resp->json()['error']['code'] ?? 0);
-        $errMsg = (string) ($resp->json()['error']['message'] ?? '');
-        if ($errCode === 210 || stripos($errMsg, 'page access token is required') !== false) {
-            $upgraded = $this->exchangeSystemTokenForPageToken($company);
-            if ($upgraded !== null && $upgraded !== $token) {
-                $company->update(['messenger_access_token' => $upgraded]);
-                return Http::timeout(15)
-                    ->withToken($upgraded)
-                    ->withHeaders(['Accept' => 'application/json'])
-                    ->post($url, $payload);
-            }
-        }
-
-        return $resp;
-    }
-
-    protected function exchangeSystemTokenForPageToken(Company $company): ?string
-    {
-        $pageId = trim((string) $company->messenger_page_id);
-        $token = trim((string) $company->messenger_access_token);
-        if ($pageId === '' || $token === '') {
-            return null;
-        }
-
-        try {
-            $resp = Http::timeout(10)
-                ->withToken($token)
-                ->withHeaders(['Accept' => 'application/json'])
-                ->get($this->graphBase() . "/{$pageId}", ['fields' => 'access_token']);
-
-            if ($resp->successful()) {
-                $pageToken = trim((string) ($resp->json()['access_token'] ?? ''));
-                if ($pageToken !== '') {
-                    return $pageToken;
-                }
-            }
-        } catch (\Throwable) {
-        }
-
-        return null;
     }
 
     /**

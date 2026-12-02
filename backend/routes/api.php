@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
 use App\Http\Controllers\Api\CompanyModulesController;
+use App\Http\Controllers\Api\ClinicPortalController;
 use App\Http\Controllers\Api\StorefrontController;
 use App\Http\Controllers\Api\WebhookController;
 use Illuminate\Support\Facades\Route;
@@ -45,6 +46,12 @@ Route::get('/public-media/{path}', [CompanyChannelsController::class, 'servePubl
 // Public Mini Storefront & Multi-Item Cart Checkout
 Route::get('/store/{slug}', [StorefrontController::class, 'show']);
 Route::post('/store/{slug}/checkout', [StorefrontController::class, 'checkout']);
+
+// Public Clinic Portal (Appointments, Complaints, Inquiries)
+Route::get('/clinic/{slug}', [ClinicPortalController::class, 'show']);
+Route::post('/clinic/{slug}/appointments', [ClinicPortalController::class, 'bookAppointment']);
+Route::post('/clinic/{slug}/complaints', [ClinicPortalController::class, 'submitComplaint']);
+Route::post('/clinic/{slug}/inquiries', [ClinicPortalController::class, 'submitInquiry']);
 
 // Public read of active companies list for simulator / dropdown
 Route::get('/companies/public', function () {

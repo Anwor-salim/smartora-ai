@@ -1,0 +1,618 @@
+<template>
+  <div dir="rtl" class="min-h-screen bg-[#F8FAFC] text-[#181A1F]">
+    <!-- Loading -->
+    <div v-if="loading" class="mx-auto max-w-3xl px-4 py-16 text-center">
+      <div class="mx-auto h-10 w-10 animate-spin rounded-full border-4 border-emerald-500 border-t-transparent"></div>
+      <p class="mt-4 text-sm font-bold text-slate-500">جاري تحميل بوابة العيادة...</p>
+    </div>
+
+    <!-- Error / Not Found -->
+    <div v-else-if="loadError" class="mx-auto max-w-xl px-4 py-20 text-center">
+      <div class="rounded-3xl border border-gray-100 bg-white p-8 shadow-sm">
+        <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-50 text-red-500">
+          <AlertCircle class="h-7 w-7" />
+        </div>
+        <h1 class="mt-4 text-xl font-black text-[#181A1F]">البوابة غير متاحة</h1>
+        <p class="mt-2 text-sm text-slate-500">{{ loadError }}</p>
+      </div>
+    </div>
+
+    <!-- Main Clinic Portal -->
+    <div v-else-if="clinic" class="mx-auto max-w-4xl px-4 py-8 sm:py-10">
+      <!-- Clinic Header Card -->
+      <header class="rounded-3xl border border-gray-100 bg-white p-6 shadow-sm sm:p-8">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-extrabold text-emerald-700">
+              <Stethoscope class="h-3.5 w-3.5" />
+              بوابة العيادة الإلكترونية
+            </span>
+            <h1 class="mt-3 text-2xl font-black text-[#181A1F] sm:text-3xl">{{ clinic.company.name }}</h1>
+            <p v-if="clinic.company.about_us" class="mt-1.5 text-sm leading-relaxed text-slate-600">
+              {{ clinic.company.about_us }}
+            </p>
+          </div>
+
+          <div class="flex flex-wrap gap-2 text-xs font-bold text-slate-600">
+            <a
+              v-if="clinic.company.google_maps_url"
+              :href="clinic.company.google_maps_url"
+              target="_blank"
+              rel="noopener"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 transition hover:bg-slate-100"
+            >
+              <MapPin class="h-4 w-4 text-emerald-600" />
+              <span>الموقع على الخريطة</span>
+            </a>
+            <a
+              v-if="clinic.company.phone || clinic.company.support_phone"
+              :href="`tel:${clinic.company.phone || clinic.company.support_phone}`"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 transition hover:bg-slate-100"
+            >
+              <Phone class="h-4 w-4 text-emerald-600" />
+              <span dir="ltr">{{ clinic.company.phone || clinic.company.support_phone }}</span>
+            </a>
+          </div>
+        </div>
+
+        <div
+          v-if="clinic.company.address || clinic.company.working_hours"
+          class="mt-5 flex flex-wrap gap-4 border-t border-gray-100 pt-4 text-xs font-medium text-slate-500"
+        >
+          <div v-if="clinic.company.address" class="flex items-center gap-1.5">
+            <MapPin class="h-3.5 w-3.5 text-slate-400" />
+            <span>{{ clinic.company.address }}</span>
+          </div>
+          <div v-if="clinic.company.working_hours" class="flex items-center gap-1.5">
+            <Clock class="h-3.5 w-3.5 text-slate-400" />
+            <span>{{ clinic.company.working_hours }}</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- 3-Section Tabs -->
+      <div class="mt-6 grid grid-cols-3 gap-2 rounded-2xl border border-gray-100 bg-white p-1.5 shadow-sm">
+        <button
+          type="button"
+          class="flex items-center justify-center gap-2 rounded-xl px-3 py-3 text-xs font-black transition sm:text-sm"
+          :class="activeTab === 'appointment' ? 'bg-[#10B981] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'"
+          @click="activeTab = 'appointment'"
+        >
+          <CalendarCheck class="h-4 w-4" />
+          <span>حجز موعد</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex items-center justify-center gap-2 rounded-xl px-3 py-3 text-xs font-black transition sm:text-sm"
+          :class="activeTab === 'complaint' ? 'bg-[#10B981] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'"
+          @click="activeTab = 'complaint'"
+        >
+          <MessageSquareWarning class="h-4 w-4" />
+          <span>تقديم شكوى</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex items-center justify-center gap-2 rounded-xl px-3 py-3 text-xs font-black transition sm:text-sm"
+          :class="activeTab === 'inquiry' ? 'bg-[#10B981] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'"
+          @click="activeTab = 'inquiry'"
+        >
+          <HelpCircle class="h-4 w-4" />
+          <span>استفسار</span>
+        </button>
+      </div>
+
+      <!-- TAB 1: BOOK APPOINTMENT -->
+      <section v-if="activeTab === 'appointment'" class="mt-6 rounded-3xl border border-gray-100 bg-white p-6 shadow-sm sm:p-8">
+        <div v-if="bookingSuccess" class="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
+          <CheckCircle2 class="mx-auto h-12 w-12 text-emerald-600" />
+          <h2 class="mt-3 text-xl font-black text-[#181A1F]">تم استلام طلب الحجز بنجاح</h2>
+          <p class="mt-1 text-sm text-slate-600">احتفظ برقم الحجز للمتابعة مع العيادة:</p>
+          <div class="mt-4 inline-block rounded-xl bg-white px-5 py-2.5 text-lg font-black text-emerald-700 shadow-xs" dir="ltr">
+            #{{ bookingSuccess.booking_code }}
+          </div>
+          <div class="mt-4 flex flex-wrap justify-center gap-3 text-xs font-bold text-slate-600">
+            <span>التاريخ: {{ bookingSuccess.appointment_date }}</span>
+            <span v-if="bookingSuccess.appointment_time">• الوقت: {{ bookingSuccess.appointment_time }}</span>
+            <span v-if="bookingSuccess.doctor_name">• الطبيب: {{ bookingSuccess.doctor_name }}</span>
+            <span v-if="bookingSuccess.queue_number">• رقم الدور: {{ bookingSuccess.queue_number }}</span>
+          </div>
+          <button
+            type="button"
+            class="mt-6 rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white hover:bg-[#059669]"
+            @click="resetAppointmentForm"
+          >
+            حجز موعد آخر
+          </button>
+        </div>
+
+        <form v-else class="space-y-5" @submit.prevent="submitAppointment">
+          <div>
+            <h2 class="text-lg font-black text-[#181A1F]">بيانات حجز الموعد</h2>
+            <p class="mt-1 text-xs text-slate-500">أدخل بياناتك واختر الموعد المناسب وسيتم إرسال الحجز مباشرة لقائمة المواعيد.</p>
+          </div>
+
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الاسم الكامل *</label>
+              <input
+                v-model="aptForm.customer_name"
+                type="text"
+                required
+                placeholder="مثال: أحمد محمد"
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم الهاتف / واتساب *</label>
+              <input
+                v-model="aptForm.customer_phone"
+                type="tel"
+                required
+                dir="ltr"
+                placeholder="770000000"
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <!-- Doctor Selection (when doctor schedule is enabled) -->
+          <div v-if="clinic.booking.doctor_schedule_enabled && clinic.booking.doctors?.length" class="space-y-3">
+            <label class="block text-xs font-extrabold text-slate-700">اختر الطبيب</label>
+            <div class="grid gap-2.5 sm:grid-cols-2">
+              <button
+                v-for="doc in clinic.booking.doctors"
+                :key="doc.name"
+                type="button"
+                class="rounded-2xl border p-3.5 text-right transition"
+                :class="aptForm.doctor_name === doc.name ? 'border-emerald-500 bg-emerald-50/70' : 'border-gray-200 hover:border-gray-300'"
+                @click="selectDoctor(doc)"
+              >
+                <div class="text-sm font-black text-[#181A1F]">{{ doc.name }}</div>
+                <div v-if="doc.specialty" class="mt-0.5 text-xs font-medium text-slate-500">{{ doc.specialty }}</div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Date & Time -->
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">تاريخ الموعد *</label>
+              <select
+                v-if="availableDatesForSelection.length"
+                v-model="aptForm.appointment_date"
+                required
+                class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              >
+                <option value="" disabled>اختر التاريخ</option>
+                <option v-for="d in availableDatesForSelection" :key="d.date || d" :value="d.date || d">
+                  {{ d.label || d.date || d }}
+                </option>
+              </select>
+              <input
+                v-else
+                v-model="aptForm.appointment_date"
+                type="date"
+                required
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الوقت / الفترة (اختياري)</label>
+              <input
+                v-model="aptForm.appointment_time"
+                type="text"
+                placeholder="مثال: 10:30 ص أو الفترة الصباحية"
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <!-- Dynamic Booking Fields from Clinic Settings -->
+          <div v-if="clinic.booking.fields?.length" class="grid gap-4 sm:grid-cols-2">
+            <div v-for="field in clinic.booking.fields" :key="field.key">
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">
+                {{ field.label }} <span v-if="field.required">*</span>
+              </label>
+              <select
+                v-if="field.type === 'select' && field.options?.length"
+                v-model="aptForm.form_data[field.key]"
+                :required="!!field.required"
+                class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              >
+                <option value="" disabled>اختر...</option>
+                <option v-for="opt in field.options" :key="opt" :value="opt">{{ opt }}</option>
+              </select>
+              <textarea
+                v-else-if="field.type === 'textarea'"
+                v-model="aptForm.form_data[field.key]"
+                :required="!!field.required"
+                rows="2"
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              ></textarea>
+              <input
+                v-else
+                v-model="aptForm.form_data[field.key]"
+                :type="field.type === 'number' ? 'number' : 'text'"
+                :required="!!field.required"
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <!-- Deposit Info if enabled -->
+          <div v-if="clinic.booking.deposit?.enabled" class="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
+            <div class="text-xs font-black text-emerald-800">
+              مطلوب عربون حجز: {{ clinic.booking.deposit.amount }} {{ clinic.booking.deposit.currency || 'SAR' }}
+            </div>
+            <p v-if="clinic.booking.deposit.instructions" class="text-xs text-slate-600">
+              {{ clinic.booking.deposit.instructions }}
+            </p>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <input
+                v-model="aptForm.deposit_reference"
+                type="text"
+                placeholder="رقم الحوالة / المرجع"
+                class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-500"
+              />
+              <input
+                type="file"
+                accept="image/*,.pdf"
+                class="w-full rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs"
+                @change="onReceiptChange"
+              />
+            </div>
+          </div>
+
+          <p v-if="aptError" class="rounded-xl bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-600">{{ aptError }}</p>
+
+          <button
+            type="submit"
+            :disabled="submittingApt"
+            class="w-full rounded-xl bg-[#10B981] py-3 text-sm font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60"
+          >
+            {{ submittingApt ? 'جاري إرسال الحجز...' : 'تأكيد حجز الموعد' }}
+          </button>
+        </form>
+      </section>
+
+      <!-- TAB 2: COMPLAINT -->
+      <section v-if="activeTab === 'complaint'" class="mt-6 rounded-3xl border border-gray-100 bg-white p-6 shadow-sm sm:p-8">
+        <div v-if="complaintSuccess" class="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
+          <CheckCircle2 class="mx-auto h-12 w-12 text-emerald-600" />
+          <h2 class="mt-3 text-xl font-black text-[#181A1F]">تم استلام شكواك بنجاح</h2>
+          <p class="mt-1 text-sm text-slate-600">سيتم مراجعتها والتواصل معك في أقرب وقت. رقم التذكرة:</p>
+          <div class="mt-4 inline-block rounded-xl bg-white px-5 py-2.5 text-lg font-black text-emerald-700 shadow-xs" dir="ltr">
+            #{{ complaintSuccess.ticket_code }}
+          </div>
+          <button
+            type="button"
+            class="mt-6 block mx-auto rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white hover:bg-[#059669]"
+            @click="complaintSuccess = null"
+          >
+            تقديم شكوى أخرى
+          </button>
+        </div>
+
+        <form v-else class="space-y-4" @submit.prevent="submitComplaint">
+          <div>
+            <h2 class="text-lg font-black text-[#181A1F]">تقديم شكوى أو ملاحظة</h2>
+            <p class="mt-1 text-xs text-slate-500">نحرص على جودة خدماتنا؛ أرسل شكواك ليتم متابعتها فوراً من الإدارة.</p>
+          </div>
+
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الاسم الكامل *</label>
+              <input
+                v-model="cmpForm.customer_name"
+                type="text"
+                required
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم الهاتف *</label>
+              <input
+                v-model="cmpForm.customer_phone"
+                type="tel"
+                required
+                dir="ltr"
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">موضوع الشكوى *</label>
+            <input
+              v-model="cmpForm.subject"
+              type="text"
+              required
+              placeholder="مثال: تأخر موعد أو ملاحظة على الخدمة"
+              class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">تفاصيل الشكوى *</label>
+            <textarea
+              v-model="cmpForm.details"
+              rows="4"
+              required
+              placeholder="اكتب كافة التفاصيل هنا..."
+              class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+            ></textarea>
+          </div>
+
+          <p v-if="cmpError" class="rounded-xl bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-600">{{ cmpError }}</p>
+
+          <button
+            type="submit"
+            :disabled="submittingCmp"
+            class="w-full rounded-xl bg-[#10B981] py-3 text-sm font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60"
+          >
+            {{ submittingCmp ? 'جاري الإرسال...' : 'إرسال الشكوى' }}
+          </button>
+        </form>
+      </section>
+
+      <!-- TAB 3: INQUIRY -->
+      <section v-if="activeTab === 'inquiry'" class="mt-6 rounded-3xl border border-gray-100 bg-white p-6 shadow-sm sm:p-8">
+        <div v-if="inquirySuccess" class="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
+          <CheckCircle2 class="mx-auto h-12 w-12 text-emerald-600" />
+          <h2 class="mt-3 text-xl font-black text-[#181A1F]">تم استلام استفسارك بنجاح</h2>
+          <p class="mt-1 text-sm text-slate-600">سيتواصل معك فريق العيادة للرد على استفسارك. رقم المرجع:</p>
+          <div class="mt-4 inline-block rounded-xl bg-white px-5 py-2.5 text-lg font-black text-emerald-700 shadow-xs" dir="ltr">
+            #{{ inquirySuccess.lead_code }}
+          </div>
+          <button
+            type="button"
+            class="mt-6 block mx-auto rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white hover:bg-[#059669]"
+            @click="inquirySuccess = null"
+          >
+            إرسال استفسار آخر
+          </button>
+        </div>
+
+        <form v-else class="space-y-4" @submit.prevent="submitInquiry">
+          <div>
+            <h2 class="text-lg font-black text-[#181A1F]">استفسار عن خدمة أو سعر</h2>
+            <p class="mt-1 text-xs text-slate-500">اسأل عن أي خدمة أو إجراء طبي وسيقوم فريقنا بالرد عليك.</p>
+          </div>
+
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">الاسم الكامل *</label>
+              <input
+                v-model="inqForm.customer_name"
+                type="text"
+                required
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">رقم الهاتف *</label>
+              <input
+                v-model="inqForm.customer_phone"
+                type="tel"
+                required
+                dir="ltr"
+                class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">موضوع الاستفسار *</label>
+            <input
+              v-model="inqForm.interest"
+              type="text"
+              required
+              placeholder="مثال: أسعار تقويم الأسنان أو أوقات دوام د. سارة"
+              class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">تفاصيل الاستفسار *</label>
+            <textarea
+              v-model="inqForm.notes"
+              rows="4"
+              required
+              placeholder="اكتب استفسارك بالتفصيل..."
+              class="w-full rounded-xl border border-gray-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+            ></textarea>
+          </div>
+
+          <p v-if="inqError" class="rounded-xl bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-600">{{ inqError }}</p>
+
+          <button
+            type="submit"
+            :disabled="submittingInq"
+            class="w-full rounded-xl bg-[#10B981] py-3 text-sm font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60"
+          >
+            {{ submittingInq ? 'جاري الإرسال...' : 'إرسال الاستفسار' }}
+          </button>
+        </form>
+      </section>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import {
+  AlertCircle,
+  CalendarCheck,
+  CheckCircle2,
+  Clock,
+  HelpCircle,
+  MapPin,
+  MessageSquareWarning,
+  Phone,
+  Stethoscope,
+} from 'lucide-vue-next'
+
+definePageMeta({
+  layout: false,
+})
+
+const route = useRoute()
+const config = useRuntimeConfig()
+const slug = computed(() => String(route.params.slug || ''))
+const apiBase = computed(() => config.public.apiBase)
+
+const loading = ref(true)
+const loadError = ref('')
+const clinic = ref<any>(null)
+const activeTab = ref<'appointment' | 'complaint' | 'inquiry'>('appointment')
+
+// Appointment form
+const submittingApt = ref(false)
+const aptError = ref('')
+const bookingSuccess = ref<any>(null)
+const receiptFile = ref<File | null>(null)
+const aptForm = reactive({
+  customer_name: '',
+  customer_phone: '',
+  appointment_date: '',
+  appointment_time: '',
+  doctor_name: '',
+  shift: '',
+  deposit_reference: '',
+  form_data: {} as Record<string, any>,
+})
+
+// Complaint form
+const submittingCmp = ref(false)
+const cmpError = ref('')
+const complaintSuccess = ref<any>(null)
+const cmpForm = reactive({
+  customer_name: '',
+  customer_phone: '',
+  subject: '',
+  details: '',
+})
+
+// Inquiry form
+const submittingInq = ref(false)
+const inqError = ref('')
+const inquirySuccess = ref<any>(null)
+const inqForm = reactive({
+  customer_name: '',
+  customer_phone: '',
+  interest: '',
+  notes: '',
+})
+
+const availableDatesForSelection = computed(() => {
+  if (!clinic.value?.booking) return []
+  if (clinic.value.booking.doctor_schedule_enabled && aptForm.doctor_name) {
+    const doc = clinic.value.booking.doctors?.find((d: any) => d.name === aptForm.doctor_name)
+    if (doc?.available_slots?.length) return doc.available_slots
+  }
+  return clinic.value.booking.available_dates || []
+})
+
+function selectDoctor(doc: any) {
+  aptForm.doctor_name = doc.name
+  aptForm.appointment_date = ''
+}
+
+function onReceiptChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  receiptFile.value = input.files?.[0] || null
+}
+
+function resetAppointmentForm() {
+  bookingSuccess.value = null
+  aptForm.appointment_date = ''
+  aptForm.appointment_time = ''
+  aptForm.deposit_reference = ''
+  aptForm.form_data = {}
+  receiptFile.value = null
+}
+
+async function fetchClinic() {
+  loading.value = true
+  loadError.value = ''
+  try {
+    clinic.value = await $fetch(`${apiBase.value}/clinic/${slug.value}`)
+  } catch (err: any) {
+    loadError.value = err?.data?.message || 'تعذر العثور على بوابة العيادة المطلوبة.'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function submitAppointment() {
+  submittingApt.value = true
+  aptError.value = ''
+  try {
+    const fd = new FormData()
+    fd.append('customer_name', aptForm.customer_name)
+    fd.append('customer_phone', aptForm.customer_phone)
+    fd.append('appointment_date', aptForm.appointment_date)
+    if (aptForm.appointment_time) fd.append('appointment_time', aptForm.appointment_time)
+    if (aptForm.doctor_name) fd.append('doctor_name', aptForm.doctor_name)
+    if (aptForm.shift) fd.append('shift', aptForm.shift)
+    if (aptForm.deposit_reference) fd.append('deposit_reference', aptForm.deposit_reference)
+    if (receiptFile.value) fd.append('deposit_receipt', receiptFile.value)
+    Object.entries(aptForm.form_data).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') {
+        fd.append(`form_data[${k}]`, String(v))
+      }
+    })
+
+    const res: any = await $fetch(`${apiBase.value}/clinic/${slug.value}/appointments`, {
+      method: 'POST',
+      body: fd,
+    })
+    bookingSuccess.value = res.appointment
+  } catch (err: any) {
+    aptError.value = err?.data?.message || 'تعذر إرسال طلب الحجز، يرجى التحقق من البيانات.'
+  } finally {
+    submittingApt.value = false
+  }
+}
+
+async function submitComplaint() {
+  submittingCmp.value = true
+  cmpError.value = ''
+  try {
+    const res: any = await $fetch(`${apiBase.value}/clinic/${slug.value}/complaints`, {
+      method: 'POST',
+      body: cmpForm,
+    })
+    complaintSuccess.value = res.complaint
+    cmpForm.subject = ''
+    cmpForm.details = ''
+  } catch (err: any) {
+    cmpError.value = err?.data?.message || 'تعذر إرسال الشكوى، يرجى المحاولة مرة أخرى.'
+  } finally {
+    submittingCmp.value = false
+  }
+}
+
+async function submitInquiry() {
+  submittingInq.value = true
+  inqError.value = ''
+  try {
+    const res: any = await $fetch(`${apiBase.value}/clinic/${slug.value}/inquiries`, {
+      method: 'POST',
+      body: inqForm,
+    })
+    inquirySuccess.value = res.inquiry
+    inqForm.interest = ''
+    inqForm.notes = ''
+  } catch (err: any) {
+    inqError.value = err?.data?.message || 'تعذر إرسال الاستفسار، يرجى المحاولة مرة أخرى.'
+  } finally {
+    submittingInq.value = false
+  }
+}
+
+onMounted(fetchClinic)
+</script>

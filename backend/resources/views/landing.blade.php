@@ -619,10 +619,10 @@
     <section id="pricing" class="section">
         <div class="container">
             <div class="section-head">
-                <span class="section-kicker">الباقات وعروض العيادات</span>
-                <h2 class="section-title">باقات احترافية لكل عيادة بسعر العرض $10 + خصم إضافي على الإجمالي</h2>
+                <span class="section-kicker">باقات العيادات · واتساب فقط</span>
+                <h2 class="section-title">عروض باقات العيادات — بسعر $10 للعيادة وخصومات على الإجمالي والإضافات</h2>
                 <p class="section-subtitle">
-                    السعر الأصلي للعيادة الواحدة <strong style="text-decoration:line-through;color:#94A3B8;">$15 شهرياً</strong> — وعليها الآن عرض <strong>$10 لكل عيادة</strong>، وكل باقة تفتح ميزات إضافية مع خصم مباشر من إجمالي الفاتورة للمراكز والمجمعات.
+                    السعر الأصلي للعيادة الواحدة <strong style="text-decoration:line-through;color:#94A3B8;">$15 شهرياً</strong> — وعليها عرض <strong>$10 فقط لكل عيادة</strong> عبر <strong>واتساب فقط</strong> بكامل ميزات بكج العيادة المعتمد، مع خصم خاص عند طلب أي ميزة إضافية لاحقاً.
                 </p>
             </div>
 
@@ -631,8 +631,8 @@
                 <div class="calc-controls">
                     <div class="calc-top-row">
                         <div>
-                            <div style="font-weight:900;font-size:1rem;color:var(--text);">حاسبة تكلفة الباقات حسب عدد العيادات</div>
-                            <div style="font-size:0.8rem;color:var(--subtle);">حرّك المؤشر لتعرف الباقة المناسبة وقيمة الخصم فوراً</div>
+                            <div style="font-weight:900;font-size:1rem;color:var(--text);">حاسبة عرض العيادات (واتساب فقط)</div>
+                            <div style="font-size:0.8rem;color:var(--subtle);">اختر عدد العيادات لمعرفة السعر، خصم الإجمالي، ونسبة خصم الميزات الإضافية</div>
                         </div>
                         <div class="calc-stepper">
                             <button type="button" class="calc-step-btn" onclick="stepClinics(-1)" aria-label="نقص عيادة">−</button>
@@ -642,9 +642,9 @@
                     </div>
                     <input id="calc-clinics-range" type="range" min="1" max="25" value="5" class="calc-range" oninput="updateClinicCalculator(this.value)" />
                     <div class="calc-tier-pills">
-                        <button type="button" class="calc-tier-pill active" data-tier="clinics_1_5" onclick="updateClinicCalculator(3)">باقة 1–5 عيادات (عرض $10/عيادة)</button>
-                        <button type="button" class="calc-tier-pill" data-tier="clinics_1_10" onclick="updateClinicCalculator(8)">باقة 1–10 عيادات (خصم -$5 من الإجمالي)</button>
-                        <button type="button" class="calc-tier-pill" data-tier="clinics_10_plus" onclick="updateClinicCalculator(12)">باقة +10 عيادات (خصم -$7 من الإجمالي)</button>
+                        <button type="button" class="calc-tier-pill active" data-tier="clinics_1_5" onclick="updateClinicCalculator(3)">1–5 عيادات ($10/عيادة · خصم إضافات 10%)</button>
+                        <button type="button" class="calc-tier-pill" data-tier="clinics_1_10" onclick="updateClinicCalculator(8)">1–10 عيادات (خصم -$5 · خصم إضافات 25%)</button>
+                        <button type="button" class="calc-tier-pill" data-tier="clinics_10_plus" onclick="updateClinicCalculator(12)">+10 عيادات (خصم -$7 · خصم إضافات 30%)</button>
                     </div>
                 </div>
 
@@ -658,12 +658,16 @@
                                 <span id="calc-original-total" class="calc-stat-val" style="color:#94A3B8;text-decoration:line-through;">$75</span>
                             </div>
                             <div>
-                                <span class="calc-stat-label">سعر العرض ($10×العدد)</span>
+                                <span class="calc-stat-label">العرض ($10×العدد)</span>
                                 <span id="calc-offer-subtotal" class="calc-stat-val">$50</span>
                             </div>
                             <div>
-                                <span class="calc-stat-label">خصم الباقة الإضافي</span>
+                                <span class="calc-stat-label">خصم الإجمالي</span>
                                 <span id="calc-extra-discount" class="calc-stat-val" style="color:#6EE7B7;">$0</span>
+                            </div>
+                            <div>
+                                <span class="calc-stat-label">خصم أي ميزة إضافية</span>
+                                <span id="calc-addon-discount" class="calc-stat-val" style="color:#6EE7B7;">10%</span>
                             </div>
                         </div>
                     </div>
@@ -701,6 +705,13 @@
                             <div class="plan-per">{{ $plan['per_month_note'] }}</div>
                             <div class="plan-saving">{{ $plan['savings_text'] }}</div>
 
+                            @if(!empty($plan['addon_discount_percent']) && $plan['addon_discount_percent'] > 0)
+                                <div style="margin-bottom:0.9rem;padding:0.65rem 0.8rem;border-radius:0.75rem;background:var(--emerald-soft);border:1px solid #A7F3D0;">
+                                    <div style="font-size:0.73rem;font-weight:800;color:var(--subtle);">ميزة إضافية عند الطلب لاحقاً</div>
+                                    <div style="font-size:0.95rem;font-weight:900;color:var(--emerald-dark);">خصم {{ $plan['addon_discount_percent'] }}% لأي ميزة جديدة</div>
+                                </div>
+                            @endif
+
                             <ul class="plan-features">
                                 @foreach($plan['features'] as $feature)
                                     <li>{{ $feature }}</li>
@@ -721,14 +732,14 @@
             <div class="negotiate-bar">
                 <div>
                     <div style="font-weight:800;font-size:1.02rem;color:var(--text);">
-                        هل لديك مستشفى أو سلسلة عيادات بمواصفات خاصة؟ الأسعار قابلة للنقاش
+                        كل الباقات موحّدة بكامل بكج العيادة على واتساب — والأسعار قابلة للنقاش
                     </div>
                     <div style="font-size:0.86rem;color:var(--muted);">
-                        يمكننا تخصيص الباقات أو تهيئة فروع إضافية حسب عدد الأطباء والقنوات — تواصل معنا مباشرة عبر واتساب.
+                        يمكن لأي عيادة طلب ميزات أو قنوات إضافية لاحقاً من لوحة التحكم بخصم 10% أو 25% أو 30% حسب باقتها.
                     </div>
                 </div>
 
-                <a href="https://wa.me/{{ $salesWhatsapp }}?text={{ urlencode('مرحباً، أرغب في الاستفسار ومناقشة باقات العيادات في منصة SmartOra AI.') }}"
+                <a href="https://wa.me/{{ $salesWhatsapp }}?text={{ urlencode('مرحباً، أرغب في الاستفسار ومناقشة باقات العيادات (واتساب) في منصة SmartOra AI.') }}"
                    target="_blank"
                    rel="noopener"
                    class="btn btn-dark">
@@ -869,10 +880,10 @@
                                     <label for="subscription_plan">الباقة المطلوبة *</label>
                                     @php($currentPlan = old('subscription_plan', $selectedPlan))
                                     <select id="subscription_plan" name="subscription_plan" class="form-control" required onchange="syncPlanAndClinics()">
-                                        <option value="free_trial" {{ $currentPlan === 'free_trial' ? 'selected' : '' }}>الباقة التجريبية — شهر مجاناً ($0)</option>
-                                        <option value="clinics_1_5" {{ $currentPlan === 'clinics_1_5' ? 'selected' : '' }}>باقة العيادات (1–5 عيادات) — $10/عيادة بدل $15</option>
-                                        <option value="clinics_1_10" {{ $currentPlan === 'clinics_1_10' ? 'selected' : '' }}>باقة المراكز (1–10 عيادات) — $10/عيادة خصم -$5</option>
-                                        <option value="clinics_10_plus" {{ $currentPlan === 'clinics_10_plus' ? 'selected' : '' }}>باقة المجمعات (+10 عيادات) — $10/عيادة خصم -$7</option>
+                                        <option value="free_trial" {{ $currentPlan === 'free_trial' ? 'selected' : '' }}>الباقة التجريبية — شهر مجاناً (واتساب · $0)</option>
+                                        <option value="clinics_1_5" {{ $currentPlan === 'clinics_1_5' ? 'selected' : '' }}>1–5 عيادات (واتساب) — $10/عيادة + خصم إضافات 10%</option>
+                                        <option value="clinics_1_10" {{ $currentPlan === 'clinics_1_10' ? 'selected' : '' }}>1–10 عيادات (واتساب) — خصم -$5 إجمالي + إضافات 25%</option>
+                                        <option value="clinics_10_plus" {{ $currentPlan === 'clinics_10_plus' ? 'selected' : '' }}>+10 عيادات (واتساب) — خصم -$7 إجمالي + إضافات 30%</option>
                                     </select>
                                 </div>
 
@@ -968,17 +979,20 @@
         function computeTierForCount(count) {
             const n = Math.max(1, Math.min(500, parseInt(count, 10) || 1));
             let key = 'clinics_1_5';
-            let name = 'باقة العيادات (1 – 5 عيادات)';
+            let name = 'باقة العيادات (1 – 5 عيادات · واتساب فقط)';
             let discount = 0;
+            let addonPct = 10;
 
             if (n >= 11) {
                 key = 'clinics_10_plus';
-                name = 'باقة المجمعات والنخبة (+10 عيادات)';
+                name = 'باقة المجمعات (+10 عيادات · واتساب فقط)';
                 discount = 7;
+                addonPct = 30;
             } else if (n >= 6) {
                 key = 'clinics_1_10';
-                name = 'باقة المراكز والتوسع (1 – 10 عيادات)';
+                name = 'باقة المراكز (1 – 10 عيادات · واتساب فقط)';
                 discount = 5;
+                addonPct = 25;
             }
 
             const original = n * 15;
@@ -986,7 +1000,7 @@
             const net = Math.max(0, offerSubtotal - discount);
             const saved = Math.max(0, original - net);
 
-            return { n, key, name, discount, original, offerSubtotal, net, saved };
+            return { n, key, name, discount, addonPct, original, offerSubtotal, net, saved };
         }
 
         function updateClinicCalculator(val) {
@@ -996,6 +1010,7 @@
             const origEl = document.getElementById('calc-original-total');
             const subEl = document.getElementById('calc-offer-subtotal');
             const discEl = document.getElementById('calc-extra-discount');
+            const addonEl = document.getElementById('calc-addon-discount');
             const netEl = document.getElementById('calc-net-total');
             const saveEl = document.getElementById('calc-savings-note');
 
@@ -1006,6 +1021,7 @@
             if (origEl) origEl.textContent = '$' + calc.original;
             if (subEl) subEl.textContent = '$' + calc.offerSubtotal;
             if (discEl) discEl.textContent = calc.discount > 0 ? '-$' + calc.discount : '$0';
+            if (addonEl) addonEl.textContent = calc.addonPct + '%';
             if (netEl) netEl.textContent = '$' + calc.net;
             if (saveEl) saveEl.textContent = 'توفير $' + calc.saved + ' شهرياً مقارنة بالسعر الأصلي';
 
@@ -1041,12 +1057,13 @@
             }
 
             let discount = 0;
-            if (planKey === 'clinics_1_10') discount = 5;
-            if (planKey === 'clinics_10_plus') discount = 7;
+            let addonPct = 10;
+            if (planKey === 'clinics_1_10') { discount = 5; addonPct = 25; }
+            if (planKey === 'clinics_10_plus') { discount = 7; addonPct = 30; }
 
             const net = Math.max(0, (n * 10) - discount);
             const orig = n * 15;
-            preview.textContent = `الصافي: $${net} شهرياً بدلاً من $${orig}` + (discount > 0 ? ` (يشمل خصم -$${discount} من الإجمالي)` : '');
+            preview.textContent = `الصافي: $${net} شهرياً بدلاً من $${orig} (واتساب فقط · خصم إضافات ${addonPct}%)` + (discount > 0 ? ` — خصم -$${discount} من الإجمالي` : '');
         }
 
         function syncPlanAndClinics() {

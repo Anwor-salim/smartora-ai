@@ -27,6 +27,10 @@ class LandingRegistrationTest extends TestCase
         $response->assertSee('$10');
         $response->assertSee('-$5');
         $response->assertSee('-$7');
+        $response->assertSee('واتساب فقط');
+        $response->assertSee('10%');
+        $response->assertSee('25%');
+        $response->assertSee('30%');
         $response->assertSee('الأسعار قابلة للنقاش');
         $response->assertSee('بانتظار تفعيل الأدمن');
     }

@@ -185,20 +185,23 @@
           </div>
 
           <!-- Date & Time -->
-          <div class="grid gap-4 sm:grid-cols-2">
+          <div class="space-y-4">
             <div>
-              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">تاريخ الموعد *</label>
-              <select
-                v-if="availableDatesForSelection.length"
-                v-model="aptForm.appointment_date"
-                required
-                class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
-              >
-                <option value="" disabled>اختر التاريخ</option>
-                <option v-for="d in availableDatesForSelection" :key="d.date" :value="d.date">
-                  {{ d.label }}
-                </option>
-              </select>
+              <label class="mb-2 block text-xs font-extrabold text-slate-700">
+                {{ availableDatesForSelection.length ? 'اختر اليوم المتاح للطبيب *' : 'تاريخ الموعد *' }}
+              </label>
+              <div v-if="availableDatesForSelection.length" class="flex flex-wrap gap-2">
+                <button
+                  v-for="d in availableDatesForSelection"
+                  :key="d.date"
+                  type="button"
+                  class="rounded-xl border px-3.5 py-2 text-right transition"
+                  :class="aptForm.appointment_date === d.date ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-xs' : 'border-gray-200 bg-white text-slate-700 hover:border-gray-300'"
+                  @click="aptForm.appointment_date = d.date"
+                >
+                  <div class="text-xs font-black">{{ d.label }}</div>
+                </button>
+              </div>
               <input
                 v-else
                 v-model="aptForm.appointment_date"
@@ -209,20 +212,27 @@
             </div>
 
             <div>
-              <label class="mb-1.5 block text-xs font-extrabold text-slate-700">
-                {{ availableShiftsForDate.length ? 'الفترة / الموعد المتاح *' : 'الوقت / الفترة (اختياري)' }}
+              <label class="mb-2 block text-xs font-extrabold text-slate-700">
+                {{ availableShiftsForDate.length ? 'الفترات المتاحة في هذا اليوم *' : 'الوقت / الفترة (اختياري)' }}
               </label>
-              <select
-                v-if="availableShiftsForDate.length"
-                v-model="aptForm.shift"
-                required
-                class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
-              >
-                <option value="" disabled>اختر الفترة</option>
-                <option v-for="s in availableShiftsForDate" :key="s.shift" :value="s.shift">
-                  {{ s.shift_label }} ({{ s.time_range }}) • متاح {{ s.remaining }}
-                </option>
-              </select>
+              <div v-if="availableShiftsForDate.length" class="grid gap-2 sm:grid-cols-2">
+                <button
+                  v-for="s in availableShiftsForDate"
+                  :key="s.shift"
+                  type="button"
+                  class="rounded-xl border px-4 py-3 text-right transition"
+                  :class="aptForm.shift === s.shift ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-xs' : 'border-gray-200 bg-white text-slate-700 hover:border-gray-300'"
+                  @click="aptForm.shift = s.shift"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-black">{{ s.shift_label }}</span>
+                    <span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                      متاح {{ s.remaining }}
+                    </span>
+                  </div>
+                  <div class="mt-1 text-[11px] font-medium text-slate-500" dir="ltr">{{ s.time_range }}</div>
+                </button>
+              </div>
               <input
                 v-else
                 v-model="aptForm.appointment_time"

@@ -202,6 +202,12 @@
                   <div class="text-xs font-black">{{ d.label }}</div>
                 </button>
               </div>
+              <div
+                v-else-if="clinic.booking.doctor_schedule_enabled"
+                class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-800"
+              >
+                لا توجد أيام متاحة لهذا الطبيب ضمن نافذة الحجز الحالية.
+              </div>
               <input
                 v-else
                 v-model="aptForm.appointment_date"
@@ -211,7 +217,7 @@
               />
             </div>
 
-            <div>
+            <div v-if="!clinic.booking.doctor_schedule_enabled || availableShiftsForDate.length">
               <label class="mb-2 block text-xs font-extrabold text-slate-700">
                 {{ availableShiftsForDate.length ? 'الفترات المتاحة في هذا اليوم *' : 'الوقت / الفترة (اختياري)' }}
               </label>

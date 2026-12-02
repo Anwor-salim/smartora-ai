@@ -206,6 +206,13 @@
             </button>
             <button
               type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-3.5 py-1.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669]"
+              @click="openManualBookingModal"
+            >
+              <span>+ إضافة حجز يدوي</span>
+            </button>
+            <button
+              type="button"
               class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-700 transition hover:bg-slate-50"
               @click="openPrintModal('print')"
             >
@@ -1583,6 +1590,179 @@
         </div>
       </div>
     </UiModalDialog>
+
+    <!-- Manual Booking Modal -->
+    <UiModalDialog
+      v-model="manualModalOpen"
+      title="إضافة حجز يدوي جديد"
+      subtitle="يتم الحجز وفق إعدادات التسجيل وجدول الأطباء والفترات المتاحة."
+      max-width="2xl"
+    >
+      <div v-if="manualLoading" class="py-10 text-center text-xs font-bold text-slate-500">
+        جاري تحميل جدول المواعيد المتاحة...
+      </div>
+      <form v-else class="space-y-4" @submit.prevent="submitManualBooking">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">اسم المراجع *</label>
+            <input
+              v-model="manualForm.customer_name"
+              type="text"
+              required
+              placeholder="مثال: أحمد محمد"
+              class="w-full rounded-xl border border-gray-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">رقم الهاتف / واتساب *</label>
+            <input
+              v-model="manualForm.customer_phone"
+              type="tel"
+              required
+              dir="ltr"
+              placeholder="770000000"
+              class="w-full rounded-xl border border-gray-200 px-3.5 py-2 text-sm text-right outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+
+        <!-- Doctor Selection -->
+        <div v-if="manualAvailability?.doctor_schedule_enabled && manualAvailability?.doctors?.length">
+          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">اختر الطبيب *</label>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <button
+              v-for="doc in manualAvailability.doctors"
+              :key="doc.name"
+              type="button"
+              class="rounded-xl border px-3.5 py-2.5 text-right transition"
+              :class="manualForm.doctor_name === doc.name ? 'border-emerald-500 bg-emerald-50/70' : 'border-gray-200 hover:border-gray-300'"
+              @click="manualForm.doctor_name = doc.name"
+            >
+              <div class="text-xs font-black text-[#181A1F]">{{ doc.name }}</div>
+              <div v-if="doc.specialty" class="mt-0.5 text-[11px] font-medium text-slate-500">{{ doc.specialty }}</div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Registration Window Closed Notice -->
+        <div
+          v-if="manualRegistrationClosedMessage"
+          class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-800"
+        >
+          {{ manualRegistrationClosedMessage }}
+        </div>
+
+        <!-- Available Days -->
+        <div>
+          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">
+            {{ manualAvailableDates.length ? 'اختر اليوم المتاح *' : 'تاريخ الموعد *' }}
+          </label>
+          <div v-if="manualAvailableDates.length" class="flex flex-wrap gap-2">
+            <button
+              v-for="d in manualAvailableDates"
+              :key="d.date"
+              type="button"
+              class="rounded-xl border px-3 py-2 text-right transition"
+              :class="manualForm.appointment_date === d.date ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-xs' : 'border-gray-200 bg-white text-slate-700 hover:border-gray-300'"
+              @click="manualForm.appointment_date = d.date"
+            >
+              <div class="text-xs font-black">{{ d.label }}</div>
+            </button>
+          </div>
+          <div
+            v-else-if="manualAvailability?.doctor_schedule_enabled"
+            class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-800"
+          >
+            لا توجد أيام متاحة لهذا الطبيب ضمن نافذة الحجز الحالية.
+          </div>
+          <input
+            v-else
+            v-model="manualForm.appointment_date"
+            type="date"
+            required
+            class="w-full rounded-xl border border-gray-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
+          />
+        </div>
+
+        <!-- Available Shifts -->
+        <div v-if="!manualAvailability?.doctor_schedule_enabled || manualAvailableShifts.length">
+          <label class="mb-1.5 block text-xs font-extrabold text-slate-700">
+            {{ manualAvailableShifts.length ? 'الفترات المتاحة في هذا اليوم *' : 'الوقت / الفترة (اختياري)' }}
+          </label>
+          <div v-if="manualAvailableShifts.length" class="grid gap-2 sm:grid-cols-2">
+            <button
+              v-for="s in manualAvailableShifts"
+              :key="s.shift"
+              type="button"
+              class="rounded-xl border px-3.5 py-2.5 text-right transition"
+              :class="manualForm.shift === s.shift ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-xs' : 'border-gray-200 bg-white text-slate-700 hover:border-gray-300'"
+              @click="manualForm.shift = s.shift"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-black">{{ s.shift_label }}</span>
+                <span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                  متاح {{ s.remaining }}
+                </span>
+              </div>
+              <div class="mt-1 text-[11px] font-medium text-slate-500" dir="ltr">{{ s.time_range }}</div>
+            </button>
+          </div>
+          <input
+            v-else
+            v-model="manualForm.appointment_time"
+            type="text"
+            placeholder="مثال: 10:30 ص أو الفترة الصباحية"
+            class="w-full rounded-xl border border-gray-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
+          />
+        </div>
+
+        <!-- Custom Booking Fields -->
+        <div v-if="manualCustomFields.length" class="grid gap-3 sm:grid-cols-2">
+          <div v-for="field in manualCustomFields" :key="field.key">
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">
+              {{ field.label }} <span v-if="field.required">*</span>
+            </label>
+            <select
+              v-if="field.type === 'select' && field.options?.length"
+              v-model="manualForm.form_data[field.key]"
+              :required="!!field.required"
+              class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            >
+              <option value="" disabled>اختر...</option>
+              <option v-for="opt in field.options" :key="opt" :value="opt">{{ opt }}</option>
+            </select>
+            <input
+              v-else
+              v-model="manualForm.form_data[field.key]"
+              :type="field.type === 'number' ? 'number' : 'text'"
+              :required="!!field.required"
+              class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+
+        <p v-if="manualError" class="rounded-xl bg-red-50 px-3.5 py-2 text-xs font-bold text-red-600">
+          {{ manualError }}
+        </p>
+
+        <div class="flex items-center justify-end gap-2 border-t border-gray-100 pt-3">
+          <button
+            type="button"
+            class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+            @click="manualModalOpen = false"
+          >
+            إلغاء
+          </button>
+          <button
+            type="submit"
+            :disabled="manualSubmitting || !!manualRegistrationClosedMessage || (manualAvailability?.doctor_schedule_enabled && !manualAvailableDates.length)"
+            class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-50"
+          >
+            {{ manualSubmitting ? 'جاري الحفظ...' : 'تأكيد وإضافة الحجز' }}
+          </button>
+        </div>
+      </form>
+    </UiModalDialog>
   </div>
 </template>
 
@@ -2545,4 +2725,159 @@ onMounted(async () => {
   }
   await Promise.all([loadAppointments(), loadBookingSettings()])
 })
+
+// Manual Booking Modal state & logic
+const manualModalOpen = ref(false)
+const manualLoading = ref(false)
+const manualSubmitting = ref(false)
+const manualError = ref('')
+const manualAvailability = ref<any>(null)
+const manualForm = reactive({
+  customer_name: '',
+  customer_phone: '',
+  doctor_name: '',
+  appointment_date: '',
+  shift: '',
+  appointment_time: '',
+  form_data: {} as Record<string, any>,
+})
+
+const manualSelectedDoctor = computed(() => {
+  if (!manualAvailability.value?.doctor_schedule_enabled || !manualForm.doctor_name) return null
+  return manualAvailability.value.doctors?.find((d: any) => d.name === manualForm.doctor_name) || null
+})
+
+const manualRegistrationClosedMessage = computed(() => {
+  const b = manualAvailability.value
+  if (!b) return ''
+  if (manualSelectedDoctor.value?.registration_status && !manualSelectedDoctor.value.registration_status.open) {
+    return manualSelectedDoctor.value.registration_status.message || 'التسجيل لهذا الطبيب مغلق حالياً وفقاً لإعدادات العيادة.'
+  }
+  if (b.registration_status && !b.registration_status.open) {
+    return b.registration_status.message || 'التسجيل مغلق حالياً وفقاً لإعدادات العيادة.'
+  }
+  return ''
+})
+
+const manualCustomFields = computed(() => {
+  const fields = manualAvailability.value?.fields || []
+  const excluded = new Set(['name', 'customer_name', 'phone', 'customer_phone'])
+  return fields.filter((f: any) => !excluded.has(String(f.key || '').toLowerCase()))
+})
+
+const manualAvailableDates = computed(() => {
+  const b = manualAvailability.value
+  if (!b) return []
+  if (b.doctor_schedule_enabled && manualSelectedDoctor.value) {
+    const slots = manualSelectedDoctor.value.available_slots || []
+    const seen = new Set<string>()
+    const dates: Array<{ date: string; label: string }> = []
+    for (const s of slots) {
+      const dateStr = String(s.date || '').slice(0, 10)
+      if (!dateStr || seen.has(dateStr)) continue
+      seen.add(dateStr)
+      dates.push({
+        date: dateStr,
+        label: s.arabic_day ? `${s.arabic_day} — ${dateStr}` : dateStr,
+      })
+    }
+    return dates
+  }
+  return (b.available_dates || []).map((d: any) => {
+    const dateStr = String(d.date || d).slice(0, 10)
+    return {
+      date: dateStr,
+      label: d.label || (d.arabic_day ? `${d.arabic_day} — ${dateStr}` : dateStr),
+    }
+  })
+})
+
+const manualAvailableShifts = computed(() => {
+  if (!manualSelectedDoctor.value || !manualForm.appointment_date) return []
+  return (manualSelectedDoctor.value.available_slots || []).filter(
+    (s: any) => String(s.date || '').slice(0, 10) === manualForm.appointment_date
+  )
+})
+
+watch(
+  () => [manualForm.doctor_name, manualForm.appointment_date],
+  () => {
+    if (manualAvailableDates.value.length && !manualAvailableDates.value.some((d: any) => d.date === manualForm.appointment_date)) {
+      manualForm.appointment_date = manualAvailableDates.value[0]?.date || ''
+    } else if (!manualAvailableDates.value.length && manualAvailability.value?.doctor_schedule_enabled) {
+      manualForm.appointment_date = ''
+    }
+    if (manualAvailableShifts.value.length) {
+      const currentValid = manualAvailableShifts.value.some((s: any) => s.shift === manualForm.shift)
+      if (!currentValid) {
+        manualForm.shift = manualAvailableShifts.value[0].shift
+        manualForm.appointment_time = manualAvailableShifts.value[0].start_time || ''
+      }
+    } else {
+      manualForm.shift = ''
+    }
+  }
+)
+
+watch(
+  () => manualForm.shift,
+  (val) => {
+    const matched = manualAvailableShifts.value.find((s: any) => s.shift === val)
+    if (matched) {
+      manualForm.appointment_time = matched.start_time || ''
+    }
+  }
+)
+
+async function openManualBookingModal() {
+  manualError.value = ''
+  manualForm.customer_name = ''
+  manualForm.customer_phone = ''
+  manualForm.doctor_name = ''
+  manualForm.appointment_date = ''
+  manualForm.shift = ''
+  manualForm.appointment_time = ''
+  manualForm.form_data = {}
+  manualModalOpen.value = true
+  manualLoading.value = true
+  try {
+    const res = await api<any>('/company/appointments/availability')
+    manualAvailability.value = res?.booking || null
+    if (manualAvailability.value?.doctor_schedule_enabled && manualAvailability.value?.doctors?.length) {
+      manualForm.doctor_name = manualAvailability.value.doctors[0].name
+    } else if (manualAvailableDates.value.length) {
+      manualForm.appointment_date = manualAvailableDates.value[0].date
+    }
+  } catch (err: any) {
+    manualError.value = err?.data?.message || 'تعذر تحميل جدول المواعيد المتاحة.'
+  } finally {
+    manualLoading.value = false
+  }
+}
+
+async function submitManualBooking() {
+  manualError.value = ''
+  manualSubmitting.value = true
+  try {
+    const res = await api<any>('/company/appointments', {
+      method: 'POST',
+      body: {
+        customer_name: manualForm.customer_name,
+        customer_phone: manualForm.customer_phone,
+        doctor_name: manualForm.doctor_name || undefined,
+        appointment_date: manualForm.appointment_date,
+        shift: manualForm.shift || undefined,
+        appointment_time: manualForm.appointment_time || undefined,
+        form_data: manualForm.form_data,
+      },
+    })
+    toast.success('تم إضافة الحجز بنجاح', res?.appointment?.booking_code ? `رقم الحجز: #${res.appointment.booking_code}` : undefined)
+    manualModalOpen.value = false
+    await loadAppointments()
+  } catch (err: any) {
+    manualError.value = err?.data?.message || 'تعذر إضافة الحجز، يرجى التحقق من البيانات.'
+  } finally {
+    manualSubmitting.value = false
+  }
+}
 </script>

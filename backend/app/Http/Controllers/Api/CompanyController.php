@@ -692,6 +692,165 @@ class CompanyController extends Controller
     }
 
     /**
+     * Get live booking availability (doctors, dates, shifts, fields) for manual booking.
+     */
+    public function appointmentAvailability(Request $request, \App\Services\AppointmentBookingService $bookingService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
+
+        $bookingCfg = \App\Support\BookingSettings::forCompany($company);
+        $doctorScheduleEnabled = $bookingService->isDoctorScheduleEnabled($company);
+        $registrationStatus = $bookingService->getRegistrationWindowStatus($company);
+        $doctors = [];
+
+        if ($doctorScheduleEnabled) {
+            foreach ($bookingService->getActiveDoctors($company) as $doc) {
+                $docReg = $bookingService->getDoctorRegistrationWindowStatus($company, $doc);
+                $rawSlots = array_slice($bookingService->getAvailableSlotsForDoctor($company, $doc, null, true), 0, 20);
+                $slots = array_map(static function (array $slot): array {
+                    return [
+                        'date' => (string) ($slot['date_string'] ?? ''),
+                        'arabic_day' => (string) ($slot['arabic_day'] ?? ''),
+                        'shift' => (string) ($slot['shift'] ?? 'morning'),
+                        'shift_label' => (string) ($slot['shift_label'] ?? ''),
+                        'time_range' => (string) ($slot['time_range'] ?? ''),
+                        'start_time' => (string) ($slot['start_time'] ?? ''),
+                        'remaining' => (int) ($slot['remaining'] ?? 0),
+                        'capacity' => (int) ($slot['capacity'] ?? 0),
+                    ];
+                }, $rawSlots);
+
+                $doctors[] = [
+                    'name' => $doc['name'] ?? '',
+                    'specialty' => $doc['specialty'] ?? '',
+                    'shifts' => $doc['shifts'] ?? ['morning', 'evening'],
+                    'registration_status' => [
+                        'open' => (bool) ($docReg['open'] ?? true),
+                        'message' => $docReg['message'] ?? null,
+                    ],
+                    'available_slots' => $slots,
+                ];
+            }
+        }
+
+        return response()->json([
+            'booking' => [
+                'enabled' => $company->hasModule('appointments'),
+                'registration_status' => [
+                    'open' => (bool) ($registrationStatus['open'] ?? true),
+                    'message' => $registrationStatus['message'] ?? null,
+                ],
+                'fields' => array_values((array) ($bookingCfg['fields'] ?? \App\Support\BookingSettings::defaultFields())),
+                'doctor_schedule_enabled' => $doctorScheduleEnabled,
+                'doctors' => $doctors,
+                'available_dates' => $bookingService->getAvailableDatesSummary($company, 10),
+            ],
+        ]);
+    }
+
+    /**
+     * Create a manual appointment from the company dashboard following all booking rules.
+     */
+    public function createManualAppointment(Request $request, \App\Services\AppointmentBookingService $bookingService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'customer_name' => 'required|string|min:2|max:120',
+            'customer_phone' => 'required|string|min:6|max:30',
+            'appointment_date' => 'required|date',
+            'appointment_time' => 'nullable|string|max:40',
+            'doctor_name' => 'nullable|string|max:120',
+            'shift' => 'nullable|string|in:morning,evening',
+            'form_data' => 'nullable|array',
+        ]);
+
+        $phone = \App\Support\PhoneNormalizer::normalize($validated['customer_phone'])
+            ?? preg_replace('/\D+/', '', $validated['customer_phone']);
+
+        if (!$phone) {
+            return response()->json(['message' => 'يرجى إدخال رقم هاتف صحيح.'], 422);
+        }
+
+        $tz = $bookingService->getCompanyTimezone($company);
+        $targetDate = \Carbon\Carbon::parse($validated['appointment_date'], $tz)->startOfDay();
+
+        $conversation = \App\Models\Conversation::firstOrCreate(
+            [
+                'company_id' => $company->id,
+                'customer_phone' => $phone,
+                'channel' => 'manual',
+            ],
+            [
+                'customer_name' => trim($validated['customer_name']),
+                'status' => 'open',
+                'last_message_at' => now(),
+            ]
+        );
+
+        $doctorSlot = null;
+        if (!empty($validated['doctor_name'])) {
+            $doctorSlot = [
+                'doctor_name' => trim($validated['doctor_name']),
+                'shift' => $validated['shift'] ?? 'morning',
+            ];
+        }
+
+        $formData = array_merge(
+            (array) ($validated['form_data'] ?? []),
+            [
+                'customer_name' => trim($validated['customer_name']),
+                'customer_phone' => $phone,
+            ]
+        );
+
+        $res = $bookingService->createAppointment(
+            $company,
+            $conversation,
+            $formData,
+            $targetDate,
+            $validated['appointment_time'] ?? null,
+            trim($validated['customer_name']),
+            null,
+            $doctorSlot
+        );
+
+        if (empty($res['ok'])) {
+            return response()->json([
+                'message' => $res['message'] ?? 'تعذر تثبيت الموعد، يرجى اختيار يوم أو موعد آخر.',
+            ], 422);
+        }
+
+        $appt = $res['appointment'];
+
+        return response()->json([
+            'message' => 'تم إضافة الحجز بنجاح!',
+            'appointment' => [
+                'id' => $appt->id,
+                'booking_code' => $appt->booking_code,
+                'status' => $appt->status,
+                'appointment_date' => $appt->appointment_date?->format('Y-m-d') ?? (string) $appt->appointment_date,
+                'appointment_time' => $appt->appointment_time,
+                'queue_number' => $appt->queue_number,
+                'doctor_name' => $appt->doctor_name,
+                'shift' => $appt->shift,
+            ],
+        ], 201);
+    }
+
+    /**
      * List Appointments with filters & tab counts.
      */
     public function appointments(Request $request): JsonResponse

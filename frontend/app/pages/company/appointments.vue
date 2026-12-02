@@ -1611,7 +1611,7 @@ definePageMeta({
 
 const route = useRoute()
 const { request, extractErrorMessage } = useApi()
-const { hasModule, user } = useAuth()
+const { hasModule, activeCompany, user } = useAuth()
 const toast = useToast()
 const pendingBadge = useState<number>('pending_appointments_badge', () => 0)
 
@@ -1768,8 +1768,10 @@ const printPreviewRows = ref<any[]>([])
 const printPreviewCount = computed(() => printPreviewRows.value.length)
 
 const printColumnsCatalog = [
-  { key: 'booking_code', label: 'رقم الحجز والدور' },
-  { key: 'customer', label: 'المراجع والجوال' },
+  { key: 'booking_code', label: 'رقم الحجز' },
+  { key: 'queue_number', label: 'رقم الدور' },
+  { key: 'customer_name', label: 'اسم المراجع' },
+  { key: 'customer_phone', label: 'رقم الجوال' },
   { key: 'datetime', label: 'التاريخ والوقت' },
   { key: 'doctor', label: 'الطبيب والفترة' },
   { key: 'status', label: 'الحالة' },
@@ -1797,7 +1799,7 @@ const printConfig = ref<{
   orientation: 'landscape',
   title: 'كشف المواعيد والحجوزات',
   showSummary: true,
-  columns: ['booking_code', 'customer', 'datetime', 'doctor', 'status', 'deposit', 'form_data'],
+  columns: ['booking_code', 'queue_number', 'customer_name', 'customer_phone', 'datetime', 'doctor', 'status', 'deposit', 'form_data'],
 })
 
 const buildPrintParams = () => {
@@ -1863,7 +1865,7 @@ const executePrintOrPdf = async (mode: 'print' | 'pdf') => {
     }
 
     const cols = printColumnsCatalog.filter(c => printConfig.value.columns.includes(c.key))
-    const companyName = user.value?.company_name || user.value?.name || 'SmartOra'
+    const companyName = activeCompany.value?.name || user.value?.company_name || 'SmartOra'
     const nowStr = new Date().toLocaleString('ar-SA')
 
     const filterBadges = [
@@ -1888,9 +1890,13 @@ const executePrintOrPdf = async (mode: 'print' | 'pdf') => {
       const cells = cols.map(c => {
         switch (c.key) {
           case 'booking_code':
-            return `<td><div class="mono">${escapeHtml(a.booking_code)}</div>${a.queue_number ? `<div class="sub">دور #${escapeHtml(a.queue_number)}</div>` : ''}</td>`
-          case 'customer':
-            return `<td><strong>${escapeHtml(a.customer_name || 'مراجع')}</strong><div class="sub mono" dir="ltr">${escapeHtml(a.customer_phone || '')}</div></td>`
+            return `<td><span class="mono">${escapeHtml(a.booking_code || '—')}</span></td>`
+          case 'queue_number':
+            return `<td>${a.queue_number ? `<strong>#${escapeHtml(a.queue_number)}</strong>` : '—'}</td>`
+          case 'customer_name':
+            return `<td><strong>${escapeHtml(a.customer_name || 'مراجع')}</strong></td>`
+          case 'customer_phone':
+            return `<td><span class="mono" dir="ltr">${escapeHtml(a.customer_phone || '—')}</span></td>`
           case 'datetime':
             return `<td><strong>${escapeHtml(a.appointment_date || '—')}</strong>${a.appointment_time ? `<div class="sub">${escapeHtml(a.appointment_time)}</div>` : ''}</td>`
           case 'doctor':

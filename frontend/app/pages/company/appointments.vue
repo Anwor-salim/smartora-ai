@@ -2841,7 +2841,7 @@ async function openManualBookingModal() {
   manualModalOpen.value = true
   manualLoading.value = true
   try {
-    const res = await api<any>('/company/appointments/availability')
+    const res = await request<any>('/company/appointments/availability')
     manualAvailability.value = res?.booking || null
     if (manualAvailability.value?.doctor_schedule_enabled && manualAvailability.value?.doctors?.length) {
       manualForm.doctor_name = manualAvailability.value.doctors[0].name
@@ -2859,7 +2859,7 @@ async function submitManualBooking() {
   manualError.value = ''
   manualSubmitting.value = true
   try {
-    const res = await api<any>('/company/appointments', {
+    const res = await request<any>('/company/appointments', {
       method: 'POST',
       body: {
         customer_name: manualForm.customer_name,

@@ -176,8 +176,8 @@
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
-          <p class="text-[11px] font-bold text-slate-500">تصدير أو طباعة الكشف حسب التصفية الحالية</p>
-          <div class="flex items-center gap-2">
+          <p class="text-[11px] font-bold text-slate-500">تصدير أو طباعة الكشف حسب التصفية الحالية أو إعدادات مخصصة</p>
+          <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
               :disabled="exportingCsv"
@@ -189,8 +189,16 @@
             </button>
             <button
               type="button"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-extrabold text-rose-800 transition hover:bg-rose-100"
+              @click="openPrintModal('pdf')"
+            >
+              <FileDown class="h-3.5 w-3.5" />
+              <span>تصدير PDF</span>
+            </button>
+            <button
+              type="button"
               class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-700 transition hover:bg-slate-50"
-              @click="printRoster"
+              @click="openPrintModal('print')"
             >
               <Printer class="h-3.5 w-3.5" />
               <span>طباعة الكشف</span>
@@ -1463,6 +1471,109 @@
         </div>
       </div>
     </UiModalDialog>
+
+    <!-- Print & PDF Export Settings Modal -->
+    <UiModalDialog :open="printModalOpen" title="إعدادات طباعة وتصدير كشف المواعيد (PDF)" max-width="max-w-2xl" @close="printModalOpen = false">
+      <div class="space-y-4 text-xs">
+        <div class="rounded-xl border border-emerald-100 bg-emerald-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
+          <span class="font-extrabold text-emerald-900">اختر الطبيب أو العيادة والفترة والأعمدة الظاهرة ثم اطبع أو صدّر ملف PDF واضح ومرتب.</span>
+          <span class="rounded-lg bg-white px-2.5 py-1 font-black text-emerald-700 border border-emerald-200">
+            {{ printLoading ? 'جاري الحساب...' : `${printPreviewCount} موعد مطابق` }}
+          </span>
+        </div>
+
+        <!-- Filter Scope inside Print Modal -->
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label class="mb-1 block font-extrabold text-slate-700">الطبيب / العيادة</label>
+            <select v-model="printConfig.doctor" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none" @change="refreshPrintPreviewCount">
+              <option value="all">جميع الأطباء والعيادات</option>
+              <option v-for="doc in doctorsList" :key="doc.name" :value="doc.name">
+                {{ doc.name }}{{ doc.specialty ? ` (${doc.specialty})` : '' }}
+              </option>
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block font-extrabold text-slate-700">الفترة / الشفت</label>
+            <select v-model="printConfig.shift" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none" @change="refreshPrintPreviewCount">
+              <option value="all">كل الفترات</option>
+              <option value="morning">الفترة الصباحية</option>
+              <option value="evening">الفترة المسائية</option>
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block font-extrabold text-slate-700">حالة المواعيد</label>
+            <select v-model="printConfig.status" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none" @change="refreshPrintPreviewCount">
+              <option value="all">الكل</option>
+              <option value="approved">مؤكد فقط</option>
+              <option value="pending">قيد المراجعة فقط</option>
+              <option value="completed">مكتمل فقط</option>
+              <option value="rejected">مرفوض</option>
+              <option value="cancelled">ملغي</option>
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block font-extrabold text-slate-700">اتجاه الصفحة</label>
+            <select v-model="printConfig.orientation" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none">
+              <option value="landscape">أفقي (Landscape) — الأفضل للجداول</option>
+              <option value="portrait">عمودي (Portrait)</option>
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block font-extrabold text-slate-700">من تاريخ</label>
+            <input v-model="printConfig.date_from" type="date" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none" @change="refreshPrintPreviewCount" />
+          </div>
+          <div>
+            <label class="mb-1 block font-extrabold text-slate-700">إلى تاريخ</label>
+            <input v-model="printConfig.date_to" type="date" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none" @change="refreshPrintPreviewCount" />
+          </div>
+        </div>
+
+        <div>
+          <label class="mb-1 block font-extrabold text-slate-700">عنوان الكشف</label>
+          <input v-model="printConfig.title" type="text" placeholder="كشف المواعيد والحجوزات" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none" />
+        </div>
+
+        <!-- Visible Columns -->
+        <div class="space-y-2 rounded-xl border border-gray-200 bg-slate-50/70 p-3">
+          <p class="font-black text-slate-700">الأعمدة الظاهرة في الطباعة وملف PDF:</p>
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <label v-for="col in printColumnsCatalog" :key="col.key" class="flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer">
+              <input v-model="printConfig.columns" :value="col.key" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+              <span>{{ col.label }}</span>
+            </label>
+          </div>
+          <label class="mt-2 flex items-center gap-2 border-t border-gray-200 pt-2 font-bold text-slate-700 cursor-pointer">
+            <input v-model="printConfig.showSummary" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+            <span>إظهار ملخص الإحصائيات أعلى الكشف (الإجمالي، المؤكدة، قيد المراجعة، المكتملة)</span>
+          </label>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-gray-100">
+          <button type="button" class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50" @click="printModalOpen = false">
+            إلغاء
+          </button>
+          <button
+            type="button"
+            :disabled="printingNow || printPreviewCount === 0"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-black text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            @click="executePrintOrPdf('pdf')"
+          >
+            <FileDown class="h-4 w-4" />
+            <span>{{ printingNow ? 'جاري التجهيز...' : 'تصدير PDF' }}</span>
+          </button>
+          <button
+            type="button"
+            :disabled="printingNow || printPreviewCount === 0"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white shadow-xs hover:bg-[#059669] disabled:opacity-50"
+            @click="executePrintOrPdf('print')"
+          >
+            <Printer class="h-4 w-4" />
+            <span>{{ printingNow ? 'جاري التجهيز...' : 'طباعة الكشف الآن' }}</span>
+          </button>
+        </div>
+      </div>
+    </UiModalDialog>
   </div>
 </template>
 
@@ -1477,6 +1588,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FileDown,
   FileImage,
   FileSpreadsheet,
   Plus,
@@ -1499,7 +1611,7 @@ definePageMeta({
 
 const route = useRoute()
 const { request, extractErrorMessage } = useApi()
-const { hasModule } = useAuth()
+const { hasModule, user } = useAuth()
 const toast = useToast()
 const pendingBadge = useState<number>('pending_appointments_badge', () => 0)
 
@@ -1649,9 +1761,226 @@ const exportCsv = async () => {
   }
 }
 
-const printRoster = () => {
-  if (process.client) {
-    window.print()
+const printModalOpen = ref(false)
+const printLoading = ref(false)
+const printingNow = ref(false)
+const printPreviewRows = ref<any[]>([])
+const printPreviewCount = computed(() => printPreviewRows.value.length)
+
+const printColumnsCatalog = [
+  { key: 'booking_code', label: 'رقم الحجز والدور' },
+  { key: 'customer', label: 'المراجع والجوال' },
+  { key: 'datetime', label: 'التاريخ والوقت' },
+  { key: 'doctor', label: 'الطبيب والفترة' },
+  { key: 'status', label: 'الحالة' },
+  { key: 'deposit', label: 'العربون' },
+  { key: 'form_data', label: 'البيانات الإضافية' },
+  { key: 'signature', label: 'توقيع الحضور' },
+]
+
+const printConfig = ref<{
+  doctor: string
+  shift: string
+  status: string
+  date_from: string
+  date_to: string
+  orientation: 'landscape' | 'portrait'
+  title: string
+  showSummary: boolean
+  columns: string[]
+}>({
+  doctor: 'all',
+  shift: 'all',
+  status: 'all',
+  date_from: '',
+  date_to: '',
+  orientation: 'landscape',
+  title: 'كشف المواعيد والحجوزات',
+  showSummary: true,
+  columns: ['booking_code', 'customer', 'datetime', 'doctor', 'status', 'deposit', 'form_data'],
+})
+
+const buildPrintParams = () => {
+  const params = new URLSearchParams()
+  if (printConfig.value.status) params.set('status', printConfig.value.status)
+  if (printConfig.value.doctor && printConfig.value.doctor !== 'all') params.set('doctor', printConfig.value.doctor)
+  if (printConfig.value.shift && printConfig.value.shift !== 'all') params.set('shift', printConfig.value.shift)
+  if (printConfig.value.date_from) params.set('date_from', printConfig.value.date_from)
+  if (printConfig.value.date_to) params.set('date_to', printConfig.value.date_to)
+  if (filters.value.weekdays.length) params.set('weekdays', filters.value.weekdays.join(','))
+  if (filters.value.search.trim()) params.set('search', filters.value.search.trim())
+  return params
+}
+
+const refreshPrintPreviewCount = async () => {
+  if (printConfig.value.doctor !== 'all' && (printConfig.value.title === 'كشف المواعيد والحجوزات' || printConfig.value.title.startsWith('كشف مواعيد: '))) {
+    printConfig.value.title = `كشف مواعيد: ${printConfig.value.doctor}`
+  } else if (printConfig.value.doctor === 'all' && printConfig.value.title.startsWith('كشف مواعيد: ')) {
+    printConfig.value.title = 'كشف المواعيد والحجوزات'
+  }
+  printLoading.value = true
+  try {
+    const res = await request<any>(`/company/appointments?${buildPrintParams().toString()}`)
+    printPreviewRows.value = res.appointments || []
+  } catch {
+    printPreviewRows.value = []
+  } finally {
+    printLoading.value = false
+  }
+}
+
+const openPrintModal = async (_mode: 'print' | 'pdf') => {
+  printConfig.value.doctor = filters.value.doctor || 'all'
+  printConfig.value.shift = filters.value.shift || 'all'
+  printConfig.value.status = filters.value.status || 'all'
+  printConfig.value.date_from = filters.value.date_from || ''
+  printConfig.value.date_to = filters.value.date_to || ''
+  printConfig.value.title = printConfig.value.doctor !== 'all'
+    ? `كشف مواعيد: ${printConfig.value.doctor}`
+    : 'كشف المواعيد والحجوزات'
+  printModalOpen.value = true
+  await refreshPrintPreviewCount()
+}
+
+const escapeHtml = (val: any) => String(val ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+
+const executePrintOrPdf = async (mode: 'print' | 'pdf') => {
+  if (!process.client) return
+  if (!printConfig.value.columns.length) {
+    toast.warning('تنبيه', 'يرجى تحديد عمود واحد على الأقل للطباعة')
+    return
+  }
+  printingNow.value = true
+  try {
+    const rows = printPreviewRows.value
+    if (!rows.length) {
+      toast.warning('تنبيه', 'لا توجد مواعيد مطابقة للتصفية المختارة')
+      return
+    }
+
+    const cols = printColumnsCatalog.filter(c => printConfig.value.columns.includes(c.key))
+    const companyName = user.value?.company_name || user.value?.name || 'SmartOra'
+    const nowStr = new Date().toLocaleString('ar-SA')
+
+    const filterBadges = [
+      printConfig.value.doctor !== 'all' ? `الطبيب: ${printConfig.value.doctor}` : 'الطبيب: الكل',
+      printConfig.value.shift !== 'all' ? `الفترة: ${printConfig.value.shift === 'morning' ? 'صباحية' : 'مسائية'}` : '',
+      printConfig.value.status !== 'all' ? `الحالة: ${statusTabs.find(t => t.key === printConfig.value.status)?.label || printConfig.value.status}` : '',
+      printConfig.value.date_from ? `من: ${printConfig.value.date_from}` : '',
+      printConfig.value.date_to ? `إلى: ${printConfig.value.date_to}` : '',
+    ].filter(Boolean)
+
+    const summaryHtml = printConfig.value.showSummary ? `
+      <div class="summary">
+        <div class="stat"><span>إجمالي المواعيد</span><strong>${rows.length}</strong></div>
+        <div class="stat"><span>مؤكد</span><strong>${rows.filter(r => r.status === 'approved').length}</strong></div>
+        <div class="stat"><span>قيد المراجعة</span><strong>${rows.filter(r => r.status === 'pending').length}</strong></div>
+        <div class="stat"><span>مكتمل</span><strong>${rows.filter(r => r.status === 'completed').length}</strong></div>
+      </div>
+    ` : ''
+
+    const thHtml = cols.map(c => `<th>${escapeHtml(c.label)}</th>`).join('')
+    const trHtml = rows.map((a, idx) => {
+      const cells = cols.map(c => {
+        switch (c.key) {
+          case 'booking_code':
+            return `<td><div class="mono">${escapeHtml(a.booking_code)}</div>${a.queue_number ? `<div class="sub">دور #${escapeHtml(a.queue_number)}</div>` : ''}</td>`
+          case 'customer':
+            return `<td><strong>${escapeHtml(a.customer_name || 'مراجع')}</strong><div class="sub mono" dir="ltr">${escapeHtml(a.customer_phone || '')}</div></td>`
+          case 'datetime':
+            return `<td><strong>${escapeHtml(a.appointment_date || '—')}</strong>${a.appointment_time ? `<div class="sub">${escapeHtml(a.appointment_time)}</div>` : ''}</td>`
+          case 'doctor':
+            return `<td>${a.doctor_name ? `<strong>${escapeHtml(a.doctor_name)}</strong>${a.doctor_specialty ? `<div class="sub">${escapeHtml(a.doctor_specialty)}</div>` : ''}` : '—'}${a.shift_label ? `<div class="sub">${escapeHtml(a.shift_label)}</div>` : ''}</td>`
+          case 'status':
+            return `<td><span class="badge badge-${escapeHtml(a.status)}">${escapeHtml(a.status_label || a.status)}</span></td>`
+          case 'deposit':
+            return `<td>${a.deposit_amount ? `<strong>${escapeHtml(a.deposit_amount)}</strong> ` : ''}<span class="sub">${escapeHtml(a.deposit_status_label || 'بدون عربون')}</span></td>`
+          case 'form_data': {
+            const fields = displayFormFields(a).map(f => `${escapeHtml(f.label)}: ${escapeHtml(f.value)}`).join('<br>')
+            return `<td class="small">${fields || escapeHtml(a.notes || '—')}</td>`
+          }
+          case 'signature':
+            return `<td style="min-width:90px"></td>`
+          default:
+            return `<td></td>`
+        }
+      }).join('')
+      return `<tr><td>${idx + 1}</td>${cells}</tr>`
+    }).join('')
+
+    const html = `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(printConfig.value.title || 'كشف المواعيد')}</title>
+  <style>
+    @page { size: A4 ${printConfig.value.orientation}; margin: 12mm; }
+    * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; }
+    body { margin: 0; color: #181A1F; font-size: 12px; background: #fff; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #10B981; padding-bottom: 10px; margin-bottom: 12px; }
+    .header h1 { margin: 0; font-size: 18px; color: #181A1F; }
+    .header .org { font-size: 13px; font-weight: 700; color: #059669; margin-bottom: 4px; }
+    .meta { text-align: left; font-size: 11px; color: #64748b; }
+    .filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .filters span { background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 700; color: #334155; }
+    .summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+    .stat { border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; background: #f8fafc; }
+    .stat span { display: block; font-size: 10px; color: #64748b; font-weight: 700; }
+    .stat strong { font-size: 16px; color: #181A1F; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #cbd5e1; padding: 7px 8px; text-align: right; vertical-align: top; }
+    th { background: #f1f5f9; font-weight: 800; font-size: 11px; color: #334155; }
+    tr:nth-child(even) td { background: #fafafa; }
+    .mono { font-family: Consolas, monospace; font-size: 11px; font-weight: 700; }
+    .sub { font-size: 10px; color: #64748b; margin-top: 2px; }
+    .small { font-size: 10px; line-height: 1.5; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 800; }
+    .badge-approved { background: #dcfce7; color: #166534; }
+    .badge-pending { background: #fef3c7; color: #92400e; }
+    .badge-completed { background: #e0f2fe; color: #075985; }
+    .badge-rejected, .badge-cancelled { background: #fee2e2; color: #991b1b; }
+    .footer { margin-top: 12px; font-size: 10px; color: #94a3b8; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div class="org">${escapeHtml(companyName)}</div>
+      <h1>${escapeHtml(printConfig.value.title || 'كشف المواعيد والحجوزات')}</h1>
+    </div>
+    <div class="meta">
+      <div>تاريخ الإصدار: ${escapeHtml(nowStr)}</div>
+      <div>عدد السجلات: ${rows.length}</div>
+    </div>
+  </div>
+  <div class="filters">${filterBadges.map(b => `<span>${escapeHtml(b)}</span>`).join('')}</div>
+  ${summaryHtml}
+  <table>
+    <thead><tr><th>#</th>${thHtml}</tr></thead>
+    <tbody>${trHtml}</tbody>
+  </table>
+  <div class="footer">تم إنشاء هذا الكشف عبر نظام SmartOra AI${mode === 'pdf' ? ' — اختر "حفظ كـ PDF / Save as PDF" من نافذة الطباعة' : ''}</div>
+  <script>window.onload = function () { setTimeout(function () { window.focus(); window.print(); }, 250); };<\/script>
+</body>
+</html>`
+
+    const win = window.open('', '_blank', 'width=1050,height=780')
+    if (!win) {
+      toast.error('تعذر فتح نافذة الطباعة', 'يرجى السماح بالنوافذ المنبثقة (Pop-ups) لهذا الموقع ثم المحاولة مجدداً.')
+      return
+    }
+    win.document.open()
+    win.document.write(html)
+    win.document.close()
+    if (mode === 'pdf') {
+      toast.info('جاهز للحفظ كـ PDF', 'اختر "حفظ كـ PDF / Save as PDF" من نافذة الطباعة التي فُتحت الآن.')
+    }
+  } finally {
+    printingNow.value = false
   }
 }
 

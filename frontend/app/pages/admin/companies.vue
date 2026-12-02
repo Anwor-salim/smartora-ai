@@ -295,6 +295,9 @@
               <label class="mb-1 block text-xs font-extrabold text-slate-700">خطة الاشتراك</label>
               <select v-model="companyForm.subscription_plan" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#10B981] focus:outline-none">
                 <option value="free_trial">شهر مجاني (30 يوم - $0)</option>
+                <option value="clinics_1_5">باقة العيادات (1–5 عيادات · $10/عيادة)</option>
+                <option value="clinics_1_10">باقة المراكز (1–10 عيادات · -$5 إجمالي)</option>
+                <option value="clinics_10_plus">باقة المجمعات (+10 عيادات · -$7 إجمالي)</option>
                 <option value="monthly_pro">شهري (30 يوم)</option>
                 <option value="3_months">3 أشهر (90 يوم - $13/شهر)</option>
                 <option value="6_months">6 أشهر (180 يوم - $12/شهر)</option>
@@ -458,6 +461,9 @@
           <label class="mb-1 block text-xs font-extrabold text-slate-700">الباقة المعتمدة للاشتراك</label>
           <select v-model="approvedPlan" class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:border-[#10B981] focus:outline-none">
             <option value="free_trial">شهر مجاني (30 يوم - $0)</option>
+            <option value="clinics_1_5">باقة العيادات (1–5 عيادات · $10/عيادة)</option>
+            <option value="clinics_1_10">باقة المراكز (1–10 عيادات · -$5 إجمالي)</option>
+            <option value="clinics_10_plus">باقة المجمعات (+10 عيادات · -$7 إجمالي)</option>
             <option value="3_months">3 أشهر (90 يوم - $13/شهر)</option>
             <option value="6_months">6 أشهر (180 يوم - $12/شهر)</option>
             <option value="yearly">سنة كاملة (365 يوم - $11/شهر)</option>
@@ -637,6 +643,9 @@ const statusTone = (s: string): any => ({
 
 const planLabel = (p: string) => ({
   free_trial: 'شهر مجاني',
+  clinics_1_5: '1–5 عيادات',
+  clinics_1_10: '1–10 عيادات',
+  clinics_10_plus: '+10 عيادات',
   monthly_pro: 'شهري',
   '3_months': '3 أشهر',
   '6_months': '6 أشهر',

@@ -124,6 +124,9 @@ class CompanyController extends Controller
             : null;
         $planLabel = match ($company->subscription_plan) {
             'free_trial' => 'الباقة التجريبية',
+            'clinics_1_5' => 'باقة العيادات (1 – 5 عيادات)',
+            'clinics_1_10' => 'باقة المراكز (1 – 10 عيادات)',
+            'clinics_10_plus' => 'باقة المجمعات (+10 عيادات)',
             'monthly_pro' => 'الباقة الشهرية',
             '3_months' => 'باقة 3 أشهر',
             '6_months' => 'باقة 6 أشهر',

@@ -19,17 +19,21 @@ class LandingRegistrationTest extends TestCase
         $response->assertStatus(200);
         $response->assertSee('SmartOra');
         $response->assertSee('الباقة التجريبية');
-        $response->assertSee('شهر مجاناً');
-        $response->assertSee('$13');
-        $response->assertSee('$12');
-        $response->assertSee('$11');
+        $response->assertSee('باقة العيادات');
+        $response->assertSee('1 – 5 عيادات');
+        $response->assertSee('1 – 10 عيادات');
+        $response->assertSee('+10 عيادات');
+        $response->assertSee('$15');
+        $response->assertSee('$10');
+        $response->assertSee('-$5');
+        $response->assertSee('-$7');
         $response->assertSee('الأسعار قابلة للنقاش');
         $response->assertSee('بانتظار تفعيل الأدمن');
     }
 
     public function test_register_page_renders_successfully(): void
     {
-        $response = $this->get('/register?plan=6_months');
+        $response = $this->get('/register?plan=clinics_1_10');
 
         $response->assertStatus(200);
         $response->assertSee('إنشاء حساب منشأة');
@@ -38,15 +42,16 @@ class LandingRegistrationTest extends TestCase
     public function test_company_registration_creates_pending_company_and_blocks_login_until_admin_approves(): void
     {
         $response = $this->post('/register', [
-            'company_name' => 'مؤسسة الأفق الحديثة',
+            'company_name' => 'مجمع الشفاء الطبي',
             'owner_name' => 'خالد صالح',
             'email' => 'khaled@alofoq.com',
             'phone' => '967771234567',
             'whatsapp_number' => '',
-            'subscription_plan' => '6_months',
+            'subscription_plan' => 'clinics_1_10',
+            'clinics_count' => 8,
             'password' => 'secret123',
             'password_confirmation' => 'secret123',
-            'notes' => 'نرغب بمناقشة خصم إضافي لفرعين',
+            'notes' => 'نرغب في ربط 8 عيادات مع بعض',
         ]);
 
         $response->assertRedirect(url('/#register'));
@@ -55,7 +60,8 @@ class LandingRegistrationTest extends TestCase
         $company = Company::where('email', 'khaled@alofoq.com')->first();
         $this->assertNotNull($company);
         $this->assertSame('pending', $company->status);
-        $this->assertSame('6_months', $company->subscription_plan);
+        $this->assertSame('clinics_1_10', $company->subscription_plan);
+        $this->assertSame(8, $company->settings['clinics_count'] ?? null);
         $this->assertNull($company->whatsapp_number);
         $this->assertFalse($company->isSubscriptionActive());
 

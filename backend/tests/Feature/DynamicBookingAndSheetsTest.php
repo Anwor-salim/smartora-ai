@@ -26,10 +26,12 @@ class DynamicBookingAndSheetsTest extends TestCase
         putenv('OPENAI_API_KEY=');
         putenv('GOOGLE_SERVICE_ACCOUNT_JSON=');
         Cache::flush();
+        Carbon::setTestNow(Carbon::parse('2026-11-29 09:00:00', 'Asia/Riyadh'));
     }
 
     protected function tearDown(): void
     {
+        Carbon::setTestNow();
         putenv('GEMINI_API_KEY=');
         putenv('OPENAI_API_KEY=');
         putenv('GOOGLE_SERVICE_ACCOUNT_JSON=');

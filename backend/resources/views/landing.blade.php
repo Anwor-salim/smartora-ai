@@ -3,7 +3,9 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>SmartOra AI — منصة الأتمتة الذكية لخدمة العملاء والمبيعات</title>
+    <title>SmartOra AI — منصة الأتمتة الذكية للعيادات والمتاجر</title>
+    <link rel="icon" type="image/svg+xml" href="{{ asset('app-icon.svg') }}">
+    <link rel="icon" type="image/x-icon" href="{{ asset('favicon.ico') }}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -197,29 +199,73 @@
             font-weight: 900; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
         }
 
-        /* Pricing */
+        /* Pricing & Clinic Calculator */
+        .calc-card {
+            background: #fff; border: 1.5px solid #D1FAE5; border-radius: 1.25rem;
+            padding: 1.35rem 1.5rem; margin-bottom: 1.75rem;
+            box-shadow: 0 18px 36px -24px rgba(16, 185, 129, 0.28);
+            display: grid; grid-template-columns: 1fr; gap: 1.25rem; align-items: center;
+        }
+        .calc-controls { display: flex; flex-direction: column; gap: 0.7rem; }
+        .calc-top-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; }
+        .calc-stepper { display: inline-flex; align-items: center; gap: 0.5rem; background: var(--surface-soft); padding: 0.3rem; border-radius: 0.8rem; border: 1px solid var(--border); }
+        .calc-step-btn {
+            width: 32px; height: 32px; border: none; border-radius: 0.6rem; background: #fff;
+            color: var(--text); font-weight: 900; font-size: 1rem; cursor: pointer;
+            box-shadow: 0 2px 6px rgba(15,23,42,0.06); transition: background 0.15s ease;
+        }
+        .calc-step-btn:hover { background: var(--emerald); color: #fff; }
+        .calc-count-val { min-width: 72px; text-align: center; font-weight: 900; font-size: 0.95rem; color: var(--text); }
+        .calc-range { width: 100%; accent-color: var(--emerald); cursor: pointer; height: 6px; }
+        .calc-tier-pills { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+        .calc-tier-pill {
+            border: 1px solid var(--border); background: #F8FAFC; color: var(--muted);
+            padding: 0.28rem 0.7rem; border-radius: 999px; font-size: 0.76rem; font-weight: 800; cursor: pointer;
+        }
+        .calc-tier-pill.active { background: var(--emerald-soft); border-color: var(--emerald); color: var(--emerald-dark); }
+        .calc-summary {
+            background: linear-gradient(135deg, #181A1F, #1F2937); color: #fff;
+            border-radius: 1rem; padding: 1.15rem 1.25rem; display: flex; flex-wrap: wrap;
+            align-items: center; justify-content: space-between; gap: 1rem;
+        }
+        .calc-stat-grid { display: flex; flex-wrap: wrap; gap: 1.15rem; align-items: baseline; }
+        .calc-stat-label { font-size: 0.72rem; color: #94A3B8; font-weight: 700; display: block; }
+        .calc-stat-val { font-size: 1.05rem; font-weight: 900; }
+        .calc-total-val { font-size: 1.65rem; font-weight: 900; color: #34D399; line-height: 1.1; }
+
         .pricing-grid { display: grid; grid-template-columns: 1fr; gap: 1.15rem; align-items: stretch; }
         .plan-card {
-            background: #fff; border: 1.5px solid var(--border); border-radius: 1.15rem; padding: 1.45rem;
-            display: flex; flex-direction: column; justify-content: space-between; transition: transform 0.18s ease, box-shadow 0.18s ease;
+            background: #fff; border: 1.5px solid var(--border); border-radius: 1.2rem; padding: 1.45rem;
+            display: flex; flex-direction: column; justify-content: space-between; position: relative;
+            transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
         }
         .plan-card:hover { transform: translateY(-3px); box-shadow: 0 18px 34px -18px rgba(15, 23, 42, 0.16); }
-        .plan-card.highlighted { border-color: var(--emerald); box-shadow: 0 20px 38px -18px rgba(16, 185, 129, 0.28); }
+        .plan-card.highlighted { border-color: var(--emerald); box-shadow: 0 22px 42px -18px rgba(16, 185, 129, 0.30); }
+        .plan-card.vip-card { border-color: #181A1F; background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%); box-shadow: 0 20px 38px -20px rgba(24, 26, 31, 0.25); }
         .plan-badge {
-            display: inline-block; font-size: 0.74rem; font-weight: 800; padding: 0.24rem 0.68rem;
-            border-radius: 999px; margin-bottom: 0.75rem; background: var(--surface-soft); color: var(--muted);
+            display: inline-block; font-size: 0.74rem; font-weight: 800; padding: 0.24rem 0.72rem;
+            border-radius: 999px; margin-bottom: 0.7rem; background: var(--surface-soft); color: var(--muted);
         }
         .plan-card.highlighted .plan-badge { background: var(--emerald); color: #fff; }
         .plan-card[data-plan="free_trial"] .plan-badge { background: var(--sky-soft); color: var(--sky); }
-        .plan-card[data-plan="yearly"] .plan-badge { background: var(--amber-soft); color: var(--amber-text); }
-        .plan-name { font-size: 1.15rem; font-weight: 900; }
-        .plan-duration { font-size: 0.82rem; color: var(--subtle); margin-bottom: 0.85rem; }
-        .plan-price-row { display: flex; align-items: baseline; gap: 0.45rem; margin-bottom: 0.2rem; }
-        .plan-price { font-size: 2rem; font-weight: 900; color: var(--text); line-height: 1.1; }
-        .plan-old-price { font-size: 0.92rem; color: #94A3B8; text-decoration: line-through; font-weight: 700; }
-        .plan-per { font-size: 0.84rem; font-weight: 700; color: var(--emerald-dark); margin-bottom: 0.35rem; }
-        .plan-saving { font-size: 0.78rem; color: var(--subtle); margin-bottom: 1rem; padding-bottom: 0.9rem; border-bottom: 1px solid var(--border); }
-        .plan-features { list-style: none; display: flex; flex-direction: column; gap: 0.55rem; margin-bottom: 1.35rem; font-size: 0.85rem; color: var(--muted); }
+        .plan-card[data-plan="clinics_1_5"] .plan-badge { background: var(--emerald-soft); color: var(--emerald-dark); }
+        .plan-card.vip-card .plan-badge { background: #181A1F; color: #34D399; }
+        .plan-name { font-size: 1.16rem; font-weight: 900; color: var(--text); }
+        .plan-tier-range { font-size: 0.85rem; font-weight: 800; color: var(--emerald-dark); margin-top: 0.15rem; }
+        .plan-duration { font-size: 0.78rem; color: var(--subtle); margin-bottom: 0.8rem; }
+        .plan-price-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.45rem; margin-bottom: 0.25rem; }
+        .plan-price { font-size: 2.05rem; font-weight: 900; color: var(--text); line-height: 1.1; }
+        .plan-price-unit { font-size: 0.82rem; font-weight: 800; color: var(--muted); }
+        .plan-old-price { font-size: 0.94rem; color: #94A3B8; text-decoration: line-through; font-weight: 800; }
+        .plan-extra-discount {
+            display: inline-block; font-size: 0.74rem; font-weight: 900; padding: 0.18rem 0.6rem;
+            border-radius: 0.5rem; margin-bottom: 0.45rem;
+            background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0;
+        }
+        .plan-card.vip-card .plan-extra-discount { background: #EEF2FF; color: #4338CA; border-color: #C7D2FE; }
+        .plan-per { font-size: 0.82rem; font-weight: 700; color: var(--emerald-dark); margin-bottom: 0.25rem; }
+        .plan-saving { font-size: 0.77rem; color: var(--subtle); margin-bottom: 1rem; padding-bottom: 0.85rem; border-bottom: 1px solid var(--border); }
+        .plan-features { list-style: none; display: flex; flex-direction: column; gap: 0.52rem; margin-bottom: 1.35rem; font-size: 0.83rem; color: var(--muted); }
         .plan-features li { display: flex; align-items: flex-start; gap: 0.45rem; }
         .plan-features li::before { content: '✓'; color: var(--emerald-dark); font-weight: 900; flex-shrink: 0; }
         .negotiate-bar {
@@ -296,6 +342,7 @@
             .hero-grid { grid-template-columns: 1.1fr 0.9fr; }
             .features-grid { grid-template-columns: repeat(4, 1fr); }
             .industries-grid { grid-template-columns: repeat(4, 1fr); }
+            .calc-card { grid-template-columns: 1.05fr 0.95fr; }
             .pricing-grid { grid-template-columns: repeat(4, 1fr); }
             .register-grid { grid-template-columns: 0.88fr 1.12fr; }
         }
@@ -572,27 +619,84 @@
     <section id="pricing" class="section">
         <div class="container">
             <div class="section-head">
-                <span class="section-kicker">الباقات والاشتراكات</span>
-                <h2 class="section-title">خطط مرنة تبدأ بشهر مجاني بالكامل</h2>
-                <p class="section-subtitle">السعر الأساسي <strong>$13 شهرياً</strong> فقط — مع خصم تلقائي كلما طالت مدة الاشتراك، وجميع الأسعار قابلة للنقاش.</p>
+                <span class="section-kicker">الباقات وعروض العيادات</span>
+                <h2 class="section-title">باقات احترافية لكل عيادة بسعر العرض $10 + خصم إضافي على الإجمالي</h2>
+                <p class="section-subtitle">
+                    السعر الأصلي للعيادة الواحدة <strong style="text-decoration:line-through;color:#94A3B8;">$15 شهرياً</strong> — وعليها الآن عرض <strong>$10 لكل عيادة</strong>، وكل باقة تفتح ميزات إضافية مع خصم مباشر من إجمالي الفاتورة للمراكز والمجمعات.
+                </p>
+            </div>
+
+            <!-- Interactive Clinic Calculator -->
+            <div class="calc-card" id="clinic-calculator">
+                <div class="calc-controls">
+                    <div class="calc-top-row">
+                        <div>
+                            <div style="font-weight:900;font-size:1rem;color:var(--text);">حاسبة تكلفة الباقات حسب عدد العيادات</div>
+                            <div style="font-size:0.8rem;color:var(--subtle);">حرّك المؤشر لتعرف الباقة المناسبة وقيمة الخصم فوراً</div>
+                        </div>
+                        <div class="calc-stepper">
+                            <button type="button" class="calc-step-btn" onclick="stepClinics(-1)" aria-label="نقص عيادة">−</button>
+                            <span class="calc-count-val" id="calc-count-label">5 عيادات</span>
+                            <button type="button" class="calc-step-btn" onclick="stepClinics(1)" aria-label="زيادة عيادة">+</button>
+                        </div>
+                    </div>
+                    <input id="calc-clinics-range" type="range" min="1" max="25" value="5" class="calc-range" oninput="updateClinicCalculator(this.value)" />
+                    <div class="calc-tier-pills">
+                        <button type="button" class="calc-tier-pill active" data-tier="clinics_1_5" onclick="updateClinicCalculator(3)">باقة 1–5 عيادات (عرض $10/عيادة)</button>
+                        <button type="button" class="calc-tier-pill" data-tier="clinics_1_10" onclick="updateClinicCalculator(8)">باقة 1–10 عيادات (خصم -$5 من الإجمالي)</button>
+                        <button type="button" class="calc-tier-pill" data-tier="clinics_10_plus" onclick="updateClinicCalculator(12)">باقة +10 عيادات (خصم -$7 من الإجمالي)</button>
+                    </div>
+                </div>
+
+                <div class="calc-summary">
+                    <div>
+                        <span class="calc-stat-label">الباقة المطبقة تلقائياً</span>
+                        <div id="calc-plan-name" style="font-weight:900;font-size:1.05rem;color:#fff;margin-bottom:0.65rem;">باقة العيادات (1 – 5 عيادات)</div>
+                        <div class="calc-stat-grid">
+                            <div>
+                                <span class="calc-stat-label">الأصلي ($15×العدد)</span>
+                                <span id="calc-original-total" class="calc-stat-val" style="color:#94A3B8;text-decoration:line-through;">$75</span>
+                            </div>
+                            <div>
+                                <span class="calc-stat-label">سعر العرض ($10×العدد)</span>
+                                <span id="calc-offer-subtotal" class="calc-stat-val">$50</span>
+                            </div>
+                            <div>
+                                <span class="calc-stat-label">خصم الباقة الإضافي</span>
+                                <span id="calc-extra-discount" class="calc-stat-val" style="color:#6EE7B7;">$0</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="text-align:left;min-width:155px;">
+                        <span class="calc-stat-label">الصافي النهائي شهرياً</span>
+                        <div id="calc-net-total" class="calc-total-val">$50</div>
+                        <div id="calc-savings-note" style="font-size:0.75rem;color:#A7F3D0;font-weight:800;margin-bottom:0.65rem;">توفير $25 شهرياً</div>
+                        <a href="#register" id="calc-apply-btn" onclick="applyCalculatorToForm()" class="btn btn-primary" style="width:100%;padding:0.5rem 0.9rem;font-size:0.82rem;">
+                            اعتمد الباقة وسجّل الآن
+                        </a>
+                    </div>
+                </div>
             </div>
 
             <div class="pricing-grid">
                 @foreach($plans as $plan)
-                    <div class="plan-card {{ $plan['highlighted'] ? 'highlighted' : '' }}" data-plan="{{ $plan['key'] }}">
+                    <div class="plan-card {{ $plan['highlighted'] ? 'highlighted' : '' }} {{ !empty($plan['vip']) ? 'vip-card' : '' }}" data-plan="{{ $plan['key'] }}">
                         <div>
                             <span class="plan-badge">{{ $plan['discount_badge'] }}</span>
                             <h3 class="plan-name">{{ $plan['name'] }}</h3>
+                            <div class="plan-tier-range">{{ $plan['tier_range'] }}</div>
                             <div class="plan-duration">{{ $plan['duration_label'] }}</div>
 
                             <div class="plan-price-row">
                                 <span class="plan-price">{{ $plan['price_display'] }}</span>
-                                @if($plan['monthly_price'] > 0 && $plan['monthly_price'] < $plan['original_monthly_price'])
-                                    <span class="plan-old-price">${{ $plan['original_monthly_price'] }}</span>
-                                @elseif($plan['monthly_price'] === 0)
-                                    <span class="plan-old-price">$13</span>
-                                @endif
+                                <span class="plan-price-unit">{{ $plan['price_unit'] }}</span>
+                                <span class="plan-old-price">${{ $plan['original_per_clinic'] }}</span>
                             </div>
+
+                            @if(!empty($plan['extra_discount_badge']))
+                                <span class="plan-extra-discount">{{ $plan['extra_discount_badge'] }}</span>
+                            @endif
 
                             <div class="plan-per">{{ $plan['per_month_note'] }}</div>
                             <div class="plan-saving">{{ $plan['savings_text'] }}</div>
@@ -605,8 +709,8 @@
                         </div>
 
                         <a href="#register"
-                           onclick="selectPlan('{{ $plan['key'] }}')"
-                           class="btn {{ $plan['highlighted'] ? 'btn-primary' : 'btn-secondary' }}"
+                           onclick="selectPlan('{{ $plan['key'] }}', {{ $plan['default_clinics'] }})"
+                           class="btn {{ ($plan['highlighted'] || !empty($plan['vip'])) ? ($plan['highlighted'] ? 'btn-primary' : 'btn-dark') : 'btn-secondary' }}"
                            style="width:100%;">
                             {{ $plan['cta'] }}
                         </a>
@@ -617,14 +721,14 @@
             <div class="negotiate-bar">
                 <div>
                     <div style="font-weight:800;font-size:1.02rem;color:var(--text);">
-                        الأسعار قابلة للنقاش والتفاوض حسب احتياج منشأتك
+                        هل لديك مستشفى أو سلسلة عيادات بمواصفات خاصة؟ الأسعار قابلة للنقاش
                     </div>
                     <div style="font-size:0.86rem;color:var(--muted);">
-                        هل لديك أكثر من فرع أو متطلبات خاصة؟ تواصل معنا مباشرة لمناقشة السعر وتجهيز باقة تناسبك.
+                        يمكننا تخصيص الباقات أو تهيئة فروع إضافية حسب عدد الأطباء والقنوات — تواصل معنا مباشرة عبر واتساب.
                     </div>
                 </div>
 
-                <a href="https://wa.me/{{ $salesWhatsapp }}?text={{ urlencode('مرحباً، أرغب في الاستفسار ومناقشة باقات الاشتراك في منصة SmartOra AI.') }}"
+                <a href="https://wa.me/{{ $salesWhatsapp }}?text={{ urlencode('مرحباً، أرغب في الاستفسار ومناقشة باقات العيادات في منصة SmartOra AI.') }}"
                    target="_blank"
                    rel="noopener"
                    class="btn btn-dark">
@@ -761,15 +865,21 @@
                                     <div id="whatsapp_preview" class="phone-preview"></div>
                                 </div>
 
-                                <div class="form-group form-full">
+                                <div class="form-group">
                                     <label for="subscription_plan">الباقة المطلوبة *</label>
                                     @php($currentPlan = old('subscription_plan', $selectedPlan))
-                                    <select id="subscription_plan" name="subscription_plan" class="form-control" required>
-                                        <option value="free_trial" {{ $currentPlan === 'free_trial' ? 'selected' : '' }}>شهر مجاناً — الباقة التجريبية ($0)</option>
-                                        <option value="3_months" {{ $currentPlan === '3_months' ? 'selected' : '' }}>3 أشهر — $13/شهر (الإجمالي $39)</option>
-                                        <option value="6_months" {{ $currentPlan === '6_months' ? 'selected' : '' }}>6 أشهر — $12/شهر خصم $1 (الإجمالي $72)</option>
-                                        <option value="yearly" {{ $currentPlan === 'yearly' ? 'selected' : '' }}>سنة كاملة — $11/شهر خصم $2 (الإجمالي $132)</option>
+                                    <select id="subscription_plan" name="subscription_plan" class="form-control" required onchange="syncPlanAndClinics()">
+                                        <option value="free_trial" {{ $currentPlan === 'free_trial' ? 'selected' : '' }}>الباقة التجريبية — شهر مجاناً ($0)</option>
+                                        <option value="clinics_1_5" {{ $currentPlan === 'clinics_1_5' ? 'selected' : '' }}>باقة العيادات (1–5 عيادات) — $10/عيادة بدل $15</option>
+                                        <option value="clinics_1_10" {{ $currentPlan === 'clinics_1_10' ? 'selected' : '' }}>باقة المراكز (1–10 عيادات) — $10/عيادة خصم -$5</option>
+                                        <option value="clinics_10_plus" {{ $currentPlan === 'clinics_10_plus' ? 'selected' : '' }}>باقة المجمعات (+10 عيادات) — $10/عيادة خصم -$7</option>
                                     </select>
+                                </div>
+
+                                <div class="form-group">
+                                    <label for="clinics_count">عدد العيادات / الفروع *</label>
+                                    <input id="clinics_count" name="clinics_count" type="number" min="1" max="500" class="form-control" value="{{ old('clinics_count', 1) }}" oninput="syncFormPricePreview()" placeholder="مثال: 5">
+                                    <div id="form_price_preview" style="margin-top:0.25rem;font-size:0.76rem;font-weight:800;color:var(--emerald-dark);"></div>
                                 </div>
 
                                 <div class="form-group">
@@ -809,6 +919,8 @@
             <div class="footer-links">
                 <a href="{{ url('/login') }}">دخول الشركات</a>
                 <a href="{{ url('/admin') }}">دخول الإدارة</a>
+                <a href="{{ url('/privacy') }}">سياسة الخصوصية</a>
+                <a href="{{ url('/terms') }}">شروط الاستخدام</a>
                 <a href="https://wa.me/{{ $salesWhatsapp }}" target="_blank" rel="noopener">واتساب المبيعات</a>
             </div>
         </div>
@@ -853,9 +965,110 @@
             }
         }
 
-        function selectPlan(planKey) {
+        function computeTierForCount(count) {
+            const n = Math.max(1, Math.min(500, parseInt(count, 10) || 1));
+            let key = 'clinics_1_5';
+            let name = 'باقة العيادات (1 – 5 عيادات)';
+            let discount = 0;
+
+            if (n >= 11) {
+                key = 'clinics_10_plus';
+                name = 'باقة المجمعات والنخبة (+10 عيادات)';
+                discount = 7;
+            } else if (n >= 6) {
+                key = 'clinics_1_10';
+                name = 'باقة المراكز والتوسع (1 – 10 عيادات)';
+                discount = 5;
+            }
+
+            const original = n * 15;
+            const offerSubtotal = n * 10;
+            const net = Math.max(0, offerSubtotal - discount);
+            const saved = Math.max(0, original - net);
+
+            return { n, key, name, discount, original, offerSubtotal, net, saved };
+        }
+
+        function updateClinicCalculator(val) {
+            const range = document.getElementById('calc-clinics-range');
+            const countLabel = document.getElementById('calc-count-label');
+            const planNameEl = document.getElementById('calc-plan-name');
+            const origEl = document.getElementById('calc-original-total');
+            const subEl = document.getElementById('calc-offer-subtotal');
+            const discEl = document.getElementById('calc-extra-discount');
+            const netEl = document.getElementById('calc-net-total');
+            const saveEl = document.getElementById('calc-savings-note');
+
+            const calc = computeTierForCount(val);
+            if (range) range.value = String(Math.min(25, calc.n));
+            if (countLabel) countLabel.textContent = calc.n + (calc.n === 1 ? ' عيادة' : (calc.n === 2 ? ' عيادتان' : (calc.n <= 10 ? ' عيادات' : ' عيادة')));
+            if (planNameEl) planNameEl.textContent = calc.name;
+            if (origEl) origEl.textContent = '$' + calc.original;
+            if (subEl) subEl.textContent = '$' + calc.offerSubtotal;
+            if (discEl) discEl.textContent = calc.discount > 0 ? '-$' + calc.discount : '$0';
+            if (netEl) netEl.textContent = '$' + calc.net;
+            if (saveEl) saveEl.textContent = 'توفير $' + calc.saved + ' شهرياً مقارنة بالسعر الأصلي';
+
+            document.querySelectorAll('.calc-tier-pill').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.tier === calc.key);
+            });
+        }
+
+        function stepClinics(delta) {
+            const range = document.getElementById('calc-clinics-range');
+            const cur = parseInt(range ? range.value : '5', 10) || 5;
+            updateClinicCalculator(Math.max(1, Math.min(25, cur + delta)));
+        }
+
+        function applyCalculatorToForm() {
+            const range = document.getElementById('calc-clinics-range');
+            const calc = computeTierForCount(range ? range.value : 5);
+            selectPlan(calc.key, calc.n);
+        }
+
+        function syncFormPricePreview() {
             const select = document.getElementById('subscription_plan');
+            const countInput = document.getElementById('clinics_count');
+            const preview = document.getElementById('form_price_preview');
+            if (!select || !countInput || !preview) return;
+
+            const planKey = select.value;
+            const n = Math.max(1, parseInt(countInput.value, 10) || 1);
+
+            if (planKey === 'free_trial') {
+                preview.textContent = 'التكلفة: مجاناً لأول 30 يوماً (عيادة واحدة)';
+                return;
+            }
+
+            let discount = 0;
+            if (planKey === 'clinics_1_10') discount = 5;
+            if (planKey === 'clinics_10_plus') discount = 7;
+
+            const net = Math.max(0, (n * 10) - discount);
+            const orig = n * 15;
+            preview.textContent = `الصافي: $${net} شهرياً بدلاً من $${orig}` + (discount > 0 ? ` (يشمل خصم -$${discount} من الإجمالي)` : '');
+        }
+
+        function syncPlanAndClinics() {
+            const select = document.getElementById('subscription_plan');
+            const countInput = document.getElementById('clinics_count');
+            if (!select || !countInput) return;
+
+            const v = select.value;
+            const cur = parseInt(countInput.value, 10) || 1;
+            if (v === 'free_trial') countInput.value = '1';
+            if (v === 'clinics_1_5' && cur > 5) countInput.value = '5';
+            if (v === 'clinics_1_10' && (cur < 1 || cur > 10)) countInput.value = '8';
+            if (v === 'clinics_10_plus' && cur <= 10) countInput.value = '11';
+            syncFormPricePreview();
+        }
+
+        function selectPlan(planKey, defaultClinics) {
+            const select = document.getElementById('subscription_plan');
+            const countInput = document.getElementById('clinics_count');
             if (select) select.value = planKey;
+            if (countInput && defaultClinics) countInput.value = String(defaultClinics);
+            syncFormPricePreview();
         }
 
         function selectIndustry(industryKey) {
@@ -932,6 +1145,8 @@
 
         document.addEventListener('DOMContentLoaded', function () {
             document.querySelectorAll('input[data-cc-target]').forEach(bindCountryPhone);
+            updateClinicCalculator(5);
+            syncFormPricePreview();
             @if(!empty($scrollToRegister) || $errors->any() || session('registration_success'))
                 const el = document.getElementById('register');
                 if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });

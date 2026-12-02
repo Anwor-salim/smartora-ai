@@ -25,6 +25,9 @@ class CompanyApprovedMail extends Mailable
     ) {
         $this->planLabel = match ($company->subscription_plan) {
             'free_trial' => 'الباقة التجريبية (شهر مجاناً)',
+            'clinics_1_5' => 'باقة العيادات (1 – 5 عيادات)',
+            'clinics_1_10' => 'باقة المراكز (1 – 10 عيادات)',
+            'clinics_10_plus' => 'باقة المجمعات (+10 عيادات)',
             '3_months' => 'باقة 3 أشهر',
             '6_months' => 'باقة 6 أشهر',
             'yearly' => 'الباقة السنوية',

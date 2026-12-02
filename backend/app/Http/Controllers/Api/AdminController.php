@@ -663,7 +663,7 @@ class AdminController extends Controller
         $company = Company::findOrFail($id);
 
         $validated = $request->validate([
-            'approved_plan' => 'required|in:free_trial,monthly_pro,3_months,6_months,yearly,enterprise',
+            'approved_plan' => 'required|in:free_trial,clinics_1_5,clinics_1_10,clinics_10_plus,monthly_pro,3_months,6_months,yearly,enterprise',
         ]);
 
         $plan = $validated['approved_plan'];

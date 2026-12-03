@@ -33,6 +33,11 @@ class FeatureCatalog
                 'label' => 'إدارة الحجوزات والمواعيد',
                 'desc' => 'حجز تلقائي، سعة يومية، ترحيل أيام، ومزامنة Google Sheets',
             ],
+            'stadium_booking' => [
+                'key' => 'stadium_booking',
+                'label' => 'إدارة حجز الملاعب',
+                'desc' => 'إدارة الملاعب وجدول الساعات اليومي، حجز ساعة أو ساعتين متتاليتين، الحجز الدائم الشهري، وبوابة الملعب',
+            ],
             'entry_vouchers' => [
                 'key' => 'entry_vouchers',
                 'label' => 'سندات الدخول ودفع الدخولية',
@@ -125,7 +130,7 @@ class FeatureCatalog
                 'key' => 'stadium',
                 'label' => 'ملاعب رياضية وصالات',
                 'channels' => ['whatsapp', 'instagram'],
-                'modules' => ['appointments', 'leads', 'complaints'],
+                'modules' => ['stadium_booking', 'leads', 'complaints'],
             ],
             'custom' => [
                 'key' => 'custom',

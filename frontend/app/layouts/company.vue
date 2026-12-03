@@ -239,6 +239,7 @@ const profileMenuOpen = ref(false)
 const pendingAppointmentsCount = useState<number>('pending_appointments_badge', () => 0)
 
 const availableCompanies = computed(() => user.value?.available_companies || [])
+const isStadiumCompany = computed(() => activeCompany.value?.industry_type === 'stadium')
 const userInitial = computed(() => {
   const name = (user.value?.name || 'س').trim()
   return name.charAt(0).toUpperCase()
@@ -250,7 +251,10 @@ const navItems = computed(() => {
     { to: '/company/settings', label: t('companyInfo'), icon: Building2, exact: false },
   ]
 
-  if (hasModule('appointments')) {
+  if (hasModule('stadium_booking') || isStadiumCompany.value) {
+    items.push({ to: '/company/stadiums', label: 'حجز الملاعب', icon: CalendarCheck, exact: false, badge: pendingAppointmentsCount.value })
+  }
+  if (hasModule('appointments') && !isStadiumCompany.value) {
     items.push({ to: '/company/appointments', label: t('appointments'), icon: CalendarCheck, exact: false, badge: pendingAppointmentsCount.value })
   }
   if (hasModule('entry_vouchers')) {
@@ -300,6 +304,15 @@ const isActiveRoute = (path: string, exact = false) => {
 }
 
 const refreshPendingBadge = async () => {
+  if (hasModule('stadium_booking') || isStadiumCompany.value) {
+    try {
+      const res = await request<any>('/company/stadiums/bookings?status=pending')
+      pendingAppointmentsCount.value = res?.counts?.pending ?? 0
+    } catch {
+      // ignore badge fetch errors
+    }
+    return
+  }
   if (!hasModule('appointments')) {
     pendingAppointmentsCount.value = 0
     return

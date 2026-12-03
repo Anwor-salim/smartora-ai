@@ -121,6 +121,7 @@ class AutomationService
             'reminders_24h' => 0,
             'reminders_2h' => 0,
             'abandoned_followups' => 0,
+            'stadium_renewals' => 0,
         ];
 
         /** @var Collection<int, Company> $companies */
@@ -129,20 +130,28 @@ class AutomationService
             : Company::where('status', 'active')->get();
 
         foreach ($companies as $company) {
-            if (!$company->isSubscriptionActive() || !$company->hasModule('reminders')) {
+            if (!$company->isSubscriptionActive()) {
                 continue;
             }
 
             $settings = is_array($company->settings) ? $company->settings : [];
-            $rem24Enabled = (bool) ($settings['reminders_24h_enabled'] ?? true);
-            $rem2hEnabled = (bool) ($settings['reminders_2h_enabled'] ?? true);
-            $abandonedEnabled = (bool) ($settings['abandoned_followup_enabled'] ?? false);
-            $template = trim((string) ($settings['reminder_template'] ?? ''));
-
             $timezone = (string) ($settings['timezone'] ?? 'Asia/Riyadh');
             if (!in_array($timezone, DateTimeZone::listIdentifiers(), true)) {
                 $timezone = 'Asia/Riyadh';
             }
+
+            if ($company->hasModule('stadium_booking') || $company->industry_type === 'stadium') {
+                $counts['stadium_renewals'] += $this->processStadiumRenewalReminders($company, $timezone);
+            }
+
+            if (!$company->hasModule('reminders')) {
+                continue;
+            }
+
+            $rem24Enabled = (bool) ($settings['reminders_24h_enabled'] ?? true);
+            $rem2hEnabled = (bool) ($settings['reminders_2h_enabled'] ?? true);
+            $abandonedEnabled = (bool) ($settings['abandoned_followup_enabled'] ?? false);
+            $template = trim((string) ($settings['reminder_template'] ?? ''));
 
             $nowTz = Carbon::now($timezone);
             $todayStr = $nowTz->toDateString();
@@ -338,5 +347,71 @@ class AutomationService
         }
 
         return Carbon::createFromFormat('Y-m-d H:i', sprintf('%s %02d:%02d', $dateStr, $hour, $minute), $timezone);
+    }
+
+    /**
+     * Send 2-day advance renewal alerts for recurring stadium weekly bookings.
+     */
+    protected function processStadiumRenewalReminders(Company $company, string $timezone): int
+    {
+        $targetLastDate = Carbon::now($timezone)->addDays(2)->toDateString();
+
+        $dueGroupIds = Appointment::where('company_id', $company->id)
+            ->where('is_recurring', true)
+            ->whereNotNull('recurring_group_id')
+            ->whereNotIn('status', ['cancelled', 'rejected'])
+            ->whereNull('renewal_reminder_sent_at')
+            ->selectRaw('recurring_group_id, MAX(appointment_date) as last_date')
+            ->groupBy('recurring_group_id')
+            ->get()
+            ->filter(fn ($row) => $row->last_date && Carbon::parse($row->last_date)->toDateString() === $targetLastDate)
+            ->pluck('recurring_group_id');
+
+        $sent = 0;
+        foreach ($dueGroupIds as $groupId) {
+            $lastApt = Appointment::where('company_id', $company->id)
+                ->where('recurring_group_id', $groupId)
+                ->orderByDesc('appointment_date')
+                ->first();
+
+            if (!$lastApt) {
+                continue;
+            }
+
+            $custName = $lastApt->customer_name ?: 'عميلنا العزيز';
+            $stadiumName = $lastApt->stadium_name ?: 'الملعب';
+            $msg = "⚽ تذكير بتجديد الحجز الدائم في {$company->name}\n"
+                . "مرحباً {$custName}، نود إشعارك أن آخر موعد في اشتراكك الأسبوعي ({$groupId}) لـ «{$stadiumName}» سيكون بتاريخ {$targetLastDate} الساعة {$lastApt->appointment_time}.\n"
+                . 'إذا رغبت بتجديد الحجز الدائم للشهر القادم في نفس الموعد، أرسل لنا «تجديد» الآن!';
+
+            if ($lastApt->customer_phone) {
+                $this->channelMessageService->sendToCustomer(
+                    $company,
+                    $lastApt->customer_phone,
+                    $msg,
+                    $lastApt->channel ?: 'whatsapp',
+                    $lastApt->conversation
+                );
+            }
+
+            \App\Models\SystemNotification::create([
+                'company_id' => $company->id,
+                'type' => 'stadium_renewal_due',
+                'title' => 'قرب انتهاء حجز ملعب دائم',
+                'message' => "الحجز الدائم {$groupId} ({$custName} - {$stadiumName}) ينتهي بتاريخ {$targetLastDate}",
+                'data' => [
+                    'recurring_group_id' => $groupId,
+                    'last_date' => $targetLastDate,
+                ],
+            ]);
+
+            Appointment::where('company_id', $company->id)
+                ->where('recurring_group_id', $groupId)
+                ->update(['renewal_reminder_sent_at' => Carbon::now()]);
+
+            $sent++;
+        }
+
+        return $sent;
     }
 }

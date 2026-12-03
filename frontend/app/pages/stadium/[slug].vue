@@ -26,6 +26,9 @@
         <p v-if="bookingResult.recurring_group_id" class="mt-1 text-xs font-bold text-emerald-700">
           حجز دائم أسبوعي (رقم المجموعة: {{ bookingResult.recurring_group_id }})
         </p>
+        <p v-if="bookingResult.total_price !== null && bookingResult.total_price !== undefined" class="mt-1 text-xs font-black text-slate-700">
+          الإجمالي: {{ bookingResult.total_price }}
+        </p>
         <div class="mt-4 flex flex-wrap justify-center gap-2">
           <div
             v-for="apt in bookingResult.appointments"
@@ -44,7 +47,7 @@
         </button>
       </div>
 
-      <form v-else class="mt-6 space-y-6 rounded-3xl border border-gray-100 bg-white p-6 shadow-sm sm:p-8" @submit.prevent="submitBooking">
+      <form v-else class="mt-6 space-y-6 rounded-3xl border border-gray-100 bg-white p-6 shadow-sm sm:p-8" @submit.prevent="submitBooking(false)">
         <!-- Stadiums -->
         <div v-if="portal.stadiums?.length" class="space-y-2">
           <label class="block text-xs font-extrabold text-slate-700">اختر الملعب</label>
@@ -115,7 +118,10 @@
 
         <!-- Available Slots -->
         <div class="space-y-2">
-          <label class="block text-xs font-extrabold text-slate-700">الأوقات المتاحة ({{ duration === 2 ? 'ساعتان متتاليتان' : 'ساعة واحدة' }})</label>
+          <div class="flex items-center justify-between">
+            <label class="block text-xs font-extrabold text-slate-700">الأوقات المتاحة ({{ duration === 2 ? 'ساعتان متتاليتان' : 'ساعة واحدة' }})</label>
+            <span v-if="estimatedTotal > 0" class="text-xs font-black text-emerald-700">الإجمالي التقديري: {{ estimatedTotal }}</span>
+          </div>
           <div v-if="!portal.slots?.length" class="rounded-2xl bg-slate-50 p-4 text-center text-xs font-bold text-slate-500">
             لا توجد أوقات متاحة في هذا اليوم بهذه المدة.
           </div>
@@ -156,7 +162,41 @@
           </div>
         </div>
 
-        <p v-if="submitError" class="rounded-xl bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-600">{{ submitError }}</p>
+        <!-- Deposit Section -->
+        <div v-if="portal.deposit?.enabled" class="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
+          <div class="text-xs font-black text-emerald-800">
+            مطلوب عربون لتأكيد الحجز: {{ portal.deposit.amount }} {{ portal.deposit.currency || 'SAR' }}
+          </div>
+          <p v-if="portal.deposit.instructions" class="text-xs text-slate-600">{{ portal.deposit.instructions }}</p>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <input
+              v-model="depositReference"
+              type="text"
+              placeholder="رقم الحوالة / المرجع"
+              class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-500"
+            />
+            <input
+              type="file"
+              accept="image/*,.pdf"
+              class="w-full rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs"
+              @change="onReceiptChange"
+            />
+          </div>
+        </div>
+
+        <div v-if="submitError" class="rounded-xl bg-red-50 p-3.5 text-xs font-bold text-red-700 space-y-2">
+          <p>{{ submitError }}</p>
+          <div v-if="conflictDates.length" class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span>التواريخ المتعارضة: {{ conflictDates.join('، ') }}</span>
+            <button
+              type="button"
+              class="rounded-lg bg-red-600 px-3 py-1.5 text-[11px] font-black text-white hover:bg-red-700"
+              @click="submitBooking(true)"
+            >
+              استثناء التواريخ المتعارضة والحجز في الأسابيع المتاحة
+            </button>
+          </div>
+        </div>
 
         <button
           type="submit"
@@ -188,13 +228,32 @@ const selectedStadium = ref('')
 const selectedTime = ref('')
 const customerName = ref('')
 const customerPhone = ref('')
+const depositReference = ref('')
+const receiptFile = ref<File | null>(null)
 const submitting = ref(false)
 const submitError = ref('')
+const conflictDates = ref<string[]>([])
 const bookingResult = ref<any>(null)
+
+const currentStadiumObj = computed(() => {
+  return portal.value?.stadiums?.find((s: any) => s.name === selectedStadium.value) || portal.value?.stadiums?.[0]
+})
+
+const estimatedTotal = computed(() => {
+  if (!currentStadiumObj.value) return 0
+  const unit = duration.value === 2 ? Number(currentStadiumObj.value.price_2h || 180) : Number(currentStadiumObj.value.price_1h || 100)
+  return unit * recurringWeeks.value
+})
+
+function onReceiptChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  receiptFile.value = input.files?.[0] || null
+}
 
 async function fetchSlots() {
   try {
     selectedTime.value = ''
+    conflictDates.value = []
     const params = new URLSearchParams({
       date: selectedDate.value,
       duration: String(duration.value),
@@ -212,25 +271,31 @@ async function fetchSlots() {
   }
 }
 
-async function submitBooking() {
+async function submitBooking(skipConflicts = false) {
   submitting.value = true
   submitError.value = ''
+  conflictDates.value = []
   try {
+    const fd = new FormData()
+    fd.append('customer_name', customerName.value)
+    fd.append('customer_phone', customerPhone.value)
+    fd.append('appointment_date', selectedDate.value)
+    fd.append('appointment_time', selectedTime.value)
+    fd.append('duration_hours', String(duration.value))
+    if (selectedStadium.value) fd.append('stadium_name', selectedStadium.value)
+    fd.append('recurring_weeks', String(recurringWeeks.value))
+    fd.append('is_recurring', recurringWeeks.value > 1 ? '1' : '0')
+    if (skipConflicts) fd.append('skip_conflicts', '1')
+    if (depositReference.value) fd.append('deposit_reference', depositReference.value)
+    if (receiptFile.value) fd.append('deposit_receipt', receiptFile.value)
+
     bookingResult.value = await $fetch(`${apiBase.value}/stadium/${slug.value}/book`, {
       method: 'POST',
-      body: {
-        customer_name: customerName.value,
-        customer_phone: customerPhone.value,
-        appointment_date: selectedDate.value,
-        appointment_time: selectedTime.value,
-        duration_hours: duration.value,
-        stadium_name: selectedStadium.value || undefined,
-        recurring_weeks: recurringWeeks.value,
-        is_recurring: recurringWeeks.value > 1,
-      },
+      body: fd,
     })
   } catch (err: any) {
     submitError.value = err?.data?.message || 'تعذر إتمام الحجز، يرجى التحقق من المواعيد.'
+    conflictDates.value = Array.isArray(err?.data?.conflicts) ? err.data.conflicts : []
   } finally {
     submitting.value = false
   }

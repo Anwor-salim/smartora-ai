@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
 use App\Http\Controllers\Api\CompanyModulesController;
+use App\Http\Controllers\Api\CompanyStadiumController;
 use App\Http\Controllers\Api\ClinicPortalController;
 use App\Http\Controllers\Api\StadiumPortalController;
 use App\Http\Controllers\Api\StorefrontController;
@@ -166,6 +167,16 @@ Route::middleware('auth:sanctum')->group(function () {
 
         Route::get('/clinic-doctors', [CompanyController::class, 'clinicDoctors']);
         Route::put('/clinic-doctors', [CompanyController::class, 'updateClinicDoctors']);
+
+        // Dedicated Stadium Booking Management
+        Route::get('/stadiums/config', [CompanyStadiumController::class, 'config']);
+        Route::put('/stadiums/config', [CompanyStadiumController::class, 'updateConfig']);
+        Route::get('/stadiums/grid', [CompanyStadiumController::class, 'grid']);
+        Route::post('/stadiums/block-slot', [CompanyStadiumController::class, 'toggleBlock']);
+        Route::get('/stadiums/bookings', [CompanyStadiumController::class, 'bookings']);
+        Route::post('/stadiums/bookings', [CompanyStadiumController::class, 'createBooking']);
+        Route::post('/stadiums/bookings/renew-group', [CompanyStadiumController::class, 'renewGroup']);
+        Route::post('/stadiums/bookings/{id}/status', [CompanyStadiumController::class, 'updateBookingStatus']);
 
         Route::get('/conversations', [CompanyController::class, 'conversations']);
         Route::get('/conversations/{id}', [CompanyController::class, 'conversationDetail']);

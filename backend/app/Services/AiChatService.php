@@ -237,6 +237,14 @@ class AiChatService
             }
         }
 
+        // 4b-stadium. Dedicated Stadium Hourly / Consecutive 2h / Recurring Monthly Bot Engine
+        if ($company->hasModule('stadium_booking') || $company->industry_type === 'stadium') {
+            $stadiumResult = $this->handleStadiumBookingFlowIfActive($company, $conversation, $incomingMessage, $channel);
+            if ($stadiumResult !== null) {
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $stadiumResult, $channel, 'stadium_booking_engine', $isNewCustomer);
+            }
+        }
+
         // 4b. Dynamic Google Sheets-Driven Booking Coordinator (when appointments module + booking_enabled)
         if ($this->isBookingEnabled($company)) {
             $bookingResult = $this->handleBookingFlowIfActive($company, $conversation, $incomingMessage, $channel, $mediaAttachment);
@@ -406,6 +414,10 @@ class AiChatService
 
     protected function isBookingEnabled(Company $company): bool
     {
+        if ($company->industry_type === 'stadium') {
+            return false;
+        }
+
         return $company->hasModule('appointments')
             && (bool) ($company->settings['booking_enabled'] ?? false);
     }
@@ -7005,5 +7017,352 @@ class AiChatService
         $text = preg_replace('/\s+/u', ' ', $text);
 
         return trim($text);
+    }
+
+    /**
+     * WhatsApp / Channel bot coordinator for stadium hourly, consecutive 2h, and recurring monthly bookings.
+     *
+     * @return array{reply: string, conversation_state: string, intent: string}|null
+     */
+    protected function handleStadiumBookingFlowIfActive(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage,
+        string $channel = 'whatsapp'
+    ): ?array {
+        $normMsg = $this->normalizeArabic($incomingMessage);
+        $rawTrim = trim($incomingMessage);
+        $contextData = is_array($conversation->context_data) ? $conversation->context_data : [];
+        $draft = !empty($contextData['stadium_draft']) && is_array($contextData['stadium_draft'])
+            ? $contextData['stadium_draft']
+            : null;
+
+        if ($draft && !empty($draft['updated_at'])) {
+            try {
+                if (Carbon::parse($draft['updated_at'])->lt(Carbon::now()->subMinutes(45))) {
+                    $draft = null;
+                    unset($contextData['stadium_draft']);
+                    $conversation->update(['context_data' => $contextData]);
+                }
+            } catch (\Throwable $e) {
+                $draft = null;
+            }
+        }
+
+        if ($draft && preg_match('/^(الغاء|الغي|توقف|cancel)$/ui', $normMsg)) {
+            unset($contextData['stadium_draft']);
+            $conversation->update([
+                'context_data' => $contextData,
+                'conversation_state' => 'browsing',
+            ]);
+            return [
+                'reply' => 'تم إلغاء طلب حجز الملعب. يمكنك البدء بحجز جديد في أي وقت!',
+                'conversation_state' => 'browsing',
+                'intent' => 'stadium_booking_cancelled',
+            ];
+        }
+
+        /** @var \App\Services\StadiumBookingService $stadiumService */
+        $stadiumService = app(\App\Services\StadiumBookingService::class);
+        $tz = (string) ($company->settings['timezone'] ?? 'Asia/Riyadh');
+
+        // One-word renewal reply after 2-day recurring reminder
+        if (!$draft && preg_match('/^(تجديد|جدد|جدد الاشتراك|نعم جدد)$/ui', $normMsg)) {
+            $lastRecurring = Appointment::where('company_id', $company->id)
+                ->where('customer_phone', $conversation->customer_phone)
+                ->where('is_recurring', true)
+                ->whereNotNull('recurring_group_id')
+                ->orderByDesc('appointment_date')
+                ->first();
+
+            if ($lastRecurring) {
+                $renewRes = $stadiumService->renewRecurringGroup($company, (string) $lastRecurring->recurring_group_id, 4);
+                if ($renewRes['ok']) {
+                    $first = $renewRes['appointments'][0] ?? null;
+                    return [
+                        'reply' => "✅ تم تجديد حجزك الدائم لمدة 4 أسابيع قادمة بنجاح!\n"
+                            . "• رقم المجموعة: {$renewRes['recurring_group_id']}\n"
+                            . "• أول موعد جديد: " . ($first?->appointment_date?->toDateString() ?: '') . " الساعة " . ($first?->appointment_time ?: ''),
+                        'conversation_state' => 'browsing',
+                        'intent' => 'stadium_recurring_renewed',
+                    ];
+                }
+                return [
+                    'reply' => "⚠️ تعذر التجديد التلقائي لنفس الموعد بسبب تعارض: " . ($renewRes['message'] ?? '') . "\nأرسل اليوم والوقت الجديد الذي تفضله.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'stadium_renewal_conflict',
+                ];
+            }
+        }
+
+        $hasTrigger = (bool) preg_match('/(احجز|حجز|ملعب|ملاعب|الاوقات المتاحه|اوقات متاحه|متاحه|ساعه|ساعتين|دائم|شهري|book|stadium)/ui', $normMsg);
+        if (!$draft && !$hasTrigger) {
+            return null;
+        }
+
+        $draft = $draft ?? ['step' => 'init'];
+        $draft['updated_at'] = Carbon::now()->toIso8601String();
+
+        // Parse duration
+        if (preg_match('/(ساعتين|2 ساع|ساعتان|\b2\b)/ui', $normMsg) && empty($draft['available_slots']) && empty($draft['awaiting_stadium_choice'])) {
+            $draft['duration_hours'] = 2;
+        } elseif (preg_match('/(ساعه واحده|ساعه|\b1\b)/ui', $normMsg) && empty($draft['available_slots']) && empty($draft['awaiting_stadium_choice']) && empty($draft['duration_hours'])) {
+            $draft['duration_hours'] = 1;
+        }
+
+        // Parse recurring monthly
+        if (preg_match('/(دائم|شهري|كل اسبوع|4 اسابيع|اشتراك)/ui', $normMsg)) {
+            $draft['is_recurring'] = true;
+            $draft['recurring_weeks'] = 4;
+        }
+
+        // Parse date
+        $parsedDate = $this->parseStadiumDateFromText($normMsg, $rawTrim, $tz);
+        if ($parsedDate !== null) {
+            $draft['appointment_date'] = $parsedDate;
+            unset($draft['available_slots'], $draft['appointment_time']);
+        }
+
+        // Match stadium if user named one or picked stadium number
+        $activeStadiums = array_values(array_filter($stadiumService->getStadiums($company), fn ($s) => !empty($s['is_active'])));
+        if (empty($activeStadiums)) {
+            $activeStadiums = $stadiumService->getStadiums($company);
+        }
+
+        if (count($activeStadiums) === 1 && empty($draft['stadium_name'])) {
+            $draft['stadium_name'] = $activeStadiums[0]['name'];
+        } elseif (!empty($draft['awaiting_stadium_choice']) && preg_match('/^([1-9][0-9]*)$/u', $normMsg, $sm)) {
+            $idx = ((int) $sm[1]) - 1;
+            if (isset($activeStadiums[$idx])) {
+                $draft['stadium_name'] = $activeStadiums[$idx]['name'];
+                unset($draft['awaiting_stadium_choice']);
+            }
+        } else {
+            foreach ($activeStadiums as $st) {
+                if (mb_stripos($normMsg, $this->normalizeArabic($st['name'])) !== false) {
+                    $draft['stadium_name'] = $st['name'];
+                    unset($draft['awaiting_stadium_choice']);
+                    break;
+                }
+            }
+        }
+
+        // Handle conflict decision for recurring booking
+        if (!empty($draft['awaiting_conflict_decision'])) {
+            if (preg_match('/(استثناء|استثني|اكمل|تخطي)/ui', $normMsg)) {
+                $draft['skip_conflicts'] = true;
+                unset($draft['awaiting_conflict_decision']);
+            } elseif (preg_match('/(تغيير|غير|وقت اخر)/ui', $normMsg)) {
+                unset($draft['awaiting_conflict_decision'], $draft['appointment_time'], $draft['available_slots']);
+            }
+        }
+
+        // Step 1: need date
+        if (empty($draft['appointment_date'])) {
+            $contextData['stadium_draft'] = $draft;
+            $conversation->update(['context_data' => $contextData, 'conversation_state' => 'booking']);
+            return [
+                'reply' => "أهلاً بك في {$company->name} ⚽\nفي أي يوم أو تاريخ ترغب بحجز الملعب؟ (مثال: اليوم، غداً، الأحد، أو 2026-12-10)",
+                'conversation_state' => 'booking',
+                'intent' => 'stadium_ask_date',
+            ];
+        }
+
+        // Step 2: need duration (1h or 2h consecutive)
+        if (empty($draft['duration_hours'])) {
+            $contextData['stadium_draft'] = $draft;
+            $conversation->update(['context_data' => $contextData, 'conversation_state' => 'booking']);
+            return [
+                'reply' => "كم مدة الحجز المطلوبة ليوم {$draft['appointment_date']}؟\n1️⃣ ساعة واحدة\n2️⃣ ساعتان متتاليتان\n\n*(ملاحظة: إذا كنت تريد حجزاً دائماً أسبوعياً لمدة شهر، أضف كلمة «دائم»)*",
+                'conversation_state' => 'booking',
+                'intent' => 'stadium_ask_duration',
+            ];
+        }
+
+        // Step 3: need stadium choice if multiple stadiums exist
+        if (empty($draft['stadium_name']) && count($activeStadiums) > 1) {
+            $draft['awaiting_stadium_choice'] = true;
+            $contextData['stadium_draft'] = $draft;
+            $conversation->update(['context_data' => $contextData, 'conversation_state' => 'booking']);
+            $lines = ["اختر الملعب المطلوب بإرسال رقمه:"];
+            foreach ($activeStadiums as $i => $st) {
+                $price = ($draft['duration_hours'] === 2) ? $st['price_2h'] : $st['price_1h'];
+                $lines[] = ($i + 1) . "️⃣ {$st['name']} ({$st['size']}) — السعر: {$price}";
+            }
+            return [
+                'reply' => implode("\n", $lines),
+                'conversation_state' => 'booking',
+                'intent' => 'stadium_ask_stadium',
+            ];
+        }
+
+        $stadiumName = $draft['stadium_name'] ?? ($activeStadiums[0]['name'] ?? 'الملعب الرئيسي');
+        $duration = (int) $draft['duration_hours'];
+
+        // Step 4: check if user selected a slot from previously listed slots
+        if (!empty($draft['available_slots']) && empty($draft['appointment_time'])) {
+            $slots = $draft['available_slots'];
+            if (preg_match('/^([1-9][0-9]*)$/u', $normMsg, $m)) {
+                $idx = ((int) $m[1]) - 1;
+                if (isset($slots[$idx])) {
+                    $draft['appointment_time'] = $slots[$idx]['start_time'];
+                }
+            } elseif (preg_match('/(\d{1,2})(?::00)?/u', $normMsg, $hm)) {
+                $reqHour = sprintf('%02d:00', ((int) $hm[1]) % 24);
+                foreach ($slots as $s) {
+                    if ($s['start_time'] === $reqHour) {
+                        $draft['appointment_time'] = $s['start_time'];
+                        break;
+                    }
+                }
+            }
+        }
+
+        // If time still not chosen, list available slots
+        if (empty($draft['appointment_time'])) {
+            $slots = $stadiumService->getAvailableSlots($company, Carbon::parse($draft['appointment_date'], $tz), $duration, $stadiumName);
+            if (empty($slots)) {
+                unset($draft['appointment_date'], $draft['available_slots']);
+                $contextData['stadium_draft'] = $draft;
+                $conversation->update(['context_data' => $contextData, 'conversation_state' => 'booking']);
+                return [
+                    'reply' => "عذراً، لا توجد أوقات متاحة في «{$stadiumName}» بتاريخ " . Carbon::parse($draft['appointment_date'], $tz)->toDateString() . " لمدة " . ($duration === 2 ? 'ساعتين متتاليتين' : 'ساعة واحدة') . ".\nأرسل يوماً آخر أو اكتب «ساعة» لعرض الساعات المفردة.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'stadium_no_slots',
+                ];
+            }
+
+            $draft['available_slots'] = $slots;
+            $contextData['stadium_draft'] = $draft;
+            $conversation->update(['context_data' => $contextData, 'conversation_state' => 'booking']);
+
+            $durationLabel = $duration === 2 ? 'ساعتان متتاليتان' : 'ساعة واحدة';
+            $typeLabel = !empty($draft['is_recurring']) ? ' (حجز دائم شهري - 4 أسابيع)' : '';
+            $lines = ["⚽ الأوقات المتاحة لـ «{$stadiumName}» يوم {$draft['appointment_date']} ({$durationLabel}){$typeLabel}:"];
+            foreach ($slots as $i => $s) {
+                $lines[] = ($i + 1) . "️⃣ {$s['label']} — ({$s['price']})";
+            }
+            $lines[] = "\nأرسل رقم الوقت المناسب لتأكيد الحجز مباشرة.";
+
+            return [
+                'reply' => implode("\n", $lines),
+                'conversation_state' => 'booking',
+                'intent' => 'stadium_list_slots',
+            ];
+        }
+
+        // Step 5: create the booking!
+        $bookResult = $stadiumService->bookStadium($company, [
+            'customer_name' => $conversation->customer_name ?: 'عميل واتساب',
+            'customer_phone' => $conversation->customer_phone,
+            'appointment_date' => $draft['appointment_date'],
+            'appointment_time' => $draft['appointment_time'],
+            'duration_hours' => $duration,
+            'stadium_name' => $stadiumName,
+            'is_recurring' => !empty($draft['is_recurring']),
+            'recurring_weeks' => !empty($draft['is_recurring']) ? (int) ($draft['recurring_weeks'] ?? 4) : 1,
+            'skip_conflicts' => !empty($draft['skip_conflicts']),
+            'channel' => $channel,
+        ]);
+
+        if (!$bookResult['ok']) {
+            if (!empty($bookResult['conflicts'])) {
+                $draft['awaiting_conflict_decision'] = true;
+                $contextData['stadium_draft'] = $draft;
+                $conversation->update(['context_data' => $contextData, 'conversation_state' => 'booking']);
+
+                return [
+                    'reply' => "⚠️ يوجد تعارض في الحجز الدائم بالتواريخ التالية: " . implode('، ', $bookResult['conflicts']) . "\n"
+                        . "أرسل «استثناء» لحجز الأسابيع المتاحة فقط، أو أرسل «تغيير» لاختيار وقت آخر.",
+                    'conversation_state' => 'booking',
+                    'intent' => 'stadium_recurring_conflict',
+                ];
+            }
+
+            unset($draft['appointment_time'], $draft['available_slots']);
+            $contextData['stadium_draft'] = $draft;
+            $conversation->update(['context_data' => $contextData, 'conversation_state' => 'booking']);
+
+            return [
+                'reply' => "⚠️ " . ($bookResult['message'] ?? 'تعذر تأكيد الحجز.') . "\nيرجى اختيار وقت آخر.",
+                'conversation_state' => 'booking',
+                'intent' => 'stadium_booking_error',
+            ];
+        }
+
+        unset($contextData['stadium_draft']);
+        $conversation->update([
+            'context_data' => $contextData,
+            'conversation_state' => 'browsing',
+        ]);
+
+        $firstApt = $bookResult['appointments'][0];
+        $codes = collect($bookResult['appointments'])->map(fn ($a) => "#{$a->booking_code} ({$a->appointment_date->toDateString()})")->implode('، ');
+        $depositCfg = $stadiumService->getDepositConfig($company);
+
+        $reply = "✅ تم تأكيد حجز الملعب بنجاح في {$company->name}!\n"
+            . "• الملعب: {$stadiumName}\n"
+            . "• الموعد: {$draft['appointment_date']} الساعة {$firstApt->appointment_time} (" . ($duration === 2 ? 'ساعتان متتاليتان' : 'ساعة واحدة') . ")\n"
+            . "• أرقام الحجز: {$codes}\n"
+            . "• الإجمالي: {$bookResult['total_price']}";
+
+        if (!empty($bookResult['recurring_group_id'])) {
+            $reply .= "\n• رقم مجموعة الحجز الدائم: {$bookResult['recurring_group_id']}";
+        }
+        if (!empty($depositCfg['enabled'])) {
+            $reply .= "\n\n💳 العربون المطلوب: {$depositCfg['amount']} {$depositCfg['currency']}";
+            if (!empty($depositCfg['instructions'])) {
+                $reply .= "\n{$depositCfg['instructions']}";
+            }
+        }
+
+        return [
+            'reply' => $reply,
+            'conversation_state' => 'browsing',
+            'intent' => 'stadium_booking_confirmed',
+        ];
+    }
+
+    protected function parseStadiumDateFromText(string $normMsg, string $rawTrim, string $tz): ?string
+    {
+        if (preg_match('/(\d{4}-\d{2}-\d{2})/u', $rawTrim, $m)) {
+            return $m[1];
+        }
+        $now = Carbon::now($tz)->startOfDay();
+        if (preg_match('/\b(اليوم|today)\b/ui', $normMsg)) {
+            return $now->toDateString();
+        }
+        if (preg_match('/\b(غدا|بكره|بكرة|tomorrow)\b/ui', $normMsg)) {
+            return $now->copy()->addDay()->toDateString();
+        }
+        if (preg_match('/\b(بعد غد|بعد بكره)\b/ui', $normMsg)) {
+            return $now->copy()->addDays(2)->toDateString();
+        }
+
+        $weekdays = [
+            'الاحد' => Carbon::SUNDAY,
+            'احد' => Carbon::SUNDAY,
+            'الاثنين' => Carbon::MONDAY,
+            'اثنين' => Carbon::MONDAY,
+            'الثلاثاء' => Carbon::TUESDAY,
+            'ثلاثاء' => Carbon::TUESDAY,
+            'الاربعاء' => Carbon::WEDNESDAY,
+            'اربعاء' => Carbon::WEDNESDAY,
+            'الخميس' => Carbon::THURSDAY,
+            'خميس' => Carbon::THURSDAY,
+            'الجمعه' => Carbon::FRIDAY,
+            'جمعه' => Carbon::FRIDAY,
+            'السبت' => Carbon::SATURDAY,
+            'سبت' => Carbon::SATURDAY,
+        ];
+        foreach ($weekdays as $word => $dow) {
+            if (preg_match('/\b' . preg_quote($word, '/') . '\b/ui', $normMsg)) {
+                return $now->dayOfWeek === $dow
+                    ? $now->toDateString()
+                    : $now->copy()->next($dow)->toDateString();
+            }
+        }
+
+        return null;
     }
 }

@@ -65,17 +65,17 @@
         </NuxtLink>
       </nav>
 
-      <!-- Bottom Pinned AI & Account Link -->
+      <!-- Bottom Pinned Account Settings Link -->
       <div class="border-t border-white/10 p-3 space-y-1">
         <NuxtLink
-          to="/company/settings?tab=ai"
+          to="/company/account"
           class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition duration-150"
-          :class="route.path === '/company/settings' && route.query.tab === 'ai'
+          :class="route.path === '/company/account'
             ? 'bg-[#10B981] font-extrabold text-white shadow-sm'
             : 'font-medium text-slate-300 hover:bg-[#2A2E35] hover:text-white'"
         >
           <Settings class="h-4.5 w-4.5 shrink-0" />
-          <span>إعدادات الذكاء الاصطناعي</span>
+          <span>إعدادات الحساب</span>
         </NuxtLink>
       </div>
     </aside>

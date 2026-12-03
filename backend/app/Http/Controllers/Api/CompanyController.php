@@ -447,6 +447,67 @@ class CompanyController extends Controller
     /**
      * Update Company Profile, WhatsApp number, and AI Prompts/Settings.
      */
+    /**
+     * Change the authenticated user's password after verifying email and current password.
+     */
+    public function changePassword(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $validated = $request->validate([
+            'email' => 'required|email',
+            'current_password' => 'required|string',
+            'new_password' => 'required|string|min:6|confirmed',
+        ]);
+
+        if (strtolower(trim($validated['email'])) !== strtolower((string) $user->email)) {
+            return response()->json(['message' => 'البريد الإلكتروني المدخل لا يطابق حسابك الحالي.'], 422);
+        }
+
+        if (!\Illuminate\Support\Facades\Hash::check($validated['current_password'], (string) $user->password)) {
+            return response()->json(['message' => 'كلمة المرور القديمة غير صحيحة.'], 422);
+        }
+
+        $user->password = \Illuminate\Support\Facades\Hash::make($validated['new_password']);
+        $user->save();
+
+        return response()->json(['message' => 'تم تغيير كلمة المرور بنجاح.']);
+    }
+
+    /**
+     * Submit a subscription renewal request for the active company.
+     */
+    public function requestSubscriptionRenewal(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $validated = $request->validate([
+            'months' => 'nullable|integer|min:1|max:24',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $months = (int) ($validated['months'] ?? 1);
+        $notes = trim((string) ($validated['notes'] ?? ''));
+
+        \App\Models\SystemNotification::create([
+            'company_id' => $company->id,
+            'title' => "طلب تجديد اشتراك: {$company->name}",
+            'message' => "طلبت منشأة {$company->name} تجديد الاشتراك لمدة {$months} شهر." . ($notes ? " ملاحظات: {$notes}" : ''),
+            'type' => 'info',
+            'is_read' => false,
+        ]);
+
+        return response()->json([
+            'message' => 'تم إرسال طلب تجديد الاشتراك بنجاح، سيتم التواصل معك وتفعيله قريباً.',
+        ]);
+    }
+
     public function updateProfile(Request $request): JsonResponse
     {
         $company = $this->resolveCompany($request);

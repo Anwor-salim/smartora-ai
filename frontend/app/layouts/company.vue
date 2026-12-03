@@ -26,6 +26,9 @@
             <p class="truncate text-[11px] font-medium text-slate-400">
               {{ activeCompany?.name || 'لوحة المنشأة' }}
             </p>
+            <span class="mt-0.5 inline-block rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+              {{ activePackageLabel }}
+            </span>
           </div>
         </NuxtLink>
 
@@ -41,8 +44,9 @@
       <!-- Navigation List -->
       <nav class="sidebar-scroll flex-1 space-y-4 overflow-y-auto px-3 py-4">
         <div v-for="group in navigationGroups" :key="group.title" class="space-y-1">
-          <div class="px-3.5 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500">
-            {{ group.title }}
+          <div class="flex items-center gap-1.5 px-3.5 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500">
+            <component :is="group.icon" v-if="group.icon" class="h-3.5 w-3.5 shrink-0 text-emerald-400/80" />
+            <span>{{ getTitle(group) }}</span>
           </div>
           <NuxtLink
             v-for="item in group.items"
@@ -55,7 +59,7 @@
           >
             <span class="flex items-center gap-3 min-w-0">
               <component :is="item.icon" class="h-4.5 w-4.5 shrink-0" />
-              <span class="truncate">{{ item.label }}</span>
+              <span class="truncate">{{ getTitle(item) }}</span>
             </span>
             <span
               v-if="item.badge && item.badge() > 0"
@@ -208,22 +212,6 @@
 
 <script setup lang="ts">
 import {
-  LayoutDashboard,
-  Building2,
-  CalendarCheck,
-  ShoppingBag,
-  MessageSquareWarning,
-  UserPlus,
-  Package,
-  BellRing,
-  Star,
-  Sparkles,
-  MessageSquare,
-  FileSpreadsheet,
-  QrCode,
-  Instagram,
-  MessagesSquare,
-  Bot,
   Settings,
   Menu,
   X,
@@ -234,7 +222,7 @@ import {
 } from 'lucide-vue-next'
 
 const route = useRoute()
-const { user, activeCompany, isSuperAdmin, hasChannel, hasModule, switchCompany, logout } = useAuth()
+const { user, activeCompany, isSuperAdmin, hasModule, switchCompany, logout } = useAuth()
 const { locale, toggleLocale, t } = useLocale()
 const { request, extractErrorMessage } = useApi()
 const toast = useToast()
@@ -244,13 +232,12 @@ const profileMenuOpen = ref(false)
 const pendingAppointmentsCount = useState<number>('pending_appointments_badge', () => 0)
 
 const availableCompanies = computed(() => user.value?.available_companies || [])
-const isStadiumCompany = computed(() => activeCompany.value?.industry_type === 'stadium')
 const userInitial = computed(() => {
   const name = (user.value?.name || 'س').trim()
   return name.charAt(0).toUpperCase()
 })
 
-const { navigationGroups } = useCompanyNavigation(pendingAppointmentsCount)
+const { navigationGroups, activePackageLabel, getTitle, isStadium } = useCompanyNavigation(pendingAppointmentsCount)
 
 const isActiveRoute = (path: string, exact = false) => {
   if (exact) return route.path === path
@@ -258,7 +245,7 @@ const isActiveRoute = (path: string, exact = false) => {
 }
 
 const refreshPendingBadge = async () => {
-  if (hasModule('stadium_booking') || isStadiumCompany.value) {
+  if (hasModule('stadium_booking') || isStadium.value) {
     try {
       const res = await request<any>('/company/stadiums/bookings?status=pending')
       pendingAppointmentsCount.value = res?.counts?.pending ?? 0

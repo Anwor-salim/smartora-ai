@@ -2724,6 +2724,16 @@ onMounted(async () => {
     activeView.value = 'settings'
   }
   await Promise.all([loadAppointments(), loadBookingSettings()])
+  window.addEventListener('focus', refreshAppointmentsOnFocus)
+})
+
+function refreshAppointmentsOnFocus() {
+  loadAppointments()
+  loadBookingSettings()
+}
+
+onUnmounted(() => {
+  window.removeEventListener('focus', refreshAppointmentsOnFocus)
 })
 
 // Manual Booking Modal state & logic

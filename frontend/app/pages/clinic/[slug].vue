@@ -646,6 +646,7 @@ function resetAppointmentForm() {
   aptForm.deposit_reference = ''
   aptForm.form_data = {}
   receiptFile.value = null
+  refreshClinicSilently()
 }
 
 async function fetchClinic() {
@@ -727,5 +728,20 @@ async function submitInquiry() {
   }
 }
 
-onMounted(fetchClinic)
+async function refreshClinicSilently() {
+  try {
+    clinic.value = await $fetch(`${apiBase.value}/clinic/${slug.value}`)
+  } catch {
+    // silent refresh
+  }
+}
+
+onMounted(() => {
+  fetchClinic()
+  window.addEventListener('focus', refreshClinicSilently)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('focus', refreshClinicSilently)
+})
 </script>

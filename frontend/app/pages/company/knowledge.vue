@@ -4,17 +4,29 @@
     <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
       <div>
         <h1 class="text-2xl font-black text-[#181A1F] sm:text-[28px]">
-          {{ isClinic ? 'قاعدة المعرفة والأطباء' : 'قاعدة المعرفة والأسعار' }}
+          {{ isStadium ? 'قاعدة المعرفة والملاعب' : (isClinic ? 'قاعدة المعرفة والأطباء' : 'قاعدة المعرفة والأسعار') }}
         </h1>
         <p class="mt-1 text-xs font-medium text-slate-500 sm:text-sm">
-          {{ isClinic
-            ? 'أضف أطباء العيادة وساعات دوامهم الصباحية والمسائية ليقرأها البوت مباشرة، أو ارفع ملفات PDF و Excel.'
-            : 'ارفع ملفات Excel أو CSV أو PDF بالمنتجات أو الخدمات؛ ويعتمدها الذكاء الاصطناعي فوراً في الردود.' }}
+          {{ isStadium
+            ? 'أضف الملاعب وساعات العمل اليومية ليقرأها البوت مباشرة، أو ارفع ملفات PDF و Excel.'
+            : (isClinic
+              ? 'أضف أطباء العيادة وساعات دوامهم الصباحية والمسائية ليقرأها البوت مباشرة، أو ارفع ملفات PDF و Excel.'
+              : 'ارفع ملفات Excel أو CSV أو PDF بالمنتجات أو الخدمات؛ ويعتمدها الذكاء الاصطناعي فوراً في الردود.') }}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2 self-start">
         <button
-          v-if="isClinic && activeTab === 'doctors'"
+          v-if="isStadium && activeTab === 'doctors'"
+          type="button"
+          :disabled="savingStadiums"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
+          @click="saveStadiumSettings"
+        >
+          <Save class="h-4 w-4" />
+          <span>{{ savingStadiums ? 'جاري الحفظ...' : 'حفظ إعدادات الملاعب' }}</span>
+        </button>
+        <button
+          v-else-if="isClinic && activeTab === 'doctors'"
           type="button"
           :disabled="savingSchedule"
           class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
@@ -441,6 +453,40 @@ definePageMeta({
 
 const { request, extractErrorMessage } = useApi()
 const toast = useToast()
+
+const { activeCompany } = useAuth()
+const isStadium = computed(() => activeCompany.value?.industry_type === 'stadium')
+const savingStadiums = ref(false)
+const stadiumList = ref<Array<{ name: string; size: string; price_1h: number; price_2h: number }>>([
+  { name: 'ملعب 1 سداسي', size: 'سداسي', price_1h: 100, price_2h: 180 },
+])
+const stadiumWeekly = ref<Record<string, { enabled: boolean; open_hour: number; close_hour: number }>>({
+  '0': { enabled: true, open_hour: 16, close_hour: 24 },
+  '1': { enabled: true, open_hour: 16, close_hour: 24 },
+  '2': { enabled: true, open_hour: 16, close_hour: 24 },
+  '3': { enabled: true, open_hour: 16, close_hour: 24 },
+  '4': { enabled: true, open_hour: 16, close_hour: 24 },
+  '5': { enabled: true, open_hour: 16, close_hour: 24 },
+  '6': { enabled: true, open_hour: 16, close_hour: 24 },
+})
+
+const saveStadiumSettings = async () => {
+  savingStadiums.value = true
+  try {
+    await request('/company/booking-settings', {
+      method: 'PUT',
+      body: {
+        stadiums: stadiumList.value,
+        stadium_weekly_schedule: stadiumWeekly.value,
+      },
+    })
+    toast.success('تم حفظ إعدادات الملاعب وساعات العمل بنجاح')
+  } catch (err: any) {
+    toast.error('تعذر حفظ إعدادات الملاعب', extractErrorMessage(err))
+  } finally {
+    savingStadiums.value = false
+  }
+}
 
 const loading = ref(true)
 const uploading = ref(false)

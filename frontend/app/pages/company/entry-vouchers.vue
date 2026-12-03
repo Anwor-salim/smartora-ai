@@ -41,6 +41,9 @@
       <div v-if="loading" class="py-12 text-center text-xs font-bold text-slate-500">
         جاري تحميل المواعيد المؤكدة...
       </div>
+      <div v-else-if="loadError" class="py-12 text-center text-xs font-bold text-red-600">
+        {{ loadError }}
+      </div>
       <div v-else-if="!vouchers.length" class="py-12 text-center text-xs font-bold text-slate-500">
         لا توجد مواعيد مطابقة حالياً.
       </div>
@@ -305,6 +308,7 @@ const filterTabs = [
 ]
 
 const loading = ref(false)
+const loadError = ref('')
 const paymentFilter = ref('')
 const searchQuery = ref('')
 const vouchers = ref<any[]>([])
@@ -330,6 +334,7 @@ function debouncedLoad() {
 
 async function loadVouchers() {
   loading.value = true
+  loadError.value = ''
   try {
     const params = new URLSearchParams()
     if (paymentFilter.value) params.set('payment_status', paymentFilter.value)
@@ -338,8 +343,9 @@ async function loadVouchers() {
     const res = await request<any>(`/company/entry-vouchers${qs}`)
     vouchers.value = res?.vouchers || []
     companyInfo.value = res?.company || null
-  } catch {
+  } catch (err: any) {
     vouchers.value = []
+    loadError.value = err?.data?.message || err?.message || 'تعذر تحميل سندات الدخول.'
   } finally {
     loading.value = false
   }

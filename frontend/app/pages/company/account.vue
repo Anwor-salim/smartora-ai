@@ -159,6 +159,190 @@
         </form>
       </section>
     </div>
+
+    <!-- Team Users & Granular Permissions Section -->
+    <section class="rounded-3xl border border-gray-100 bg-white p-6 shadow-xs">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-4">
+        <div>
+          <h2 class="text-base font-black text-[#181A1F]">إدارة مستخدمي النظام والصلاحيات</h2>
+          <p class="mt-0.5 text-xs font-medium text-slate-500">
+            أضف مستخدمين آخرين للمنشأة وحدد صلاحياتهم على كل ميزة متاحة في باقتك.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-4 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#059669]"
+          @click="openNewUserForm"
+        >
+          <span>+ إضافة مستخدم جديد</span>
+        </button>
+      </div>
+
+      <!-- Existing Users List -->
+      <div v-if="teamLoading" class="py-8 text-center text-xs font-bold text-slate-500">
+        جاري تحميل قائمة المستخدمين...
+      </div>
+      <div v-else-if="teamUsers.length" class="mt-4 overflow-x-auto">
+        <table class="w-full text-right text-xs">
+          <thead>
+            <tr class="border-b border-gray-100 text-[11px] font-extrabold text-slate-500">
+              <th class="py-2.5 px-3">الاسم</th>
+              <th class="py-2.5 px-3">البريد الإلكتروني</th>
+              <th class="py-2.5 px-3">الحالة</th>
+              <th class="py-2.5 px-3 text-left">الإجراءات</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-100">
+            <tr v-for="u in teamUsers" :key="u.id" class="hover:bg-slate-50/60">
+              <td class="py-3 px-3 font-black text-[#181A1F]">{{ u.name }}</td>
+              <td class="py-3 px-3 font-medium text-slate-600" dir="ltr">{{ u.email }}</td>
+              <td class="py-3 px-3">
+                <span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                  {{ u.status === 'active' ? 'نشط' : u.status }}
+                </span>
+              </td>
+              <td class="py-3 px-3 text-left">
+                <div class="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    class="rounded-lg border border-gray-200 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                    @click="editUserPermissions(u)"
+                  >
+                    تعديل الصلاحيات
+                  </button>
+                  <button
+                    v-if="u.id !== (user as any)?.id"
+                    type="button"
+                    class="rounded-lg border border-red-200 px-2.5 py-1 text-[11px] font-bold text-red-600 hover:bg-red-50"
+                    @click="removeTeamUser(u)"
+                  >
+                    حذف
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Add / Edit User & Permission Matrix -->
+      <form
+        v-if="showUserEditor"
+        class="mt-6 space-y-5 rounded-2xl border border-gray-200 bg-slate-50/50 p-5"
+        @submit.prevent="saveTeamUser"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h3 class="text-sm font-black text-[#181A1F]">
+            {{ editingUserId ? `تعديل صلاحيات: ${userForm.name}` : 'إضافة مستخدم جديد وتحديد صلاحياته' }}
+          </h3>
+          <div class="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-[11px] font-bold text-sky-800">
+            اختر الصلاحيات المسموح بها لهذا المستخدم، ويمكنك تعديلها لاحقاً.
+          </div>
+        </div>
+
+        <div v-if="!editingUserId" class="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">الاسم الكامل *</label>
+            <input
+              v-model="userForm.name"
+              type="text"
+              required
+              placeholder="مثال: سارة أحمد"
+              class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">البريد الإلكتروني *</label>
+            <input
+              v-model="userForm.email"
+              type="email"
+              required
+              dir="ltr"
+              placeholder="staff@company.com"
+              class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm text-right outline-none focus:border-emerald-500"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">كلمة المرور *</label>
+            <input
+              v-model="userForm.password"
+              type="password"
+              required
+              minlength="6"
+              placeholder="6 أحرف على الأقل"
+              class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+
+        <!-- Permission Matrix Table -->
+        <div class="overflow-x-auto rounded-2xl border border-gray-200 bg-white">
+          <table class="w-full text-right text-xs">
+            <thead>
+              <tr class="border-b border-gray-200 bg-slate-50 text-xs font-black text-slate-700">
+                <th class="py-3 px-4">الوحدة / القسم</th>
+                <th class="py-3 px-3 text-center">عرض</th>
+                <th class="py-3 px-3 text-center">+ إضافة</th>
+                <th class="py-3 px-3 text-center">تعديل</th>
+                <th class="py-3 px-3 text-center">حذف</th>
+                <th class="py-3 px-3 text-center">
+                  <label class="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      :checked="allPermissionsSelected"
+                      class="h-4 w-4 rounded border-gray-300 accent-[#10B981]"
+                      @change="toggleAllPermissions(($event.target as HTMLInputElement).checked)"
+                    />
+                    <span>تحديد الكل</span>
+                  </label>
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+              <tr v-for="mod in availableModules" :key="mod.key" class="hover:bg-slate-50/70">
+                <td class="py-3 px-4 font-extrabold text-[#181A1F]">{{ mod.label }}</td>
+                <td v-for="act in permissionActions" :key="act" class="py-3 px-3 text-center">
+                  <input
+                    v-model="userForm.permissions[mod.key][act]"
+                    type="checkbox"
+                    class="h-4 w-4 cursor-pointer rounded border-gray-300 accent-[#10B981]"
+                  />
+                </td>
+                <td class="py-3 px-3 text-center">
+                  <input
+                    type="checkbox"
+                    :checked="isRowAllSelected(mod.key)"
+                    class="h-4 w-4 cursor-pointer rounded border-gray-300 accent-[#10B981]"
+                    @change="toggleRowPermissions(mod.key, ($event.target as HTMLInputElement).checked)"
+                  />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p v-if="teamError" class="rounded-xl bg-red-50 px-3.5 py-2 text-xs font-bold text-red-600">
+          {{ teamError }}
+        </p>
+
+        <div class="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            class="rounded-xl border border-gray-200 bg-white px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+            @click="showUserEditor = false"
+          >
+            إلغاء
+          </button>
+          <button
+            type="submit"
+            :disabled="teamSubmitting"
+            class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60"
+          >
+            {{ teamSubmitting ? 'جاري الحفظ...' : (editingUserId ? 'حفظ الصلاحيات' : 'إضافة المستخدم') }}
+          </button>
+        </div>
+      </form>
+    </section>
   </div>
 </template>
 
@@ -254,4 +438,140 @@ async function submitPasswordChange() {
     pwdSubmitting.value = false
   }
 }
+
+// Team Users & Granular Permissions
+type PermAction = 'view' | 'create' | 'edit' | 'delete'
+const permissionActions: PermAction[] = ['view', 'create', 'edit', 'delete']
+
+const teamLoading = ref(false)
+const teamSubmitting = ref(false)
+const teamError = ref('')
+const teamUsers = ref<any[]>([])
+const availableModules = ref<Array<{ key: string; label: string; icon?: string }>>([])
+const showUserEditor = ref(false)
+const editingUserId = ref<number | null>(null)
+
+const userForm = reactive({
+  name: '',
+  email: '',
+  password: '',
+  permissions: {} as Record<string, Record<PermAction, boolean>>,
+})
+
+function buildEmptyPermissions(source?: Record<string, any>) {
+  const map: Record<string, Record<PermAction, boolean>> = {}
+  for (const mod of availableModules.value) {
+    const src = source?.[mod.key] || {}
+    map[mod.key] = {
+      view: !!src.view,
+      create: !!src.create,
+      edit: !!src.edit,
+      delete: !!src.delete,
+    }
+  }
+  return map
+}
+
+const allPermissionsSelected = computed(() => {
+  if (!availableModules.value.length) return false
+  return availableModules.value.every((m) => isRowAllSelected(m.key))
+})
+
+function isRowAllSelected(moduleKey: string): boolean {
+  const row = userForm.permissions[moduleKey]
+  if (!row) return false
+  return permissionActions.every((act) => !!row[act])
+}
+
+function toggleRowPermissions(moduleKey: string, checked: boolean) {
+  if (!userForm.permissions[moduleKey]) return
+  for (const act of permissionActions) {
+    userForm.permissions[moduleKey][act] = checked
+  }
+}
+
+function toggleAllPermissions(checked: boolean) {
+  for (const mod of availableModules.value) {
+    toggleRowPermissions(mod.key, checked)
+  }
+}
+
+async function loadTeamUsers() {
+  teamLoading.value = true
+  try {
+    const res = await request<any>('/company/account/users')
+    teamUsers.value = res?.users || []
+    availableModules.value = res?.modules || []
+  } catch {
+    // silent fallback
+  } finally {
+    teamLoading.value = false
+  }
+}
+
+function openNewUserForm() {
+  teamError.value = ''
+  editingUserId.value = null
+  userForm.name = ''
+  userForm.email = ''
+  userForm.password = ''
+  userForm.permissions = buildEmptyPermissions()
+  showUserEditor.value = true
+}
+
+function editUserPermissions(u: any) {
+  teamError.value = ''
+  editingUserId.value = u.id
+  userForm.name = u.name
+  userForm.email = u.email
+  userForm.password = ''
+  userForm.permissions = buildEmptyPermissions(u.staff_permissions || {})
+  showUserEditor.value = true
+}
+
+async function saveTeamUser() {
+  teamError.value = ''
+  teamSubmitting.value = true
+  try {
+    if (editingUserId.value) {
+      await request<any>(`/company/account/users/${editingUserId.value}/permissions`, {
+        method: 'PUT',
+        body: { staff_permissions: userForm.permissions },
+      })
+      toast.success('تم تحديث صلاحيات المستخدم بنجاح')
+    } else {
+      await request<any>('/company/account/users', {
+        method: 'POST',
+        body: {
+          name: userForm.name,
+          email: userForm.email,
+          password: userForm.password,
+          staff_permissions: userForm.permissions,
+        },
+      })
+      toast.success('تم إضافة المستخدم وصلاحياته بنجاح')
+    }
+    showUserEditor.value = false
+    await loadTeamUsers()
+  } catch (err: any) {
+    teamError.value = err?.data?.message || 'تعذر حفظ بيانات المستخدم.'
+  } finally {
+    teamSubmitting.value = false
+  }
+}
+
+async function removeTeamUser(u: any) {
+  if (!confirm(`هل أنت متأكد من حذف المستخدم "${u.name}"؟`)) return
+  try {
+    await request<any>(`/company/account/users/${u.id}`, { method: 'DELETE' })
+    toast.success('تم حذف المستخدم')
+    await loadTeamUsers()
+  } catch (err: any) {
+    toast.error(err?.data?.message || 'تعذر حذف المستخدم')
+  }
+}
+
+onMounted(() => {
+  loadTeamUsers()
+})
 </script>

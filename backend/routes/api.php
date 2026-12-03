@@ -132,6 +132,10 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/profile', [CompanyController::class, 'updateProfile']);
         Route::post('/account/change-password', [CompanyController::class, 'changePassword']);
         Route::post('/account/renew-request', [CompanyController::class, 'requestSubscriptionRenewal']);
+        Route::get('/account/users', [CompanyController::class, 'accountUsers']);
+        Route::post('/account/users', [CompanyController::class, 'createAccountUser']);
+        Route::put('/account/users/{id}/permissions', [CompanyController::class, 'updateAccountUserPermissions']);
+        Route::delete('/account/users/{id}', [CompanyController::class, 'deleteAccountUser']);
 
         Route::get('/documents', [CompanyController::class, 'documents']);
         Route::post('/documents/upload', [CompanyController::class, 'uploadDocument']);

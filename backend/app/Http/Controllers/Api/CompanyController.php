@@ -508,6 +508,129 @@ class CompanyController extends Controller
         ]);
     }
 
+    protected function companyPermissionModules(\App\Models\Company $company): array
+    {
+        $modules = [
+            ['key' => 'dashboard', 'label' => 'لوحة التحكم', 'icon' => 'dashboard'],
+            ['key' => 'settings', 'label' => 'معلومات المنشأة والذكاء الاصطناعي', 'icon' => 'settings'],
+            ['key' => 'conversations', 'label' => 'محادثات العملاء', 'icon' => 'conversations'],
+            ['key' => 'knowledge', 'label' => 'قاعدة المعرفة', 'icon' => 'knowledge'],
+        ];
+
+        if ($company->hasModule('appointments')) {
+            $modules[] = ['key' => 'appointments', 'label' => 'الحجوزات والمواعيد', 'icon' => 'appointments'];
+        }
+        if ($company->hasModule('orders')) {
+            $modules[] = ['key' => 'orders', 'label' => 'إدارة الطلبات', 'icon' => 'orders'];
+        }
+        if ($company->hasModule('complaints')) {
+            $modules[] = ['key' => 'complaints', 'label' => 'الشكاوى والتذاكر', 'icon' => 'complaints'];
+        }
+        if ($company->hasModule('leads')) {
+            $modules[] = ['key' => 'leads', 'label' => 'العملاء المحتملون', 'icon' => 'leads'];
+        }
+        if ($company->hasModule('catalog')) {
+            $modules[] = ['key' => 'catalog', 'label' => 'كتالوج المنتجات والأسعار', 'icon' => 'catalog'];
+        }
+        if ($company->hasModule('reminders')) {
+            $modules[] = ['key' => 'reminders', 'label' => 'التذكيرات التلقائية', 'icon' => 'reminders'];
+        }
+        if ($company->hasModule('feedback')) {
+            $modules[] = ['key' => 'feedback', 'label' => 'تقييمات العملاء', 'icon' => 'feedback'];
+        }
+
+        $modules[] = ['key' => 'channels', 'label' => 'قنوات التواصل (واتساب / انستقرام / ماسنجر)', 'icon' => 'channels'];
+        $modules[] = ['key' => 'account', 'label' => 'إعدادات الحساب والمستخدمين', 'icon' => 'account'];
+
+        return $modules;
+    }
+
+    public function accountUsers(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $users = \App\Models\User::where('company_id', $company->id)
+            ->orderBy('id')
+            ->get(['id', 'name', 'email', 'role', 'status', 'staff_permissions', 'created_at']);
+
+        return response()->json([
+            'users' => $users,
+            'modules' => $this->companyPermissionModules($company),
+        ]);
+    }
+
+    public function createAccountUser(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $validated = $request->validate([
+            'name' => 'required|string|min:2|max:120',
+            'email' => 'required|email|unique:users,email',
+            'password' => 'required|string|min:6',
+            'staff_permissions' => 'nullable|array',
+        ]);
+
+        $user = \App\Models\User::create([
+            'company_id' => $company->id,
+            'name' => trim($validated['name']),
+            'email' => strtolower(trim($validated['email'])),
+            'password' => \Illuminate\Support\Facades\Hash::make($validated['password']),
+            'role' => 'company_admin',
+            'status' => 'active',
+            'staff_permissions' => $validated['staff_permissions'] ?? [],
+        ]);
+
+        return response()->json([
+            'message' => 'تم إضافة المستخدم وصلاحياته بنجاح.',
+            'user' => $user->only(['id', 'name', 'email', 'role', 'status', 'staff_permissions', 'created_at']),
+        ], 201);
+    }
+
+    public function updateAccountUserPermissions(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $user = \App\Models\User::where('company_id', $company->id)->findOrFail($id);
+
+        $validated = $request->validate([
+            'staff_permissions' => 'required|array',
+        ]);
+
+        $user->staff_permissions = $validated['staff_permissions'];
+        $user->save();
+
+        return response()->json([
+            'message' => 'تم تحديث صلاحيات المستخدم بنجاح.',
+            'user' => $user->only(['id', 'name', 'email', 'role', 'status', 'staff_permissions', 'created_at']),
+        ]);
+    }
+
+    public function deleteAccountUser(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        if ($request->user()?->id === $id) {
+            return response()->json(['message' => 'لا يمكنك حذف حسابك الحالي.'], 422);
+        }
+
+        $user = \App\Models\User::where('company_id', $company->id)->findOrFail($id);
+        $user->delete();
+
+        return response()->json(['message' => 'تم حذف المستخدم بنجاح.']);
+    }
+
     public function updateProfile(Request $request): JsonResponse
     {
         $company = $this->resolveCompany($request);

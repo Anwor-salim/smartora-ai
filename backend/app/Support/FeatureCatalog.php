@@ -121,6 +121,12 @@ class FeatureCatalog
                 'channels' => ['whatsapp', 'instagram', 'messenger'],
                 'modules' => ['leads', 'orders'],
             ],
+            'stadium' => [
+                'key' => 'stadium',
+                'label' => 'ملاعب رياضية وصالات',
+                'channels' => ['whatsapp', 'instagram'],
+                'modules' => ['appointments', 'leads', 'complaints'],
+            ],
             'custom' => [
                 'key' => 'custom',
                 'label' => 'مجال مخصص',

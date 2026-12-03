@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
 use App\Http\Controllers\Api\CompanyModulesController;
 use App\Http\Controllers\Api\ClinicPortalController;
+use App\Http\Controllers\Api\StadiumPortalController;
 use App\Http\Controllers\Api\StorefrontController;
 use App\Http\Controllers\Api\WebhookController;
 use Illuminate\Support\Facades\Route;
@@ -52,6 +53,10 @@ Route::get('/clinic/{slug}', [ClinicPortalController::class, 'show']);
 Route::post('/clinic/{slug}/appointments', [ClinicPortalController::class, 'bookAppointment']);
 Route::post('/clinic/{slug}/complaints', [ClinicPortalController::class, 'submitComplaint']);
 Route::post('/clinic/{slug}/inquiries', [ClinicPortalController::class, 'submitInquiry']);
+
+// Public Stadium Portal (Hourly & Consecutive 2h Slots + Recurring Weekly Bookings)
+Route::get('/stadium/{slug}/slots', [StadiumPortalController::class, 'slots']);
+Route::post('/stadium/{slug}/book', [StadiumPortalController::class, 'book']);
 
 // Public read of active companies list for simulator / dropdown
 Route::get('/companies/public', function () {

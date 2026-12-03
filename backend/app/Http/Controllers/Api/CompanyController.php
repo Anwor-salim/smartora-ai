@@ -895,7 +895,7 @@ class CompanyController extends Controller
         $currency = (string) ($depositCfg['currency'] ?? 'SAR');
 
         $query = \App\Models\Appointment::where('company_id', $company->id)
-            ->whereIn('status', ['confirmed', 'completed'])
+            ->whereIn('status', ['confirmed', 'approved', 'completed'])
             ->orderByDesc('appointment_date')
             ->orderBy('queue_number');
 

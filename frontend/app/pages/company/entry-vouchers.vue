@@ -130,7 +130,7 @@
       v-model="payModalOpen"
       title="تأكيد دفع الدخولية"
       subtitle="أدخل رسوم الدخولية ليتم احتساب المتبقي وإصدار السند."
-      max-width="md"
+      max-width="sm"
     >
       <form v-if="selectedItem" class="space-y-4" @submit.prevent="confirmPayment">
         <div class="rounded-2xl border border-gray-100 bg-slate-50 p-3.5 text-xs space-y-1.5">
@@ -207,7 +207,7 @@
     <UiModalDialog
       v-model="receiptModalOpen"
       title="سند دخولية مراجع"
-      max-width="md"
+      max-width="sm"
     >
       <div v-if="receiptVoucher" class="space-y-4">
         <div id="entry-voucher-print" class="rounded-2xl border border-gray-200 bg-white p-5 text-xs space-y-3">

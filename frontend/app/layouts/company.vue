@@ -39,30 +39,35 @@
       </div>
 
       <!-- Navigation List -->
-      <nav class="sidebar-scroll flex-1 space-y-1 overflow-y-auto px-3 py-4">
-        <NuxtLink
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm transition duration-150"
-          :class="isActiveRoute(item.to, item.exact)
-            ? 'bg-[#10B981] font-extrabold text-white shadow-sm'
-            : 'font-medium text-slate-300 hover:bg-[#2A2E35] hover:text-white'"
-        >
-          <span class="flex items-center gap-3 min-w-0">
-            <component :is="item.icon" class="h-4.5 w-4.5 shrink-0" />
-            <span class="truncate">{{ item.label }}</span>
-          </span>
-          <span
-            v-if="item.badge && item.badge > 0"
-            class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
+      <nav class="sidebar-scroll flex-1 space-y-4 overflow-y-auto px-3 py-4">
+        <div v-for="group in navigationGroups" :key="group.title" class="space-y-1">
+          <div class="px-3.5 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500">
+            {{ group.title }}
+          </div>
+          <NuxtLink
+            v-for="item in group.items"
+            :key="item.to"
+            :to="item.to"
+            class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm transition duration-150"
             :class="isActiveRoute(item.to, item.exact)
-              ? 'bg-white/20 text-white'
-              : 'bg-emerald-500/20 text-emerald-400'"
+              ? 'bg-[#10B981] font-extrabold text-white shadow-sm'
+              : 'font-medium text-slate-300 hover:bg-[#2A2E35] hover:text-white'"
           >
-            {{ item.badge }}
-          </span>
-        </NuxtLink>
+            <span class="flex items-center gap-3 min-w-0">
+              <component :is="item.icon" class="h-4.5 w-4.5 shrink-0" />
+              <span class="truncate">{{ item.label }}</span>
+            </span>
+            <span
+              v-if="item.badge && item.badge() > 0"
+              class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
+              :class="isActiveRoute(item.to, item.exact)
+                ? 'bg-white/20 text-white'
+                : 'bg-emerald-500/20 text-emerald-400'"
+            >
+              {{ item.badge() }}
+            </span>
+          </NuxtLink>
+        </div>
       </nav>
 
       <!-- Bottom Pinned Account Settings Link -->
@@ -245,58 +250,7 @@ const userInitial = computed(() => {
   return name.charAt(0).toUpperCase()
 })
 
-const navItems = computed(() => {
-  const items: Array<{ to: string; label: string; icon: any; exact: boolean; badge?: number }> = [
-    { to: '/company', label: t('dashboard'), icon: LayoutDashboard, exact: true },
-    { to: '/company/settings', label: t('companyInfo'), icon: Building2, exact: false },
-  ]
-
-  if (hasModule('stadium_booking') || isStadiumCompany.value) {
-    items.push({ to: '/company/stadiums', label: 'حجز الملاعب', icon: CalendarCheck, exact: false, badge: pendingAppointmentsCount.value })
-  }
-  if (hasModule('appointments') && !isStadiumCompany.value) {
-    items.push({ to: '/company/appointments', label: t('appointments'), icon: CalendarCheck, exact: false, badge: pendingAppointmentsCount.value })
-  }
-  if (hasModule('entry_vouchers')) {
-    items.push({ to: '/company/entry-vouchers', label: 'سندات الدخول', icon: CalendarCheck, exact: false })
-  }
-  if (hasModule('orders')) {
-    items.push({ to: '/company/orders', label: t('orders'), icon: ShoppingBag, exact: false })
-  }
-  if (hasModule('complaints')) {
-    items.push({ to: '/company/complaints', label: t('complaints'), icon: MessageSquareWarning, exact: false })
-  }
-  if (hasModule('leads')) {
-    items.push({ to: '/company/leads', label: t('leads'), icon: UserPlus, exact: false })
-  }
-  if (hasModule('catalog')) {
-    items.push({ to: '/company/catalog', label: t('catalog'), icon: Package, exact: false })
-  }
-  if (hasModule('reminders')) {
-    items.push({ to: '/company/reminders', label: t('reminders'), icon: BellRing, exact: false })
-  }
-  if (hasModule('feedback')) {
-    items.push({ to: '/company/feedback', label: t('feedback'), icon: Star, exact: false })
-  }
-
-  items.push({ to: '/company/conversations', label: t('conversations'), icon: MessageSquare, exact: false })
-  items.push({ to: '/company/knowledge', label: t('knowledge'), icon: FileSpreadsheet, exact: false })
-
-  if (hasChannel('whatsapp')) {
-    items.push({ to: '/company/channels/whatsapp', label: t('whatsapp'), icon: QrCode, exact: false })
-  }
-  if (hasChannel('instagram')) {
-    items.push({ to: '/company/channels/instagram', label: t('instagram'), icon: Instagram, exact: false })
-  }
-  if (hasChannel('messenger')) {
-    items.push({ to: '/company/channels/messenger', label: t('messenger'), icon: MessagesSquare, exact: false })
-  }
-
-  items.push({ to: '/company/simulator', label: t('simulator'), icon: Bot, exact: false })
-  items.push({ to: '/company/addons', label: t('addons'), icon: Sparkles, exact: false })
-
-  return items
-})
+const { navigationGroups } = useCompanyNavigation(pendingAppointmentsCount)
 
 const isActiveRoute = (path: string, exact = false) => {
   if (exact) return route.path === path

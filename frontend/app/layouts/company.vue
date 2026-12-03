@@ -253,6 +253,9 @@ const navItems = computed(() => {
   if (hasModule('appointments')) {
     items.push({ to: '/company/appointments', label: t('appointments'), icon: CalendarCheck, exact: false, badge: pendingAppointmentsCount.value })
   }
+  if (hasModule('entry_vouchers')) {
+    items.push({ to: '/company/entry-vouchers', label: 'سندات الدخول', icon: CalendarCheck, exact: false })
+  }
   if (hasModule('orders')) {
     items.push({ to: '/company/orders', label: t('orders'), icon: ShoppingBag, exact: false })
   }

@@ -876,6 +876,141 @@ class CompanyController extends Controller
     }
 
     /**
+     * List confirmed/approved appointments for entry voucher payment.
+     */
+    public function entryVouchers(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+        if ($resp = $this->ensureModule($company, 'entry_vouchers')) {
+            return $resp;
+        }
+
+        $bookingCfg = \App\Support\BookingSettings::forCompany($company);
+        $depositCfg = (array) ($bookingCfg['deposit'] ?? []);
+        $depositEnabled = !empty($depositCfg['enabled']);
+        $depositAmount = (float) ($depositCfg['amount'] ?? 0);
+        $currency = (string) ($depositCfg['currency'] ?? 'SAR');
+
+        $query = \App\Models\Appointment::where('company_id', $company->id)
+            ->whereIn('status', ['confirmed', 'completed'])
+            ->orderByDesc('appointment_date')
+            ->orderBy('queue_number');
+
+        if ($search = trim((string) $request->query('search', ''))) {
+            $query->where(function ($q) use ($search) {
+                $q->where('customer_name', 'like', "%{$search}%")
+                    ->orWhere('customer_phone', 'like', "%{$search}%")
+                    ->orWhere('booking_code', 'like', "%{$search}%")
+                    ->orWhere('doctor_name', 'like', "%{$search}%")
+                    ->orWhere('entry_voucher_number', 'like', "%{$search}%");
+            });
+        }
+
+        if ($payStatus = trim((string) $request->query('payment_status', ''))) {
+            if ($payStatus === 'paid') {
+                $query->where('entry_payment_status', 'paid');
+            } elseif ($payStatus === 'unpaid') {
+                $query->where(function ($q) {
+                    $q->whereNull('entry_payment_status')->orWhere('entry_payment_status', '!=', 'paid');
+                });
+            }
+        }
+
+        $items = $query->limit(150)->get()->map(static function (\App\Models\Appointment $a) use ($depositEnabled, $depositAmount, $currency) {
+            $depositPaid = ($a->deposit_status === 'approved') ? $depositAmount : 0;
+            return [
+                'id' => $a->id,
+                'booking_code' => $a->booking_code,
+                'queue_number' => $a->queue_number,
+                'customer_name' => $a->customer_name,
+                'customer_phone' => $a->customer_phone,
+                'doctor_name' => $a->doctor_name,
+                'shift' => $a->shift,
+                'appointment_date' => $a->appointment_date?->format('Y-m-d') ?? (string) $a->appointment_date,
+                'appointment_time' => $a->appointment_time,
+                'status' => $a->status,
+                'deposit_status' => $a->deposit_status,
+                'deposit_reference' => $a->deposit_reference,
+                'deposit_paid_amount' => $depositPaid,
+                'entry_fee_amount' => $a->entry_fee_amount !== null ? (float) $a->entry_fee_amount : null,
+                'entry_paid_amount' => $a->entry_paid_amount !== null ? (float) $a->entry_paid_amount : null,
+                'entry_payment_status' => $a->entry_payment_status ?: 'unpaid',
+                'entry_paid_at' => $a->entry_paid_at,
+                'entry_voucher_number' => $a->entry_voucher_number,
+                'currency' => $currency,
+                'deposit_enabled' => $depositEnabled,
+            ];
+        });
+
+        return response()->json([
+            'vouchers' => $items,
+            'company' => [
+                'name' => $company->name,
+                'currency' => $currency,
+                'deposit_enabled' => $depositEnabled,
+                'deposit_amount' => $depositAmount,
+            ],
+        ]);
+    }
+
+    /**
+     * Mark an appointment's entry fee as paid and generate an entry voucher.
+     */
+    public function payEntryVoucher(Request $request, int $id): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+        if ($resp = $this->ensureModule($company, 'entry_vouchers')) {
+            return $resp;
+        }
+
+        $appt = \App\Models\Appointment::where('company_id', $company->id)->findOrFail($id);
+
+        $validated = $request->validate([
+            'entry_fee_amount' => 'required|numeric|min:0',
+            'entry_paid_amount' => 'nullable|numeric|min:0',
+        ]);
+
+        $fee = (float) $validated['entry_fee_amount'];
+        $paid = isset($validated['entry_paid_amount']) ? (float) $validated['entry_paid_amount'] : $fee;
+
+        if (!$appt->entry_voucher_number) {
+            $appt->entry_voucher_number = 'VCH-' . strtoupper(\Illuminate\Support\Str::random(6));
+        }
+
+        $appt->entry_fee_amount = $fee;
+        $appt->entry_paid_amount = $paid;
+        $appt->entry_payment_status = 'paid';
+        $appt->entry_paid_at = now();
+        $appt->save();
+
+        return response()->json([
+            'message' => 'تم تأكيد الدفع وإصدار سند الدخولية بنجاح.',
+            'voucher' => [
+                'id' => $appt->id,
+                'booking_code' => $appt->booking_code,
+                'queue_number' => $appt->queue_number,
+                'customer_name' => $appt->customer_name,
+                'customer_phone' => $appt->customer_phone,
+                'doctor_name' => $appt->doctor_name,
+                'shift' => $appt->shift,
+                'appointment_date' => $appt->appointment_date?->format('Y-m-d') ?? (string) $appt->appointment_date,
+                'appointment_time' => $appt->appointment_time,
+                'entry_fee_amount' => (float) $appt->entry_fee_amount,
+                'entry_paid_amount' => (float) $appt->entry_paid_amount,
+                'entry_payment_status' => $appt->entry_payment_status,
+                'entry_paid_at' => $appt->entry_paid_at,
+                'entry_voucher_number' => $appt->entry_voucher_number,
+            ],
+        ]);
+    }
+
+    /**
      * Get live booking availability (doctors, dates, shifts, fields) for manual booking.
      */
     public function appointmentAvailability(Request $request, \App\Services\AppointmentBookingService $bookingService): JsonResponse

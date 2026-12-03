@@ -126,13 +126,17 @@
     </div>
 
     <!-- Payment Modal -->
-    <UiModalDialog
-      v-model="payModalOpen"
-      title="تأكيد دفع الدخولية"
-      subtitle="أدخل رسوم الدخولية ليتم احتساب المتبقي وإصدار السند."
-      max-width="sm"
+    <div
+      v-if="payModalOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      @click.self="payModalOpen = false"
     >
-      <form v-if="selectedItem" class="space-y-4" @submit.prevent="confirmPayment">
+      <div class="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl">
+        <div class="mb-4 border-b border-gray-100 pb-3">
+          <h3 class="text-base font-black text-[#181A1F]">تأكيد دفع الدخولية</h3>
+          <p class="mt-0.5 text-xs font-medium text-slate-500">أدخل رسوم الدخولية ليتم احتساب المتبقي وإصدار السند.</p>
+        </div>
+        <form v-if="selectedItem" class="space-y-4" @submit.prevent="confirmPayment">
         <div class="rounded-2xl border border-gray-100 bg-slate-50 p-3.5 text-xs space-y-1.5">
           <div class="flex justify-between">
             <span class="text-slate-500">المراجع:</span>
@@ -201,15 +205,20 @@
           </button>
         </div>
       </form>
-    </UiModalDialog>
+      </div>
+    </div>
 
     <!-- Printable Entry Voucher Modal -->
-    <UiModalDialog
-      v-model="receiptModalOpen"
-      title="سند دخولية مراجع"
-      max-width="sm"
+    <div
+      v-if="receiptModalOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      @click.self="receiptModalOpen = false"
     >
-      <div v-if="receiptVoucher" class="space-y-4">
+      <div class="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl">
+        <div class="mb-4 border-b border-gray-100 pb-3">
+          <h3 class="text-base font-black text-[#181A1F]">سند دخولية مراجع</h3>
+        </div>
+        <div v-if="receiptVoucher" class="space-y-4">
         <div id="entry-voucher-print" class="rounded-2xl border border-gray-200 bg-white p-5 text-xs space-y-3">
           <div class="border-b border-dashed border-gray-200 pb-3 text-center">
             <div class="text-base font-black text-[#181A1F]">{{ companyInfo?.name || 'العيادة' }}</div>
@@ -288,7 +297,8 @@
           </button>
         </div>
       </div>
-    </UiModalDialog>
+      </div>
+    </div>
   </div>
 </template>
 

@@ -1,5 +1,5 @@
 <template>
-  <div class="fixed top-4 left-4 z-50 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2.5 pointer-events-none">
+  <div class="fixed top-4 left-4 z-[100] flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2.5 pointer-events-none">
     <TransitionGroup
       enter-active-class="transition duration-200 ease-out"
       enter-from-class="opacity-0 -translate-y-2 scale-95"

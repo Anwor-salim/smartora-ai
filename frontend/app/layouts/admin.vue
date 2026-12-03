@@ -1,5 +1,5 @@
 <template>
-  <div class="min-h-screen bg-[#F6F7F9] text-[#181A1F] flex">
+  <div class="h-screen overflow-hidden bg-[#F6F7F9] text-[#181A1F] flex">
     <!-- Mobile Backdrop -->
     <div
       v-if="mobileMenuOpen"
@@ -175,7 +175,7 @@
       </header>
 
       <!-- Page Content Canvas -->
-      <main class="flex-1 p-4 sm:p-6 lg:p-8">
+      <main class="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
         <div class="mx-auto max-w-[1380px]">
           <slot />
         </div>

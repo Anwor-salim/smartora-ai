@@ -89,10 +89,10 @@
             <button
               type="button"
               class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-black text-emerald-800 transition hover:bg-emerald-100"
-              @click="applyHeartCenterDoctors"
+              @click="openScheduleImageModal"
             >
               <Sparkles class="h-3.5 w-3.5" />
-              <span>تعبئة قالب مؤسسة القلب (11 طبيب)</span>
+              <span>استيراد الجدول من صورة (AI)</span>
             </button>
             <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 text-xs font-extrabold">
               <input v-model="scheduleForm.enabled" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
@@ -437,6 +437,71 @@
       </div>
     </UiModalDialog>
     </template>
+
+    <!-- AI Schedule From Images Modal -->
+    <div
+      v-if="scheduleImgModalOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      @click.self="scheduleImgModalOpen = false"
+    >
+      <div class="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl">
+        <div class="mb-4 border-b border-gray-100 pb-3">
+          <h3 class="text-base font-black text-[#181A1F]">استيراد جدول الأطباء من صورة</h3>
+          <p class="mt-0.5 text-xs font-medium text-slate-500">
+            ارفع صورة أو عدة صور لجدول الدوام (حتى 5 صور) وسيقوم الذكاء الاصطناعي بتعبئة الأطباء والأيام تلقائياً.
+          </p>
+        </div>
+
+        <form class="space-y-4" @submit.prevent="submitScheduleImages">
+          <div>
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">صور جدول الدوام *</label>
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              required
+              class="w-full rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 text-xs"
+              @change="onScheduleImagesChange"
+            />
+            <p v-if="scheduleImgFiles.length" class="mt-1 text-[11px] font-bold text-emerald-700">
+              تم اختيار {{ scheduleImgFiles.length }} صورة
+            </p>
+          </div>
+
+          <div>
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">طريقة الاستيراد</label>
+            <select
+              v-model="scheduleImgMode"
+              class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold outline-none focus:border-emerald-500"
+            >
+              <option value="merge">إضافة إلى الأطباء الحاليين</option>
+              <option value="replace">استبدال الجدول الحالي بالكامل</option>
+            </select>
+          </div>
+
+          <p v-if="scheduleImgError" class="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-600">
+            {{ scheduleImgError }}
+          </p>
+
+          <div class="flex justify-end gap-2 border-t border-gray-100 pt-3">
+            <button
+              type="button"
+              class="rounded-xl border border-gray-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              @click="scheduleImgModalOpen = false"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              :disabled="extractingSchedule || !scheduleImgFiles.length"
+              class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-50"
+            >
+              {{ extractingSchedule ? 'جاري التحليل...' : 'استخراج الجدول' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -701,4 +766,55 @@ onMounted(() => {
   loadDocuments()
   loadClinicDoctors()
 })
+
+// AI Schedule From Images
+const scheduleImgModalOpen = ref(false)
+const extractingSchedule = ref(false)
+const scheduleImgError = ref('')
+const scheduleImgFiles = ref<File[]>([])
+const scheduleImgMode = ref<'merge' | 'replace'>('merge')
+
+function openScheduleImageModal() {
+  scheduleImgError.value = ''
+  scheduleImgFiles.value = []
+  scheduleImgModalOpen.value = true
+}
+
+function onScheduleImagesChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  scheduleImgFiles.value = Array.from(input.files || []).slice(0, 5)
+}
+
+async function submitScheduleImages() {
+  if (!scheduleImgFiles.value.length) return
+  scheduleImgError.value = ''
+  extractingSchedule.value = true
+  try {
+    const fd = new FormData()
+    for (const file of scheduleImgFiles.value) {
+      fd.append('images[]', file)
+    }
+    const res = await request<any>('/company/knowledge/extract-schedule-images', {
+      method: 'POST',
+      body: fd,
+    })
+    const extracted = Array.isArray(res?.doctors) ? res.doctors : []
+    if (!extracted.length) {
+      scheduleImgError.value = 'لم يتم العثور على أطباء في الصور المرفقة.'
+      return
+    }
+    if (scheduleImgMode.value === 'replace') {
+      scheduleForm.doctors = extracted
+    } else {
+      scheduleForm.doctors = [...scheduleForm.doctors, ...extracted]
+    }
+    scheduleForm.enabled = true
+    scheduleImgModalOpen.value = false
+    toast.success('تم استخراج الجدول بنجاح', 'راجع الأطباء ثم اضغط حفظ جدول الأطباء.')
+  } catch (err: any) {
+    scheduleImgError.value = err?.data?.message || 'تعذر تحليل الصور، يرجى المحاولة بصورة أوضح.'
+  } finally {
+    extractingSchedule.value = false
+  }
+}
 </script>

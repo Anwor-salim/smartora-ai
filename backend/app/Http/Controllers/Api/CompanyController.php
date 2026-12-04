@@ -631,6 +631,99 @@ class CompanyController extends Controller
         return response()->json(['message' => 'تم حذف المستخدم بنجاح.']);
     }
 
+    /**
+     * Extract doctor weekly schedule from uploaded schedule image(s) using Gemini Vision.
+     */
+    public function extractScheduleFromImages(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $validated = $request->validate([
+            'images' => 'required|array|min:1|max:5',
+            'images.*' => 'required|image|max:5120',
+        ]);
+
+        $apiKey = trim((string) ($company->gemini_api_key ?: config('services.gemini.api_key') ?: env('GEMINI_API_KEY')));
+        if ($apiKey === '') {
+            return response()->json(['message' => 'مفتاح Gemini API غير مضبوط للمنشأة أو النظام.'], 422);
+        }
+
+        $parts = [
+            [
+                'text' => <<<PROMPT
+استخرج جدول دوام الأطباء من الصور المرفقة وأعد النتيجة بصيغة JSON فقط بدون أي نص إضافي.
+الهيكل المطلوب:
+{
+  "doctors": [
+    {
+      "name": "اسم الطبيب",
+      "specialty": "التخصص أو العيادة",
+      "active": true,
+      "slots": {
+        "sat": { "morning": { "enabled": false, "start_time": "08:00", "end_time": "12:00", "capacity": 15 }, "evening": { "enabled": false, "start_time": "16:00", "end_time": "20:00", "capacity": 15 } },
+        "sun": { "morning": { "enabled": false, "start_time": "08:00", "end_time": "12:00", "capacity": 15 }, "evening": { "enabled": false, "start_time": "16:00", "end_time": "20:00", "capacity": 15 } },
+        "mon": { "morning": { "enabled": false, "start_time": "08:00", "end_time": "12:00", "capacity": 15 }, "evening": { "enabled": false, "start_time": "16:00", "end_time": "20:00", "capacity": 15 } },
+        "tue": { "morning": { "enabled": false, "start_time": "08:00", "end_time": "12:00", "capacity": 15 }, "evening": { "enabled": false, "start_time": "16:00", "end_time": "20:00", "capacity": 15 } },
+        "wed": { "morning": { "enabled": false, "start_time": "08:00", "end_time": "12:00", "capacity": 15 }, "evening": { "enabled": false, "start_time": "16:00", "end_time": "20:00", "capacity": 15 } },
+        "thu": { "morning": { "enabled": false, "start_time": "08:00", "end_time": "12:00", "capacity": 15 }, "evening": { "enabled": false, "start_time": "16:00", "end_time": "20:00", "capacity": 15 } },
+        "fri": { "morning": { "enabled": false, "start_time": "08:00", "end_time": "12:00", "capacity": 15 }, "evening": { "enabled": false, "start_time": "16:00", "end_time": "20:00", "capacity": 15 } }
+      }
+    }
+  ]
+}
+ملاحظات:
+- استخدم صيغة 24 ساعة للأوقات (HH:MM).
+- إذا لم يُذكر وقت محدد لفترة، استخدم 08:00-12:00 للصباح و 16:00-20:00 للمساء.
+- إذا لم تُذكر السعة، استخدم 15.
+PROMPT
+            ],
+        ];
+
+        foreach ($validated['images'] as $img) {
+            $parts[] = [
+                'inline_data' => [
+                    'mime_type' => $img->getMimeType() ?: 'image/jpeg',
+                    'data' => base64_encode(file_get_contents($img->getRealPath())),
+                ],
+            ];
+        }
+
+        $response = \Illuminate\Support\Facades\Http::timeout(45)->post(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={$apiKey}",
+            [
+                'contents' => [['parts' => $parts]],
+                'generationConfig' => [
+                    'responseMimeType' => 'application/json',
+                    'temperature' => 0.1,
+                ],
+            ]
+        );
+
+        if (!$response->successful()) {
+            return response()->json([
+                'message' => 'تعذر تحليل الصور عبر الذكاء الاصطناعي، يرجى المحاولة مرة أخرى.',
+            ], 422);
+        }
+
+        $text = (string) data_get($response->json(), 'candidates.0.content.parts.0.text', '');
+        $decoded = json_decode($text, true);
+        $doctors = is_array($decoded['doctors'] ?? null) ? $decoded['doctors'] : [];
+
+        if (empty($doctors)) {
+            return response()->json([
+                'message' => 'لم يتم العثور على جدول أطباء واضح في الصور المرفقة.',
+            ], 422);
+        }
+
+        return response()->json([
+            'message' => 'تم استخراج جدول الأطباء بنجاح! راجعه ثم اضغط حفظ.',
+            'doctors' => array_values($doctors),
+        ]);
+    }
+
     public function updateProfile(Request $request): JsonResponse
     {
         $company = $this->resolveCompany($request);

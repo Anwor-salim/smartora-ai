@@ -136,6 +136,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
         Route::get('/profile', [CompanyController::class, 'profile']);
         Route::put('/profile', [CompanyController::class, 'updateProfile']);
+        Route::post('/knowledge/extract-schedule-images', [CompanyController::class, 'extractScheduleFromImages']);
         Route::post('/account/change-password', [CompanyController::class, 'changePassword']);
         Route::post('/account/renew-request', [CompanyController::class, 'requestSubscriptionRenewal']);
         Route::get('/account/users', [CompanyController::class, 'accountUsers']);

@@ -691,24 +691,32 @@ PROMPT
             ];
         }
 
-        $response = \Illuminate\Support\Facades\Http::timeout(45)->post(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={$apiKey}",
-            [
-                'contents' => [['parts' => $parts]],
-                'generationConfig' => [
-                    'responseMimeType' => 'application/json',
-                    'temperature' => 0.1,
-                ],
-            ]
-        );
+        $response = null;
+        foreach (['gemini-2.5-flash', 'gemini-2.0-flash'] as $model) {
+            $res = \Illuminate\Support\Facades\Http::timeout(45)->post(
+                "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
+                [
+                    'contents' => [['parts' => $parts]],
+                    'generationConfig' => [
+                        'responseMimeType' => 'application/json',
+                        'temperature' => 0.1,
+                    ],
+                ]
+            );
+            if ($res->successful()) {
+                $response = $res;
+                break;
+            }
+        }
 
-        if (!$response->successful()) {
+        if (!$response || !$response->successful()) {
             return response()->json([
-                'message' => 'تعذر تحليل الصور عبر الذكاء الاصطناعي، يرجى المحاولة مرة أخرى.',
+                'message' => 'تعذر تحليل الصور عبر الذكاء الاصطناعي، يرجى التأكد من وضوح الصورة أو صلاحية مفتاح Gemini.',
             ], 422);
         }
 
         $text = (string) data_get($response->json(), 'candidates.0.content.parts.0.text', '');
+        $text = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim($text));
         $decoded = json_decode($text, true);
         $doctors = is_array($decoded['doctors'] ?? null) ? $decoded['doctors'] : [];
 

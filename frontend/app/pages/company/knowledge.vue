@@ -453,6 +453,40 @@
         </div>
 
         <form class="space-y-4" @submit.prevent="submitScheduleImages">
+          <!-- Visual Example Guide -->
+          <div class="rounded-2xl border border-sky-100 bg-sky-50/70 p-3 text-[11px] text-slate-700 space-y-2">
+            <div class="font-black text-sky-900">مثال توضيحي لشكل الجدول المدعوم:</div>
+            <div class="overflow-hidden rounded-xl border border-sky-200 bg-white">
+              <table class="w-full text-right text-[10px]">
+                <thead class="bg-sky-50 font-black text-sky-900">
+                  <tr>
+                    <th class="px-2 py-1">الطبيب</th>
+                    <th class="px-2 py-1">التخصص</th>
+                    <th class="px-2 py-1">الأيام</th>
+                    <th class="px-2 py-1">الفترة</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                  <tr>
+                    <td class="px-2 py-1 font-bold">د. سعيد وحدين</td>
+                    <td class="px-2 py-1">قلب أطفال</td>
+                    <td class="px-2 py-1">السبت - الأربعاء</td>
+                    <td class="px-2 py-1">صباحاً (8-12)</td>
+                  </tr>
+                  <tr>
+                    <td class="px-2 py-1 font-bold">د. طيب بافضل</td>
+                    <td class="px-2 py-1">قلب كبار</td>
+                    <td class="px-2 py-1">الأحد - الثلاثاء</td>
+                    <td class="px-2 py-1">مساءً (4-8)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="text-[10px] text-slate-600">
+              • يدعم الصور الواضحة (جداول إكسل، بروشور العيادة، أو قائمة مكتوبة بالعربية/الإنجليزية).
+            </p>
+          </div>
+
           <div>
             <label class="mb-1.5 block text-xs font-extrabold text-slate-700">صور جدول الدوام *</label>
             <input

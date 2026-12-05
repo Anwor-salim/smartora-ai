@@ -996,7 +996,7 @@ PROMPT
         $currency = (string) ($depositCfg['currency'] ?? 'SAR');
 
         $doctorFees = [];
-        foreach ((array) ($bookingCfg['doctor_schedule']['doctors'] ?? []) as $doc) {
+        foreach ((array) ($bookingCfg['schedule']['doctors'] ?? []) as $doc) {
             $dName = trim((string) ($doc['name'] ?? ''));
             if ($dName !== '' && isset($doc['entry_fee']) && is_numeric($doc['entry_fee'])) {
                 $doctorFees[$dName] = (float) $doc['entry_fee'];

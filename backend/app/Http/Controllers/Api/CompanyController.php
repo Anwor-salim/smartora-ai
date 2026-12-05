@@ -995,6 +995,14 @@ PROMPT
         $depositAmount = (float) ($depositCfg['amount'] ?? 0);
         $currency = (string) ($depositCfg['currency'] ?? 'SAR');
 
+        $doctorFees = [];
+        foreach ((array) ($bookingCfg['doctor_schedule']['doctors'] ?? []) as $doc) {
+            $dName = trim((string) ($doc['name'] ?? ''));
+            if ($dName !== '' && isset($doc['entry_fee']) && is_numeric($doc['entry_fee'])) {
+                $doctorFees[$dName] = (float) $doc['entry_fee'];
+            }
+        }
+
         $query = \App\Models\Appointment::where('company_id', $company->id)
             ->whereIn('status', ['confirmed', 'approved', 'completed'])
             ->orderByDesc('appointment_date')
@@ -1020,8 +1028,9 @@ PROMPT
             }
         }
 
-        $items = $query->limit(150)->get()->map(static function (\App\Models\Appointment $a) use ($depositEnabled, $depositAmount, $currency) {
+        $items = $query->limit(150)->get()->map(static function (\App\Models\Appointment $a) use ($depositEnabled, $depositAmount, $currency, $doctorFees) {
             $depositPaid = ($a->deposit_status === 'approved') ? $depositAmount : 0;
+            $defaultFee = $doctorFees[trim((string) $a->doctor_name)] ?? null;
             return [
                 'id' => $a->id,
                 'booking_code' => $a->booking_code,
@@ -1036,7 +1045,7 @@ PROMPT
                 'deposit_status' => $a->deposit_status,
                 'deposit_reference' => $a->deposit_reference,
                 'deposit_paid_amount' => $depositPaid,
-                'entry_fee_amount' => $a->entry_fee_amount !== null ? (float) $a->entry_fee_amount : null,
+                'entry_fee_amount' => $a->entry_fee_amount !== null ? (float) $a->entry_fee_amount : $defaultFee,
                 'entry_paid_amount' => $a->entry_paid_amount !== null ? (float) $a->entry_paid_amount : null,
                 'entry_payment_status' => $a->entry_payment_status ?: 'unpaid',
                 'entry_paid_at' => $a->entry_paid_at,

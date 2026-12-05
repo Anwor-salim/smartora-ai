@@ -167,6 +167,14 @@
                 placeholder="التخصص / العيادة (مثال: قلب / أطفال)"
                 class="w-48 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none sm:text-sm"
               />
+              <input
+                v-model.number="doc.entry_fee"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="رسوم الدخولية"
+                class="w-32 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-emerald-700 focus:border-[#10B981] focus:outline-none sm:text-sm"
+              />
               <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-extrabold text-slate-600">
                 <input v-model="doc.active" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
                 <span>نشط</span>

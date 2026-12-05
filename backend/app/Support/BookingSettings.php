@@ -492,6 +492,7 @@ class BookingSettings
                 'id' => $id,
                 'name' => $name,
                 'specialty' => mb_substr(trim((string) ($doc['specialty'] ?? '')), 0, 120),
+                'entry_fee' => isset($doc['entry_fee']) && $doc['entry_fee'] !== '' && is_numeric($doc['entry_fee']) ? max(0, (float) $doc['entry_fee']) : null,
                 'active' => array_key_exists('active', $doc) ? (bool) $doc['active'] : true,
                 'registration_window' => self::sanitizeDoctorRegistrationWindow(
                     is_array($doc['registration_window'] ?? null) ? $doc['registration_window'] : null

@@ -161,6 +161,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/appointments/sync-sheets', [CompanyController::class, 'syncAppointmentSheets']);
         Route::get('/entry-vouchers', [CompanyController::class, 'entryVouchers']);
         Route::post('/entry-vouchers/{id}/pay', [CompanyController::class, 'payEntryVoucher']);
+        Route::get('/cashbox', [CompanyController::class, 'cashbox']);
+        Route::post('/cashbox/transactions', [CompanyController::class, 'createCashboxTransaction']);
 
         Route::get('/booking-settings', [CompanyController::class, 'bookingSettings']);
         Route::put('/booking-settings', [CompanyController::class, 'updateBookingSettings']);

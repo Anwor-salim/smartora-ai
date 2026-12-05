@@ -520,6 +520,9 @@ class CompanyController extends Controller
         if ($company->hasModule('appointments')) {
             $modules[] = ['key' => 'appointments', 'label' => 'الحجوزات والمواعيد', 'icon' => 'appointments'];
         }
+        if ($company->hasModule('cashbox')) {
+            $modules[] = ['key' => 'cashbox', 'label' => 'الصندوق والمحاسبة', 'icon' => 'cashbox'];
+        }
         if ($company->hasModule('orders')) {
             $modules[] = ['key' => 'orders', 'label' => 'إدارة الطلبات', 'icon' => 'orders'];
         }
@@ -1099,6 +1102,25 @@ PROMPT
         $appt->entry_paid_at = now();
         $appt->save();
 
+        if ($paid > 0) {
+            $bookingCfg = \App\Support\BookingSettings::forCompany($company);
+            $currency = (string) ($bookingCfg['deposit']['currency'] ?? 'SAR');
+            $receiver = $request->user();
+            \App\Models\CashboxTransaction::create([
+                'company_id' => $company->id,
+                'appointment_id' => $appt->id,
+                'user_id' => $receiver?->id,
+                'received_by_name' => $receiver?->name ?? 'النظام',
+                'type' => 'in',
+                'category' => 'entry_voucher',
+                'amount' => $paid,
+                'currency' => $currency,
+                'reference' => $appt->entry_voucher_number,
+                'notes' => "دفع دخولية موعد #{$appt->booking_code} - {$appt->customer_name}" . ($appt->doctor_name ? " ({$appt->doctor_name})" : ''),
+                'occurred_at' => now(),
+            ]);
+        }
+
         return response()->json([
             'message' => 'تم تأكيد الدفع وإصدار سند الدخولية بنجاح.',
             'voucher' => [
@@ -1118,6 +1140,131 @@ PROMPT
                 'entry_voucher_number' => $appt->entry_voucher_number,
             ],
         ]);
+    }
+
+    /**
+     * Cashbox summary, per-user breakdown, and transactions list.
+     */
+    public function cashbox(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+        if ($resp = $this->ensureModule($company, 'cashbox')) {
+            return $resp;
+        }
+
+        $bookingCfg = \App\Support\BookingSettings::forCompany($company);
+        $currency = (string) ($bookingCfg['deposit']['currency'] ?? 'SAR');
+
+        $baseQuery = \App\Models\CashboxTransaction::where('company_id', $company->id);
+
+        if ($dateFrom = trim((string) $request->query('date_from', ''))) {
+            $baseQuery->whereDate('occurred_at', '>=', $dateFrom);
+        }
+        if ($dateTo = trim((string) $request->query('date_to', ''))) {
+            $baseQuery->whereDate('occurred_at', '<=', $dateTo);
+        }
+        if ($userId = $request->query('user_id')) {
+            $baseQuery->where('user_id', (int) $userId);
+        }
+        if ($type = trim((string) $request->query('type', ''))) {
+            if (in_array($type, ['in', 'out'], true)) {
+                $baseQuery->where('type', $type);
+            }
+        }
+        if ($search = trim((string) $request->query('search', ''))) {
+            $baseQuery->where(function ($q) use ($search) {
+                $q->where('reference', 'like', "%{$search}%")
+                    ->orWhere('notes', 'like', "%{$search}%")
+                    ->orWhere('received_by_name', 'like', "%{$search}%");
+            });
+        }
+
+        $allMatching = (clone $baseQuery)->orderByDesc('occurred_at')->orderByDesc('id')->limit(300)->get();
+
+        $totalIn = (float) $allMatching->where('type', 'in')->sum('amount');
+        $totalOut = (float) $allMatching->where('type', 'out')->sum('amount');
+        $todayStr = now()->toDateString();
+        $todayIn = (float) $allMatching->filter(fn ($t) => $t->type === 'in' && $t->occurred_at?->toDateString() === $todayStr)->sum('amount');
+
+        $byUser = $allMatching
+            ->groupBy(fn ($t) => (string) ($t->user_id ?? '0'))
+            ->map(function ($group) {
+                $first = $group->first();
+                $inSum = (float) $group->where('type', 'in')->sum('amount');
+                $outSum = (float) $group->where('type', 'out')->sum('amount');
+                return [
+                    'user_id' => $first->user_id,
+                    'received_by_name' => $first->received_by_name ?: 'غير محدد',
+                    'total_in' => $inSum,
+                    'total_out' => $outSum,
+                    'net' => $inSum - $outSum,
+                    'count' => $group->count(),
+                ];
+            })
+            ->values();
+
+        $users = \App\Models\User::where('company_id', $company->id)
+            ->orderBy('name')
+            ->get(['id', 'name', 'email']);
+
+        return response()->json([
+            'summary' => [
+                'total_in' => $totalIn,
+                'total_out' => $totalOut,
+                'net_balance' => $totalIn - $totalOut,
+                'today_in' => $todayIn,
+                'currency' => $currency,
+            ],
+            'by_user' => $byUser,
+            'transactions' => $allMatching,
+            'users' => $users,
+        ]);
+    }
+
+    /**
+     * Record a manual cashbox transaction (income or expense).
+     */
+    public function createCashboxTransaction(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+        if ($resp = $this->ensureModule($company, 'cashbox')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'type' => 'required|in:in,out',
+            'amount' => 'required|numeric|min:0.01',
+            'reference' => 'nullable|string|max:80',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $bookingCfg = \App\Support\BookingSettings::forCompany($company);
+        $currency = (string) ($bookingCfg['deposit']['currency'] ?? 'SAR');
+        $receiver = $request->user();
+
+        $tx = \App\Models\CashboxTransaction::create([
+            'company_id' => $company->id,
+            'user_id' => $receiver?->id,
+            'received_by_name' => $receiver?->name ?? 'النظام',
+            'type' => $validated['type'],
+            'category' => $validated['type'] === 'out' ? 'expense' : 'manual',
+            'amount' => (float) $validated['amount'],
+            'currency' => $currency,
+            'reference' => !empty($validated['reference']) ? trim($validated['reference']) : ('CSH-' . strtoupper(\Illuminate\Support\Str::random(6))),
+            'notes' => !empty($validated['notes']) ? trim($validated['notes']) : null,
+            'occurred_at' => now(),
+        ]);
+
+        return response()->json([
+            'message' => 'تم تسجيل الحركة في الصندوق بنجاح.',
+            'transaction' => $tx,
+        ], 201);
     }
 
     /**

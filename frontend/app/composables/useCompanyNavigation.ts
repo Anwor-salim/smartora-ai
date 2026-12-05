@@ -20,6 +20,7 @@ import {
   Star,
   Stethoscope,
   Users,
+  Wallet,
 } from 'lucide-vue-next'
 
 export interface CompanyNavItem {
@@ -184,6 +185,7 @@ export const useCompanyNavigation = (pendingAppointmentsCount: Ref<number>) => {
           permissionKey: 'appointments',
         },
         { to: '/company/entry-vouchers', label: 'سندات الدخول', icon: Receipt, exact: false, module: 'entry_vouchers', permissionKey: 'appointments' },
+        { to: '/company/cashbox', label: 'الصندوق', icon: Wallet, exact: false, module: 'cashbox', permissionKey: 'cashbox' },
         { to: '/company/complaints', label: t('complaints'), icon: MessageSquareWarning, exact: false, module: 'complaints', permissionKey: 'complaints' },
         { to: '/company/leads', label: 'الاستفسارات والعملاء', icon: Users, exact: false, module: 'leads', permissionKey: 'leads' },
       ],

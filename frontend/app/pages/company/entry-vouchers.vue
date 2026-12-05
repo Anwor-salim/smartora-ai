@@ -437,11 +437,6 @@ function printVoucher() {
 }
 
 onMounted(async () => {
-  if (!hasModule('entry_vouchers')) {
-    toast.warning('ميزة سندات الدخول غير مفعّلة لمنشأتك')
-    await navigateTo('/company/addons')
-    return
-  }
   await loadVouchers()
 })
 </script>

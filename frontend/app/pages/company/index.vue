@@ -1,19 +1,27 @@
 <template>
   <div class="space-y-6">
-    <!-- Top Page Header (وقت اللزوم style) -->
+    <!-- Top Page Header -->
     <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
       <div>
-        <h1 class="text-2xl font-black text-[#181A1F] sm:text-[28px]">لوحة التحكم</h1>
+        <h1 class="text-2xl font-extrabold tracking-tight text-[#181A1F] sm:text-[26px]">لوحة التحكم</h1>
         <p class="mt-1 text-xs font-medium text-slate-500 sm:text-sm">
-          إحصائيات وتحليلات أداء منشأتك في الرد الآلي، المحادثات، الحجوزات، وقنوات التواصل المتصلة.
+          ملخص الأداء اليومي للحجوزات والمحادثات والقنوات المتصلة.
         </p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2.5">
         <NuxtLink
-          v-if="hasModule('appointments')"
+          v-if="isStadium"
+          to="/company/stadiums"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#059669] sm:text-sm"
+        >
+          <CalendarCheck class="h-4 w-4" />
+          <span>إدارة الملاعب</span>
+        </NuxtLink>
+        <NuxtLink
+          v-else-if="hasModule('appointments')"
           to="/company/appointments"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#059669] sm:text-sm"
         >
           <CalendarCheck class="h-4 w-4" />
           <span>الحجوزات</span>
@@ -21,7 +29,7 @@
         <NuxtLink
           v-else-if="hasModule('orders')"
           to="/company/orders"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#059669] sm:text-sm"
         >
           <ShoppingBag class="h-4 w-4" />
           <span>الطلبات</span>
@@ -29,7 +37,7 @@
         <NuxtLink
           v-else
           to="/company/addons"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] sm:text-sm"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#059669] sm:text-sm"
         >
           <Sparkles class="h-4 w-4" />
           <span>الإضافات والمميزات</span>
@@ -37,15 +45,15 @@
 
         <NuxtLink
           to="/company/settings"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#1F2227] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#2A2E35] sm:text-sm"
+          class="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:text-sm"
         >
-          <Building2 class="h-4 w-4" />
+          <Building2 class="h-4 w-4 text-slate-500" />
           <span>بيانات المنشأة</span>
         </NuxtLink>
 
         <select
           v-model="range"
-          class="rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none sm:text-sm"
+          class="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 focus:border-[#10B981] focus:outline-none sm:text-sm"
           @change="loadDashboard"
         >
           <option value="all">كل الأوقات (الافتراضي)</option>
@@ -58,25 +66,40 @@
 
     <!-- Loading Skeleton -->
     <div v-if="loading && !data" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      <div v-for="n in 6" :key="n" class="h-28 animate-pulse rounded-2xl border border-gray-100 bg-white"></div>
+      <div v-for="n in 6" :key="n" class="h-28 animate-pulse rounded-2xl border border-slate-200/80 bg-white"></div>
     </div>
 
     <template v-else-if="data">
       <!-- Row 1: Primary KPI Cards (adaptive by active modules) -->
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <UiKpiCard
-          v-if="hasModule('appointments')"
+          v-if="isStadium"
+          label="إجمالي حجوزات الملاعب"
+          :value="data.kpis.total_appointments"
+          unit="حجز"
+          tone="emerald"
+          to="/company/stadiums"
+          :dots="[
+            { label: `${data.kpis.approved_appointments} مؤكد`, color: '#10B981' },
+            { label: `${data.kpis.pending_appointments} قيد المراجعة`, color: '#D97706' }
+          ]"
+        >
+          <template #icon><CalendarCheck class="h-5 w-5" /></template>
+        </UiKpiCard>
+
+        <UiKpiCard
+          v-else-if="hasModule('appointments')"
           label="إجمالي الحجوزات"
           :value="data.kpis.total_appointments"
           unit="حجز"
-          tone="amber"
+          tone="emerald"
           to="/company/appointments"
           :dots="[
             { label: `${data.kpis.approved_appointments} مؤكد`, color: '#10B981' },
-            { label: `${data.kpis.pending_appointments} قيد المراجعة`, color: '#F59E0B' }
+            { label: `${data.kpis.pending_appointments} قيد المراجعة`, color: '#D97706' }
           ]"
         >
-          <template #icon><CalendarCheck class="h-6 w-6" /></template>
+          <template #icon><CalendarCheck class="h-5 w-5" /></template>
         </UiKpiCard>
 
         <UiKpiCard
@@ -87,10 +110,10 @@
           tone="emerald"
           to="/company/orders"
           :dots="[
-            { label: `${data.kpis.new_orders ?? 0} طلب جديد`, color: '#F59E0B' }
+            { label: `${data.kpis.new_orders ?? 0} طلب جديد`, color: '#D97706' }
           ]"
         >
-          <template #icon><ShoppingBag class="h-6 w-6" /></template>
+          <template #icon><ShoppingBag class="h-5 w-5" /></template>
         </UiKpiCard>
 
         <UiKpiCard
@@ -98,13 +121,13 @@
           label="الشكاوى والتذاكر"
           :value="data.kpis.total_complaints ?? 0"
           unit="تذكرة"
-          tone="rose"
+          tone="slate"
           to="/company/complaints"
           :dots="[
-            { label: `${data.kpis.open_complaints ?? 0} مفتوحة/قيد المعالجة`, color: '#F43F5E' }
+            { label: `${data.kpis.open_complaints ?? 0} مفتوحة/قيد المعالجة`, color: '#E11D48' }
           ]"
         >
-          <template #icon><MessageSquareWarning class="h-6 w-6" /></template>
+          <template #icon><MessageSquareWarning class="h-5 w-5" /></template>
         </UiKpiCard>
 
         <UiKpiCard
@@ -112,13 +135,13 @@
           label="العملاء المحتملون"
           :value="data.kpis.total_leads ?? 0"
           unit="فرصة"
-          tone="indigo"
+          tone="slate"
           to="/company/leads"
           :dots="[
-            { label: `${data.kpis.new_leads ?? 0} جديد`, color: '#6366F1' }
+            { label: `${data.kpis.new_leads ?? 0} جديد`, color: '#10B981' }
           ]"
         >
-          <template #icon><UserPlus class="h-6 w-6" /></template>
+          <template #icon><UserPlus class="h-5 w-5" /></template>
         </UiKpiCard>
 
         <UiKpiCard
@@ -126,38 +149,38 @@
           label="أصناف الكتالوج والأسعار"
           :value="data.kpis.catalog_items_count ?? 0"
           unit="صنف"
-          tone="emerald"
+          tone="slate"
           to="/company/catalog"
           subtext="متاح للرد وحساب الطلبات تلقائياً"
         >
-          <template #icon><Package class="h-6 w-6" /></template>
+          <template #icon><Package class="h-5 w-5" /></template>
         </UiKpiCard>
 
         <UiKpiCard
           v-if="hasModule('feedback')"
           label="متوسط تقييم العملاء"
           :value="`${data.kpis.feedback_avg_rating ?? 0} / 5`"
-          tone="amber"
+          tone="slate"
           to="/company/feedback"
           :dots="[
             { label: `${data.kpis.feedback_total_count ?? 0} تقييم`, color: '#10B981' },
-            { label: `${data.kpis.feedback_alerts_count ?? 0} تنبيه منخفض`, color: '#EF4444' }
+            { label: `${data.kpis.feedback_alerts_count ?? 0} تنبيه منخفض`, color: '#E11D48' }
           ]"
         >
-          <template #icon><Star class="h-6 w-6" /></template>
+          <template #icon><Star class="h-5 w-5" /></template>
         </UiKpiCard>
 
         <UiKpiCard
           label="إجمالي محادثات العملاء"
           :value="data.kpis.total_conversations"
           unit="محادثة"
-          tone="sky"
+          tone="slate"
           to="/company/conversations"
           :dots="[
-            { label: `${data.kpis.today_conversations} محادثة اليوم`, color: '#0EA5E9' }
+            { label: `${data.kpis.today_conversations} محادثة اليوم`, color: '#10B981' }
           ]"
         >
-          <template #icon><MessageSquare class="h-6 w-6" /></template>
+          <template #icon><MessageSquare class="h-5 w-5" /></template>
         </UiKpiCard>
 
         <UiKpiCard
@@ -167,7 +190,7 @@
           to="/company/settings"
           :subtext="data.company.days_remaining !== null ? `${data.company.plan_label} · متبقي ${data.company.days_remaining} يوم` : data.company.plan_label"
         >
-          <template #icon><BadgeCheck class="h-6 w-6" /></template>
+          <template #icon><BadgeCheck class="h-5 w-5" /></template>
         </UiKpiCard>
       </div>
 
@@ -176,12 +199,12 @@
         <UiKpiCard
           label="القنوات المتصلة"
           :value="`${data.kpis.connected_channels} / 3`"
-          tone="sky"
+          tone="slate"
           to="/company/channels/whatsapp"
           :dots="[
             { label: 'واتساب', color: data.kpis.channels.whatsapp ? '#10B981' : '#CBD5E1' },
-            { label: 'انستقرام', color: data.kpis.channels.instagram ? '#EC4899' : '#CBD5E1' },
-            { label: 'ماسنجر', color: data.kpis.channels.messenger ? '#0EA5E9' : '#CBD5E1' }
+            { label: 'انستقرام', color: data.kpis.channels.instagram ? '#10B981' : '#CBD5E1' },
+            { label: 'ماسنجر', color: data.kpis.channels.messenger ? '#10B981' : '#CBD5E1' }
           ]"
         >
           <template #icon><Wifi class="h-5 w-5" /></template>
@@ -191,7 +214,7 @@
           label="قاعدة المعرفة والملفات"
           :value="data.kpis.ready_documents"
           unit="ملف"
-          tone="indigo"
+          tone="slate"
           to="/company/knowledge"
           :subtext="`${data.kpis.total_items} صنف ومعلومة مستخرجة`"
         >
@@ -202,10 +225,10 @@
           label="الرد الآلي النشط"
           :value="data.kpis.active_ai_conversations"
           unit="محادثة"
-          tone="teal"
+          tone="slate"
           to="/company/conversations"
           :dots="[
-            { label: `${data.kpis.paused_ai_conversations} متوقف يدوياً`, color: '#94A3B8' }
+            { label: `${data.kpis.paused_ai_conversations} متوقف يدوياً`, color: '#64748B' }
           ]"
         >
           <template #icon><Bot class="h-5 w-5" /></template>
@@ -226,14 +249,14 @@
       <!-- Onboarding Progress (if not 100%) -->
       <div
         v-if="data.onboarding && !data.onboarding.is_fully_onboarded"
-        class="rounded-2xl border border-emerald-200/70 bg-white p-5"
+        class="rounded-2xl border border-slate-200/80 bg-white p-5"
       >
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 class="text-sm font-extrabold text-[#181A1F]">خطوات تفعيل المنشأة ({{ data.onboarding.percentage }}%)</h3>
+            <h3 class="tabular-nums text-sm font-bold text-[#181A1F]">خطوات تفعيل المنشأة ({{ data.onboarding.percentage }}%)</h3>
             <p class="text-xs text-slate-500">أكمل الخطوات المتبقية لتفعيل الرد الآلي بكامل كفاءته.</p>
           </div>
-          <div class="h-2.5 w-44 overflow-hidden rounded-full bg-slate-100">
+          <div class="h-2 w-44 overflow-hidden rounded-full bg-slate-100">
             <div class="h-full rounded-full bg-[#10B981] transition-all" :style="{ width: `${data.onboarding.percentage}%` }"></div>
           </div>
         </div>
@@ -242,31 +265,25 @@
             v-for="(step, key) in data.onboarding.steps"
             :key="key"
             :to="mapOnboardingUrl(step.url)"
-            class="flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs font-bold transition"
+            class="flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors"
             :class="step.completed
-              ? 'border-emerald-100 bg-emerald-50/60 text-emerald-700'
-              : 'border-gray-200 bg-slate-50/70 text-slate-700 hover:border-[#10B981]'"
+              ? 'border-emerald-200/80 bg-emerald-50/50 text-emerald-700'
+              : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:border-[#10B981]'"
           >
             <CheckCircle2 v-if="step.completed" class="h-4 w-4 shrink-0 text-emerald-600" />
-            <Circle v-else class="h-4 w-4 shrink-0 text-emerald-500" />
+            <Circle v-else class="h-4 w-4 shrink-0 text-slate-400" />
             <span class="truncate">{{ step.title }}</span>
           </NuxtLink>
         </div>
       </div>
 
-      <!-- Analytics Row: 2 Cards Side by Side (matching reference) -->
+      <!-- Analytics Row: 2 Cards Side by Side -->
       <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <!-- Right Card: Horizontal Bar Chart -->
-        <div class="rounded-2xl border border-gray-100 bg-white p-6">
-          <div class="mb-6 flex items-center justify-between">
-            <div>
-              <span class="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-600">
-                <span class="h-1.5 w-1.5 rounded-full bg-[#10B981]"></span>
-                توزيع القنوات
-              </span>
-              <h3 class="mt-0.5 text-base font-black text-[#181A1F]">نشاط القنوات وتوزيع المحادثات</h3>
-            </div>
-            <NuxtLink to="/company/conversations" class="text-xs font-bold text-slate-500 hover:text-[#181A1F]">
+        <div class="rounded-2xl border border-slate-200/80 bg-white p-6">
+          <div class="mb-6 flex items-center justify-between border-b border-slate-100 pb-3">
+            <h3 class="text-sm font-bold text-[#181A1F]">نشاط القنوات وتوزيع المحادثات</h3>
+            <NuxtLink to="/company/conversations" class="text-xs font-semibold text-slate-500 hover:text-[#181A1F]">
               عرض الكل ←
             </NuxtLink>
           </div>
@@ -275,17 +292,11 @@
         </div>
 
         <!-- Left Card: Segmented Tabs + Donut Breakdown -->
-        <div class="rounded-2xl border border-gray-100 bg-white p-6">
-          <div class="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3">
-            <div>
-              <span class="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-600">
-                <span class="h-1.5 w-1.5 rounded-full bg-[#10B981]"></span>
-                التقرير التشغيلي
-              </span>
-              <h3 class="mt-0.5 text-base font-black text-[#181A1F]">تحليل الحجوزات والمحادثات</h3>
-            </div>
+        <div class="rounded-2xl border border-slate-200/80 bg-white p-6">
+          <div class="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <h3 class="text-sm font-bold text-[#181A1F]">تحليل الحجوزات والمحادثات</h3>
 
-            <div class="flex items-center gap-4 text-xs font-bold">
+            <div class="flex items-center gap-4 text-xs font-semibold">
               <button
                 type="button"
                 class="border-b-2 pb-1.5 transition"
@@ -329,25 +340,25 @@
       <!-- Recent Activity Row -->
       <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <!-- Recent Appointments -->
-        <div class="rounded-2xl border border-gray-100 bg-white p-5">
+        <div class="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div class="mb-4 flex items-center justify-between">
-            <h3 class="text-sm font-black text-[#181A1F]">أحدث طلبات الحجز</h3>
-            <NuxtLink to="/company/appointments" class="text-xs font-bold text-emerald-600 hover:underline">
-              إدارة الحجوزات
+            <h3 class="text-sm font-bold text-[#181A1F]">أحدث طلبات الحجز</h3>
+            <NuxtLink :to="isStadium ? '/company/stadiums' : '/company/appointments'" class="text-xs font-semibold text-emerald-600 hover:underline">
+              {{ isStadium ? 'إدارة الملاعب' : 'إدارة الحجوزات' }}
             </NuxtLink>
           </div>
           <div v-if="!data.recent_appointments.length" class="py-8 text-center text-xs text-slate-400">
             لا توجد حجوزات مسجلة حتى الآن.
           </div>
-          <div v-else class="divide-y divide-gray-100">
+          <div v-else class="divide-y divide-slate-100">
             <div v-for="a in data.recent_appointments" :key="a.id" class="flex items-center justify-between gap-3 py-3">
               <div class="min-w-0">
                 <p class="truncate text-sm font-bold text-[#181A1F]">
                   {{ a.customer_name || a.customer_phone }}
-                  <span class="mx-1 text-xs font-semibold text-slate-400">({{ a.booking_code }})</span>
+                  <span class="mx-1 tabular-nums text-xs font-medium text-slate-400">({{ a.booking_code }})</span>
                 </p>
-                <p class="text-xs text-slate-500">
-                  {{ a.appointment_date }} {{ a.appointment_time ? `· ${a.appointment_time}` : '' }} · الدور #{{ a.queue_number }}
+                <p class="tabular-nums text-xs text-slate-500">
+                  {{ a.appointment_date }} {{ a.appointment_time ? `· ${a.appointment_time}` : '' }}<template v-if="a.queue_number"> · الدور #{{ a.queue_number }}</template>
                 </p>
               </div>
               <UiStatusBadge :label="a.status_label" :tone="appointmentTone(a.status)" />
@@ -356,22 +367,22 @@
         </div>
 
         <!-- Recent Conversations -->
-        <div class="rounded-2xl border border-gray-100 bg-white p-5">
+        <div class="rounded-2xl border border-slate-200/80 bg-white p-5">
           <div class="mb-4 flex items-center justify-between">
-            <h3 class="text-sm font-black text-[#181A1F]">أحدث محادثات العملاء</h3>
-            <NuxtLink to="/company/conversations" class="text-xs font-bold text-emerald-600 hover:underline">
+            <h3 class="text-sm font-bold text-[#181A1F]">أحدث محادثات العملاء</h3>
+            <NuxtLink to="/company/conversations" class="text-xs font-semibold text-emerald-600 hover:underline">
               عرض المحادثات
             </NuxtLink>
           </div>
           <div v-if="!data.recent_conversations.length" class="py-8 text-center text-xs text-slate-400">
             لا توجد محادثات بعد.
           </div>
-          <div v-else class="divide-y divide-gray-100">
+          <div v-else class="divide-y divide-slate-100">
             <NuxtLink
               v-for="c in data.recent_conversations"
               :key="c.id"
               :to="`/company/conversations/${c.id}`"
-              class="flex items-center justify-between gap-3 py-3 transition hover:bg-slate-50/70 rounded-xl px-2"
+              class="flex items-center justify-between gap-3 rounded-xl px-2 py-3 transition-colors hover:bg-slate-50"
             >
               <div class="min-w-0">
                 <p class="truncate text-sm font-bold text-[#181A1F]">{{ c.customer_name || c.customer_phone }}</p>
@@ -415,8 +426,10 @@ definePageMeta({
 })
 
 const { request, extractErrorMessage } = useApi()
-const { hasModule } = useAuth()
+const { activeCompany, hasModule } = useAuth()
 const toast = useToast()
+
+const isStadium = computed(() => activeCompany.value?.industry_type === 'stadium' || hasModule('stadium_booking'))
 
 const range = ref('all')
 const loading = ref(true)

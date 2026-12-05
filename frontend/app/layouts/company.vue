@@ -18,15 +18,15 @@
       ]"
     >
       <!-- Sidebar Brand -->
-      <div class="flex h-16 items-center justify-between border-b border-white/10 px-4">
-        <NuxtLink to="/company" class="flex items-center gap-2.5 min-w-0">
-          <img src="/app-icon.svg" alt="SmartOra AI" class="h-9 w-9 shrink-0 rounded-xl shadow-sm" />
+      <div class="flex items-start justify-between border-b border-white/10 px-4 py-3.5">
+        <NuxtLink to="/company" class="flex items-start gap-2.5 min-w-0">
+          <img src="/app-icon.svg" alt="SmartOra AI" class="mt-0.5 h-9 w-9 shrink-0 rounded-xl" />
           <div class="min-w-0">
-            <p class="truncate text-sm font-black tracking-tight text-white">SmartOra AI</p>
-            <p class="truncate text-[11px] font-medium text-slate-400">
+            <p class="truncate text-sm font-extrabold text-white">SmartOra AI</p>
+            <p class="truncate text-xs font-medium text-slate-400">
               {{ activeCompany?.name || 'لوحة المنشأة' }}
             </p>
-            <span class="mt-0.5 inline-block rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+            <span class="mt-1 inline-block rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
               {{ activePackageLabel }}
             </span>
           </div>
@@ -42,9 +42,9 @@
       </div>
 
       <!-- Navigation List -->
-      <nav class="sidebar-scroll flex-1 space-y-4 overflow-y-auto px-3 py-4">
+      <nav class="sidebar-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4">
         <div v-for="group in navigationGroups" :key="group.title" class="space-y-1">
-          <div class="flex items-center gap-1.5 px-3.5 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500">
+          <div class="flex items-center gap-1.5 px-3 pb-1 text-[11px] font-bold text-slate-400">
             <component :is="group.icon" v-if="group.icon" class="h-3.5 w-3.5 shrink-0 text-emerald-400/80" />
             <span>{{ getTitle(group) }}</span>
           </div>
@@ -52,21 +52,21 @@
             v-for="item in group.items"
             :key="item.to"
             :to="item.to"
-            class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm transition duration-150"
+            class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-[13px] transition-colors duration-150"
             :class="isActiveRoute(item.to, item.exact)
-              ? 'bg-[#10B981] font-extrabold text-white shadow-sm'
+              ? 'bg-[#10B981] font-bold text-white'
               : 'font-medium text-slate-300 hover:bg-[#2A2E35] hover:text-white'"
           >
             <span class="flex items-center gap-3 min-w-0">
-              <component :is="item.icon" class="h-4.5 w-4.5 shrink-0" />
+              <component :is="item.icon" class="h-4 w-4 shrink-0" />
               <span class="truncate">{{ getTitle(item) }}</span>
             </span>
             <span
               v-if="item.badge && item.badge() > 0"
-              class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
+              class="tabular-nums rounded-full px-2 py-0.5 text-[11px] font-bold"
               :class="isActiveRoute(item.to, item.exact)
                 ? 'bg-white/20 text-white'
-                : 'bg-emerald-500/20 text-emerald-400'"
+                : 'bg-emerald-500/20 text-emerald-300'"
             >
               {{ item.badge() }}
             </span>
@@ -92,7 +92,7 @@
     <!-- Main Column -->
     <div class="flex min-w-0 flex-1 flex-col">
       <!-- White Top Header -->
-      <header class="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-gray-100 bg-white px-4 sm:px-6 lg:px-8">
+      <header class="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-slate-200/80 bg-white px-4 sm:px-6 lg:px-8">
         <!-- Mobile Menu Toggle + Active Company Pill -->
         <div class="flex items-center gap-3">
           <button

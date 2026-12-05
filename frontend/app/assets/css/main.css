@@ -8,7 +8,8 @@
   --sidebar-hover: #2A2E35;
   --canvas-bg: #F6F7F9;
   --card-bg: #FFFFFF;
-  --border-subtle: #EDF0F4;
+  --border-subtle: #E2E8F0;
+  --text-muted: #64748B;
 }
 
 @layer base {
@@ -25,6 +26,19 @@
   select:not(:disabled) {
     cursor: pointer;
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Custom subtle scrollbars */

@@ -2,19 +2,19 @@
   <component
     :is="to ? NuxtLinkComponent : 'div'"
     :to="to"
-    class="group flex items-center justify-between gap-4 rounded-2xl border border-gray-100 bg-white p-5 transition duration-200 hover:border-gray-200 hover:shadow-sm"
+    class="group flex items-center justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white p-5 transition-colors duration-150 hover:border-slate-300"
     :class="{ 'cursor-pointer': Boolean(to) }"
   >
     <div class="min-w-0 flex-1 text-start">
       <p class="truncate text-xs font-semibold text-slate-500">{{ label }}</p>
       <div class="mt-1.5 flex items-baseline gap-2">
-        <span class="text-2xl font-black tracking-tight text-[#181A1F] sm:text-[26px]">{{ value }}</span>
-        <span v-if="unit" class="text-sm font-bold text-slate-700">{{ unit }}</span>
+        <span class="tabular-nums text-2xl font-extrabold tracking-tight text-[#181A1F] sm:text-[26px]">{{ value }}</span>
+        <span v-if="unit" class="text-xs font-semibold text-slate-500">{{ unit }}</span>
       </div>
-      <div v-if="subtext || (dots && dots.length)" class="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-400">
+      <div v-if="subtext || (dots && dots.length)" class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-slate-500">
         <template v-if="dots && dots.length">
-          <span v-for="(dot, i) in dots" :key="i" class="inline-flex items-center gap-1 text-slate-500">
-            <span class="h-1.5 w-1.5 rounded-full" :style="{ backgroundColor: dot.color }"></span>
+          <span v-for="(dot, i) in dots" :key="i" class="inline-flex items-center gap-1.5 tabular-nums text-slate-600">
+            <span class="h-1.5 w-1.5 shrink-0 rounded-full" :style="{ backgroundColor: dot.color }"></span>
             <span>{{ dot.label }}</span>
           </span>
         </template>
@@ -23,7 +23,7 @@
     </div>
 
     <div
-      class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl transition duration-200 group-hover:scale-105"
+      class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors duration-150"
       :class="iconBoxClass"
     >
       <slot name="icon" />
@@ -46,26 +46,14 @@ const props = withDefaults(defineProps<{
   unit: '',
   subtext: '',
   dots: () => [],
-  tone: 'emerald',
+  tone: 'slate',
   to: '',
 })
 
 const iconBoxClass = computed(() => {
-  switch (props.tone) {
-    case 'sky':
-      return 'bg-sky-50 text-sky-600'
-    case 'emerald':
-      return 'bg-emerald-50 text-emerald-600'
-    case 'indigo':
-      return 'bg-indigo-50 text-indigo-600'
-    case 'teal':
-      return 'bg-teal-50 text-teal-600'
-    case 'rose':
-      return 'bg-rose-50 text-rose-600'
-    case 'slate':
-      return 'bg-slate-100 text-slate-600'
-    default:
-      return 'bg-amber-50 text-amber-600'
+  if (props.tone === 'emerald') {
+    return 'border-emerald-200/80 bg-emerald-50/80 text-emerald-700 group-hover:bg-emerald-100/70'
   }
+  return 'border-slate-200/70 bg-slate-50 text-slate-600 group-hover:border-emerald-200 group-hover:bg-emerald-50/60 group-hover:text-emerald-700'
 })
 </script>

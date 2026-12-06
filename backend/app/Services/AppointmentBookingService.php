@@ -1067,6 +1067,7 @@ class AppointmentBookingService
                     return [
                         'ok' => false,
                         'reason' => 'doctor_slot_full',
+                        'message' => "تم اكتمال عدد الحجوزات عند الدكتور {$doctorName} في هذا الموعد.",
                         'requested_date' => $targetDate,
                         'doctor_name' => $doctorName,
                         'shift' => $shift,

@@ -117,6 +117,8 @@ class AutomationService
      */
     public function processDueReminders(?Company $onlyCompany = null): array
     {
+        $this->processExpiredAndPendingAppointments($onlyCompany);
+
         $counts = [
             'reminders_24h' => 0,
             'reminders_2h' => 0,
@@ -282,6 +284,67 @@ class AutomationService
         }
 
         return $counts;
+    }
+
+    /**
+     * Auto-complete past-date approved appointments and auto-cancel pending appointments after 23h
+     * (before Meta's 24h messaging window expires) with a customer notification.
+     */
+    public function processExpiredAndPendingAppointments(?Company $onlyCompany = null): array
+    {
+        $stats = ['completed_past' => 0, 'cancelled_pending_24h' => 0];
+
+        $companies = $onlyCompany
+            ? collect([$onlyCompany])
+            : Company::where('status', 'active')->get();
+
+        foreach ($companies as $company) {
+            $tz = (string) ($company->timezone ?: 'Asia/Riyadh');
+            $today = Carbon::now($tz)->toDateString();
+
+            // 1. Past-date approved appointments -> completed
+            $stats['completed_past'] += Appointment::where('company_id', $company->id)
+                ->where('status', 'approved')
+                ->whereDate('appointment_date', '<', $today)
+                ->update(['status' => 'completed']);
+
+            // 2. Past-date pending appointments -> cancelled
+            Appointment::where('company_id', $company->id)
+                ->where('status', 'pending')
+                ->whereDate('appointment_date', '<', $today)
+                ->update([
+                    'status' => 'cancelled',
+                    'rejection_reason' => 'انتهى تاريخ الموعد دون مراجعة',
+                ]);
+
+            // 3. Pending appointments >= 23 hours old -> cancel & notify within Meta 24h window
+            $cutoff = now()->subHours(23);
+            $stalePending = Appointment::where('company_id', $company->id)
+                ->where('status', 'pending')
+                ->where('created_at', '<=', $cutoff)
+                ->get();
+
+            foreach ($stalePending as $appt) {
+                $appt->status = 'cancelled';
+                $appt->rejection_reason = 'انتهت مهلة المراجعة (24 ساعة) دون تأكيد';
+                $appt->save();
+                $stats['cancelled_pending_24h']++;
+
+                if (!empty($appt->customer_phone)) {
+                    $msg = "نعتذر منك، لم تتم مراجعة وتأكيد موعدك (#{$appt->booking_code}) خلال 24 ساعة فتم إلغاؤه تلقائياً. يمكنك إعادة الحجز في أي وقت.";
+                    try {
+                        $this->whatsApp->sendTextMessage($company, $appt->customer_phone, $msg);
+                    } catch (\Throwable $e) {
+                        \Illuminate\Support\Facades\Log::warning('Failed to send 24h auto-cancel notice', [
+                            'appointment_id' => $appt->id,
+                            'error' => $e->getMessage(),
+                        ]);
+                    }
+                }
+            }
+        }
+
+        return $stats;
     }
 
     protected function formatReminderMessage(

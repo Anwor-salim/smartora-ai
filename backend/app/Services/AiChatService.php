@@ -593,6 +593,72 @@ class AiChatService
             ];
         }
 
+        // Step-by-step booking modification: ask for booking code first, verify active & non-expired, show details, then ask what to edit
+        $hasAwaitingModifyCode = !empty($contextData['booking_modify_awaiting_code']);
+        $hasExplicitBookingCode = (bool) preg_match('/\b(BK-[A-Z0-9-]+)\b/i', $rawTrim, $codeMatches);
+
+        if ($hasAwaitingModifyCode) {
+            if (preg_match('/^(لا|تراجع|الغاء|إلغاء|خلاص|cancel|no)$/ui', $normMsg)) {
+                unset($contextData['booking_modify_awaiting_code']);
+                $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
+                return [
+                    'reply' => 'حسناً، تم إلغاء طلب التعديل.',
+                    'conversation_state' => 'browsing',
+                    'intent' => 'booking_modify_cancelled',
+                ];
+            }
+
+            $lookupCode = $hasExplicitBookingCode ? strtoupper($codeMatches[1]) : strtoupper(trim($rawTrim));
+            $todayStr = Carbon::now($tz)->toDateString();
+            $foundAppt = \App\Models\Appointment::where('company_id', $company->id)
+                ->where('booking_code', $lookupCode)
+                ->whereIn('status', \App\Models\Appointment::ACTIVE_STATUSES)
+                ->whereDate('appointment_date', '>=', $todayStr)
+                ->first();
+
+            if (!$foundAppt) {
+                return [
+                    'reply' => 'لم يتم العثور على حجز نشط بهذا الرقم، أو أن موعد الحجز قد انتهى بالفعل. يرجى التأكد من رقم الحجز وإرساله مرة أخرى (أو أرسل «إلغاء» للتراجع).',
+                    'conversation_state' => 'booking',
+                    'intent' => 'booking_modify_code_not_found',
+                ];
+            }
+
+            unset($contextData['booking_modify_awaiting_code']);
+            $contextData['booking_modify'] = ['appointment_id' => $foundAppt->id];
+            $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
+            return [
+                'reply' => "📋 **بيانات موعدك الحالي:**\n"
+                    . implode("\n", $this->formatAppointmentDetailsLines($foundAppt, $bookingService))
+                    . "\n\nما الذي ترغب بتعديله بالضبط؟ (مثل: التاريخ، الفترة/الوقت، الطبيب، أو الاسم)",
+                'conversation_state' => 'booking',
+                'intent' => 'booking_modify_ask_field',
+            ];
+        }
+
+        if (!$hasActiveDraft && !$hasActiveModify && $isModifyBookingIntent && !$hasExplicitBookingCode) {
+            $contextData['booking_modify_awaiting_code'] = true;
+            $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+            return [
+                'reply' => 'بالتأكيد! يرجى تزويدي برقم الحجز الخاص بك (مثال: `BK-11-1202-03`) للتحقق من موعدك أولاً.',
+                'conversation_state' => 'booking',
+                'intent' => 'booking_modify_ask_code',
+            ];
+        }
+
+        if ($hasActiveModify && !empty($contextData['booking_modify']['appointment_id'])) {
+            $todayStr = Carbon::now($tz)->toDateString();
+            $verifiedAppt = \App\Models\Appointment::where('company_id', $company->id)
+                ->where('id', (int) $contextData['booking_modify']['appointment_id'])
+                ->whereIn('status', \App\Models\Appointment::ACTIVE_STATUSES)
+                ->whereDate('appointment_date', '>=', $todayStr)
+                ->first();
+            if ($verifiedAppt) {
+                $existing = $verifiedAppt;
+            }
+        }
+
         // Duplicate protection, self-service cancellation, & partial/full modification for active appointments
         if ($existing) {
             $doctorScheduleOn = $bookingService->isDoctorScheduleEnabled($company);

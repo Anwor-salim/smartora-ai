@@ -418,6 +418,14 @@
                       </button>
 
                       <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-extrabold text-slate-700 hover:bg-slate-50"
+                        @click="openEditBookingModal(a)"
+                      >
+                        <span>تعديل</span>
+                      </button>
+
+                      <button
                         v-if="a.status === 'approved'"
                         type="button"
                         class="rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-extrabold text-sky-700 hover:bg-sky-100"

@@ -1468,6 +1468,26 @@ PROMPT
         $appt->form_data = $formData;
         $appt->save();
 
+        // Notify customer within Meta 24h window when appointment is modified
+        if (!empty($appt->customer_phone)) {
+            $lastInboundAt = $appt->conversation?->last_message_at ?? $appt->created_at;
+            if ($lastInboundAt && $lastInboundAt->gte(now()->subHours(24))) {
+                $dateStr = $appt->appointment_date?->format('Y-m-d') ?? (string) $appt->appointment_date;
+                $msg = "تم تعديل موعد حجزك (#{$appt->booking_code}) بنجاح.\n"
+                    . "📅 التاريخ الجديد: {$dateStr}"
+                    . ($appt->appointment_time ? "\n⏰ الوقت: {$appt->appointment_time}" : '')
+                    . ($appt->doctor_name ? "\n👨‍⚕️ الطبيب: {$appt->doctor_name}" : '');
+                try {
+                    app(\App\Services\WhatsAppService::class)->sendTextMessage($company, $appt->customer_phone, $msg);
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('Failed to send appointment modification notice', [
+                        'appointment_id' => $appt->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
+        }
+
         return response()->json([
             'message' => 'تم تحديث بيانات الموعد بنجاح.',
             'appointment' => $appt->fresh(),

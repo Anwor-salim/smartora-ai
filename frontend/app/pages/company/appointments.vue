@@ -1606,10 +1606,10 @@
       </div>
     </UiModalDialog>
 
-    <!-- Manual Booking Modal -->
+    <!-- Manual Booking / Edit Modal -->
     <UiModalDialog
       v-model="manualModalOpen"
-      title="إضافة حجز يدوي جديد"
+      :title="editingAppointmentId ? 'تعديل بيانات الموعد' : 'إضافة حجز يدوي جديد'"
       subtitle="يتم الحجز وفق إعدادات التسجيل وجدول الأطباء والفترات المتاحة."
       max-width="lg"
     >
@@ -1773,7 +1773,7 @@
             :disabled="manualSubmitting || !!manualRegistrationClosedMessage || (manualAvailability?.doctor_schedule_enabled && !manualAvailableDates.length)"
             class="rounded-xl bg-[#10B981] px-5 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-50"
           >
-            {{ manualSubmitting ? 'جاري الحفظ...' : 'تأكيد وإضافة الحجز' }}
+            {{ manualSubmitting ? 'جاري الحفظ...' : (editingAppointmentId ? 'حفظ التعديلات' : 'تأكيد وإضافة الحجز') }}
           </button>
         </div>
       </form>

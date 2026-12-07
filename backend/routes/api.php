@@ -154,6 +154,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/appointments', [CompanyController::class, 'createManualAppointment']);
         Route::get('/appointments/export-csv', [CompanyController::class, 'exportAppointmentsCsv']);
         Route::get('/appointments/{id}', [CompanyController::class, 'appointmentDetail']);
+        Route::put('/appointments/{id}', [CompanyController::class, 'updateAppointment']);
         Route::post('/appointments/{id}/approve', [CompanyController::class, 'approveAppointment']);
         Route::post('/appointments/{id}/reject', [CompanyController::class, 'rejectAppointment']);
         Route::post('/appointments/{id}/cancel', [CompanyController::class, 'cancelAppointment']);

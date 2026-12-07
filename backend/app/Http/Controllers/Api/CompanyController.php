@@ -1427,6 +1427,54 @@ PROMPT
     }
 
     /**
+     * Update an existing appointment (customer name, phone, doctor, date, shift, time).
+     */
+    public function updateAppointment(Request $request, int $id, \App\Services\AppointmentBookingService $bookingService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+        if ($resp = $this->ensureModule($company, 'appointments')) {
+            return $resp;
+        }
+
+        $appt = \App\Models\Appointment::where('company_id', $company->id)->findOrFail($id);
+
+        $validated = $request->validate([
+            'customer_name' => 'required|string|min:2|max:120',
+            'customer_phone' => 'required|string|min:6|max:30',
+            'appointment_date' => 'required|date',
+            'appointment_time' => 'nullable|string|max:40',
+            'doctor_name' => 'nullable|string|max:120',
+            'shift' => 'nullable|string|in:morning,evening',
+        ]);
+
+        $phone = \App\Support\PhoneNormalizer::normalize($validated['customer_phone'])
+            ?? preg_replace('/\D+/', '', $validated['customer_phone']);
+
+        $appt->customer_name = trim($validated['customer_name']);
+        if ($phone) {
+            $appt->customer_phone = $phone;
+        }
+        $appt->appointment_date = $validated['appointment_date'];
+        $appt->appointment_time = $validated['appointment_time'] ?? $appt->appointment_time;
+        $appt->doctor_name = !empty($validated['doctor_name']) ? trim($validated['doctor_name']) : null;
+        $appt->shift = $validated['shift'] ?? $appt->shift;
+
+        $formData = is_array($appt->form_data) ? $appt->form_data : [];
+        $formData['customer_name'] = $appt->customer_name;
+        $formData['customer_phone'] = $appt->customer_phone;
+        $appt->form_data = $formData;
+        $appt->save();
+
+        return response()->json([
+            'message' => 'تم تحديث بيانات الموعد بنجاح.',
+            'appointment' => $appt->fresh(),
+        ]);
+    }
+
+    /**
      * List Appointments with filters & tab counts.
      */
     public function appointments(Request $request): JsonResponse

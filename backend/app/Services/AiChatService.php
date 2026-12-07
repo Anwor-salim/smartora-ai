@@ -595,7 +595,7 @@ class AiChatService
 
         // Step-by-step booking modification: ask for booking code first, verify active & non-expired, show details, then ask what to edit
         $hasAwaitingModifyCode = !empty($contextData['booking_modify_awaiting_code']);
-        $hasExplicitBookingCode = (bool) preg_match('/\b(BK-[A-Z0-9-]+)\b/i', $rawTrim, $codeMatches);
+        $hasExplicitBookingCode = (bool) preg_match('/\b((?:BK-)?\d{1,4}-\d{4}-\d{2}(?:-[A-Z0-9]+)?|BK-[A-Z0-9-]+)\b/i', $rawTrim, $codeMatches);
 
         if ($hasAwaitingModifyCode) {
             if (preg_match('/^(لا|تراجع|الغاء|إلغاء|خلاص|cancel|no)$/ui', $normMsg)) {
@@ -609,9 +609,15 @@ class AiChatService
             }
 
             $lookupCode = $hasExplicitBookingCode ? strtoupper($codeMatches[1]) : strtoupper(trim($rawTrim));
+            if ($lookupCode !== '' && !str_starts_with($lookupCode, 'BK-') && preg_match('/^\d{1,4}-\d{4}-\d{2}/', $lookupCode)) {
+                $lookupCode = 'BK-' . $lookupCode;
+            }
             $todayStr = Carbon::now($tz)->toDateString();
             $foundAppt = \App\Models\Appointment::where('company_id', $company->id)
-                ->where('booking_code', $lookupCode)
+                ->where(function ($q) use ($lookupCode) {
+                    $q->where('booking_code', $lookupCode)
+                        ->orWhere('booking_code', 'BK-' . ltrim($lookupCode, 'BK-'));
+                })
                 ->whereIn('status', \App\Models\Appointment::ACTIVE_STATUSES)
                 ->whereDate('appointment_date', '>=', $todayStr)
                 ->first();

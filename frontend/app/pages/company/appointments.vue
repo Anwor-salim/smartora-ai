@@ -488,6 +488,13 @@
                   {{ a.status === 'pending' ? 'مراجعة الطلب والعربون' : 'عرض التفاصيل' }}
                 </button>
                 <button
+                  type="button"
+                  class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-700 hover:bg-slate-50"
+                  @click="openEditBookingModal(a)"
+                >
+                  تعديل
+                </button>
+                <button
                   v-if="a.status === 'approved'"
                   type="button"
                   class="rounded-lg bg-sky-50 px-3 py-1.5 text-xs font-extrabold text-sky-700"
@@ -2742,6 +2749,7 @@ const manualLoading = ref(false)
 const manualSubmitting = ref(false)
 const manualError = ref('')
 const manualAvailability = ref<any>(null)
+const editingAppointmentId = ref<number | null>(null)
 const manualForm = reactive({
   customer_name: '',
   customer_phone: '',
@@ -2840,6 +2848,7 @@ watch(
 )
 
 async function openManualBookingModal() {
+  editingAppointmentId.value = null
   manualError.value = ''
   manualForm.customer_name = ''
   manualForm.customer_phone = ''
@@ -2865,27 +2874,64 @@ async function openManualBookingModal() {
   }
 }
 
+async function openEditBookingModal(a: any) {
+  editingAppointmentId.value = a.id
+  manualError.value = ''
+  manualForm.customer_name = a.customer_name || ''
+  manualForm.customer_phone = a.customer_phone || ''
+  manualForm.doctor_name = a.doctor_name || ''
+  manualForm.appointment_date = String(a.appointment_date || '').slice(0, 10)
+  manualForm.shift = a.shift || ''
+  manualForm.appointment_time = a.appointment_time || ''
+  manualForm.form_data = { ...(a.form_data || {}) }
+  manualModalOpen.value = true
+  manualLoading.value = true
+  try {
+    const res = await request<any>('/company/appointments/availability')
+    manualAvailability.value = res?.booking || null
+  } catch {
+    // allow editing even if availability fetch fails
+  } finally {
+    manualLoading.value = false
+  }
+}
+
 async function submitManualBooking() {
   manualError.value = ''
   manualSubmitting.value = true
   try {
-    const res = await request<any>('/company/appointments', {
-      method: 'POST',
-      body: {
-        customer_name: manualForm.customer_name,
-        customer_phone: manualForm.customer_phone,
-        doctor_name: manualForm.doctor_name || undefined,
-        appointment_date: manualForm.appointment_date,
-        shift: manualForm.shift || undefined,
-        appointment_time: manualForm.appointment_time || undefined,
-        form_data: manualForm.form_data,
-      },
-    })
-    toast.success('تم إضافة الحجز بنجاح', res?.appointment?.booking_code ? `رقم الحجز: #${res.appointment.booking_code}` : undefined)
+    if (editingAppointmentId.value) {
+      await request<any>(`/company/appointments/${editingAppointmentId.value}`, {
+        method: 'PUT',
+        body: {
+          customer_name: manualForm.customer_name,
+          customer_phone: manualForm.customer_phone,
+          doctor_name: manualForm.doctor_name || undefined,
+          appointment_date: manualForm.appointment_date,
+          shift: manualForm.shift || undefined,
+          appointment_time: manualForm.appointment_time || undefined,
+        },
+      })
+      toast.success('تم تحديث بيانات الموعد بنجاح')
+    } else {
+      const res = await request<any>('/company/appointments', {
+        method: 'POST',
+        body: {
+          customer_name: manualForm.customer_name,
+          customer_phone: manualForm.customer_phone,
+          doctor_name: manualForm.doctor_name || undefined,
+          appointment_date: manualForm.appointment_date,
+          shift: manualForm.shift || undefined,
+          appointment_time: manualForm.appointment_time || undefined,
+          form_data: manualForm.form_data,
+        },
+      })
+      toast.success('تم إضافة الحجز بنجاح', res?.appointment?.booking_code ? `رقم الحجز: #${res.appointment.booking_code}` : undefined)
+    }
     manualModalOpen.value = false
     await loadAppointments()
   } catch (err: any) {
-    manualError.value = err?.data?.message || 'تعذر إضافة الحجز، يرجى التحقق من البيانات.'
+    manualError.value = err?.data?.message || 'تعذر حفظ بيانات الموعد، يرجى التحقق من البيانات.'
   } finally {
     manualSubmitting.value = false
   }

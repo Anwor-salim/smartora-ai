@@ -1478,7 +1478,7 @@ PROMPT
                     . ($appt->appointment_time ? "\n⏰ الوقت: {$appt->appointment_time}" : '')
                     . ($appt->doctor_name ? "\n👨‍⚕️ الطبيب: {$appt->doctor_name}" : '');
                 try {
-                    app(\App\Services\WhatsAppService::class)->sendTextMessage($company, $appt->customer_phone, $msg);
+                    app(\App\Services\WahaService::class)->sendTextMessage($company, $appt->customer_phone, $msg);
                 } catch (\Throwable $e) {
                     \Illuminate\Support\Facades\Log::warning('Failed to send appointment modification notice', [
                         'appointment_id' => $appt->id,

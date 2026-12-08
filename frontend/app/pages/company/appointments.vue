@@ -1519,7 +1519,7 @@
             <label class="mb-1 block font-extrabold text-slate-700">الطبيب / العيادة</label>
             <select v-model="printConfig.doctor" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none" @change="refreshPrintPreviewCount">
               <option value="all">جميع الأطباء والعيادات</option>
-              <option v-for="doc in doctorsList" :key="doc.name" :value="doc.name">
+              <option v-for="doc in printDoctorsList" :key="doc.name" :value="doc.name">
                 {{ doc.name }}{{ doc.specialty ? ` (${doc.specialty})` : '' }}
               </option>
             </select>
@@ -2728,6 +2728,20 @@ const depositTone = (depStatus: string) => {
 
 const channelLabel = (c: string) => (c === 'instagram' ? 'انستقرام' : c === 'messenger' ? 'ماسنجر' : 'واتساب')
 const channelTone = (c: string) => (c === 'instagram' ? 'pink' : c === 'messenger' ? 'sky' : 'emerald')
+
+const printDoctorsList = computed(() => {
+  const map = new Map<string, { name: string; specialty?: string }>()
+  for (const d of doctorsList.value || []) {
+    if (d?.name) map.set(d.name, { name: d.name, specialty: d.specialty || '' })
+  }
+  for (const a of appointments.value || []) {
+    const name = String(a?.doctor_name || '').trim()
+    if (name && !map.has(name)) {
+      map.set(name, { name, specialty: a?.clinic_specialty || '' })
+    }
+  }
+  return Array.from(map.values())
+})
 
 onMounted(async () => {
   if (!hasModule('appointments')) {

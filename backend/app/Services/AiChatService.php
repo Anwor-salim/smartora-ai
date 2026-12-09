@@ -608,39 +608,45 @@ class AiChatService
                 ];
             }
 
-            $lookupCode = $hasExplicitBookingCode ? strtoupper($codeMatches[1]) : strtoupper(trim($rawTrim));
-            if ($lookupCode !== '' && !str_starts_with($lookupCode, 'BK-') && preg_match('/^\d{1,4}-\d{4}-\d{2}/', $lookupCode)) {
-                $lookupCode = 'BK-' . $lookupCode;
-            }
-            $todayStr = Carbon::now($tz)->toDateString();
-            $foundAppt = \App\Models\Appointment::where('company_id', $company->id)
-                ->where(function ($q) use ($lookupCode) {
-                    $q->where('booking_code', $lookupCode)
-                        ->orWhere('booking_code', 'BK-' . ltrim($lookupCode, 'BK-'));
-                })
-                ->whereIn('status', \App\Models\Appointment::ACTIVE_STATUSES)
-                ->whereDate('appointment_date', '>=', $todayStr)
-                ->first();
+            // If the user changed topic or replied with a non-code message (e.g. "نعم", "حجز", "أوقات الدوام"), exit awaiting-code mode
+            if (!$hasExplicitBookingCode && !preg_match('/\d/', $rawTrim)) {
+                unset($contextData['booking_modify_awaiting_code']);
+                $conversation->update(['context_data' => $contextData]);
+            } else {
+                $lookupCode = $hasExplicitBookingCode ? strtoupper($codeMatches[1]) : strtoupper(trim($rawTrim));
+                if ($lookupCode !== '' && !str_starts_with($lookupCode, 'BK-') && preg_match('/^\d{1,4}-\d{4}-\d{2}/', $lookupCode)) {
+                    $lookupCode = 'BK-' . $lookupCode;
+                }
+                $todayStr = Carbon::now($tz)->toDateString();
+                $foundAppt = \App\Models\Appointment::where('company_id', $company->id)
+                    ->where(function ($q) use ($lookupCode) {
+                        $q->where('booking_code', $lookupCode)
+                            ->orWhere('booking_code', 'BK-' . ltrim($lookupCode, 'BK-'));
+                    })
+                    ->whereIn('status', \App\Models\Appointment::ACTIVE_STATUSES)
+                    ->whereDate('appointment_date', '>=', $todayStr)
+                    ->first();
 
-            if (!$foundAppt) {
+                if (!$foundAppt) {
+                    return [
+                        'reply' => 'لم يتم العثور على حجز نشط بهذا الرقم، أو أن موعد الحجز قد انتهى بالفعل. يرجى التأكد من رقم الحجز وإرساله مرة أخرى (أو أرسل «إلغاء» للتراجع).',
+                        'conversation_state' => 'booking',
+                        'intent' => 'booking_modify_code_not_found',
+                    ];
+                }
+
+                unset($contextData['booking_modify_awaiting_code']);
+                $contextData['booking_modify'] = ['appointment_id' => $foundAppt->id];
+                $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
+
                 return [
-                    'reply' => 'لم يتم العثور على حجز نشط بهذا الرقم، أو أن موعد الحجز قد انتهى بالفعل. يرجى التأكد من رقم الحجز وإرساله مرة أخرى (أو أرسل «إلغاء» للتراجع).',
+                    'reply' => "📋 **بيانات موعدك الحالي:**\n"
+                        . implode("\n", $this->formatAppointmentDetailsLines($foundAppt, $bookingService))
+                        . "\n\nما الذي ترغب بتعديله بالضبط؟ (مثل: التاريخ، الفترة/الوقت، الطبيب، أو الاسم)",
                     'conversation_state' => 'booking',
-                    'intent' => 'booking_modify_code_not_found',
+                    'intent' => 'booking_modify_ask_field',
                 ];
             }
-
-            unset($contextData['booking_modify_awaiting_code']);
-            $contextData['booking_modify'] = ['appointment_id' => $foundAppt->id];
-            $conversation->update(['conversation_state' => 'booking', 'context_data' => $contextData]);
-
-            return [
-                'reply' => "📋 **بيانات موعدك الحالي:**\n"
-                    . implode("\n", $this->formatAppointmentDetailsLines($foundAppt, $bookingService))
-                    . "\n\nما الذي ترغب بتعديله بالضبط؟ (مثل: التاريخ، الفترة/الوقت، الطبيب، أو الاسم)",
-                'conversation_state' => 'booking',
-                'intent' => 'booking_modify_ask_field',
-            ];
         }
 
         if (!$hasActiveDraft && !$hasActiveModify && $isModifyBookingIntent && !$hasExplicitBookingCode) {

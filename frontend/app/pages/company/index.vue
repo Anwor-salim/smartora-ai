@@ -44,6 +44,15 @@
         </NuxtLink>
 
         <NuxtLink
+          v-if="isDental"
+          to="/company/patients"
+          class="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:text-sm"
+        >
+          <UserPlus class="h-4 w-4 text-slate-500" />
+          <span>ملفات المراجعين</span>
+        </NuxtLink>
+
+        <NuxtLink
           to="/company/settings"
           class="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:text-sm"
         >
@@ -430,6 +439,7 @@ const { activeCompany, hasModule } = useAuth()
 const toast = useToast()
 
 const isStadium = computed(() => activeCompany.value?.industry_type === 'stadium' || hasModule('stadium_booking'))
+const isDental = computed(() => activeCompany.value?.industry_type === 'dental' || hasModule('dental_records'))
 
 const range = ref('all')
 const loading = ref(true)

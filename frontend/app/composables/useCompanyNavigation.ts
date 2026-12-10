@@ -53,6 +53,7 @@ export const useCompanyNavigation = (pendingAppointmentsCount: Ref<number>) => {
   const activeIndustry = computed(() => (activeCompany.value?.industry_type || 'custom').toLowerCase())
 
   const isStadium = computed(() => activeIndustry.value === 'stadium')
+  const isDental = computed(() => activeIndustry.value === 'dental')
   const isClinic = computed(() => ['clinic', 'hospital', 'medical'].includes(activeIndustry.value))
   const isStore = computed(() => ['store', 'restaurant'].includes(activeIndustry.value))
   const isHotel = computed(() => activeIndustry.value === 'hotel')
@@ -61,6 +62,7 @@ export const useCompanyNavigation = (pendingAppointmentsCount: Ref<number>) => {
 
   const activePackageLabel = computed(() => {
     if (isStadium.value) return 'باقة الملاعب'
+    if (isDental.value) return 'باقة عيادات الأسنان'
     if (isClinic.value) return 'باقة العيادات'
     if (isStore.value) return activeIndustry.value === 'restaurant' ? 'باقة المطاعم' : 'باقة المتاجر'
     if (isHotel.value) return 'باقة الفنادق'
@@ -382,20 +384,68 @@ export const useCompanyNavigation = (pendingAppointmentsCount: Ref<number>) => {
     commonChannelsGroup(),
   ])
 
+  // ══════════════════════════════════════════════
+  // تبويبات باقة عيادات الأسنان (Dental Clinic Navigation)
+  // ══════════════════════════════════════════════
+  const dentalNavigationGroups = computed<CompanyNavGroup[]>(() => [
+    {
+      title: 'الرئيسية',
+      icon: LayoutDashboard,
+      items: [
+        { to: '/company', label: t('dashboard'), icon: LayoutDashboard, exact: true, permissionKey: 'dashboard' },
+        { to: '/company/settings', label: 'معلومات عيادة الأسنان', icon: Settings, exact: true, permissionKey: 'settings' },
+      ],
+    },
+    {
+      title: 'العيادة وملفات المراجعين',
+      icon: Stethoscope,
+      items: [
+        {
+          to: '/company/appointments',
+          label: t('appointments'),
+          icon: CalendarCheck,
+          exact: false,
+          module: 'appointments',
+          badge: () => pendingAppointmentsCount.value,
+          permissionKey: 'appointments',
+        },
+        {
+          to: '/company/patients',
+          label: 'ملفات المراجعين والجلسات',
+          icon: Users,
+          exact: false,
+          alwaysVisibleInPackage: true,
+          permissionKey: 'appointments',
+        },
+        { to: '/company/entry-vouchers', label: 'سندات الدخول', icon: Receipt, exact: false, module: 'entry_vouchers', permissionKey: 'appointments' },
+        { to: '/company/complaints', label: t('complaints'), icon: MessageSquareWarning, exact: false, module: 'complaints', permissionKey: 'complaints' },
+        { to: '/company/leads', label: 'الاستفسارات والعملاء', icon: Users, exact: false, module: 'leads', permissionKey: 'leads' },
+      ],
+    },
+    {
+      title: 'الأطباء والمعرفة والأتمتة',
+      icon: Stethoscope,
+      items: commonInteractionItems('الأطباء وقاعدة المعرفة'),
+    },
+    commonChannelsGroup(),
+  ])
+
   const navigationGroups = computed(() => {
     const activeGroups = isStadium.value
       ? stadiumNavigationGroups.value
-      : isClinic.value
-        ? clinicNavigationGroups.value
-        : isStore.value
-          ? storeNavigationGroups.value
-          : isHotel.value
-            ? hotelNavigationGroups.value
-            : isRealEstate.value
-              ? realEstateNavigationGroups.value
-              : isAcademy.value
-                ? academyNavigationGroups.value
-                : defaultNavigationGroups.value
+      : isDental.value
+        ? dentalNavigationGroups.value
+        : isClinic.value
+          ? clinicNavigationGroups.value
+          : isStore.value
+            ? storeNavigationGroups.value
+            : isHotel.value
+              ? hotelNavigationGroups.value
+              : isRealEstate.value
+                ? realEstateNavigationGroups.value
+                : isAcademy.value
+                  ? academyNavigationGroups.value
+                  : defaultNavigationGroups.value
 
     return activeGroups
       .map(group => ({
@@ -407,6 +457,7 @@ export const useCompanyNavigation = (pendingAppointmentsCount: Ref<number>) => {
 
   return {
     isStadium,
+    isDental,
     isClinic,
     isStore,
     isHotel,
@@ -416,6 +467,7 @@ export const useCompanyNavigation = (pendingAppointmentsCount: Ref<number>) => {
     activePackageLabel,
     navigationGroups,
     stadiumNavigationGroups,
+    dentalNavigationGroups,
     clinicNavigationGroups,
     storeNavigationGroups,
     hotelNavigationGroups,

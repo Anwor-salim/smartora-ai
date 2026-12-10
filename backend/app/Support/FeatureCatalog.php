@@ -33,6 +33,11 @@ class FeatureCatalog
                 'label' => 'إدارة الحجوزات والمواعيد',
                 'desc' => 'حجز تلقائي، سعة يومية، ترحيل أيام، ومزامنة Google Sheets',
             ],
+            'dental_records' => [
+                'key' => 'dental_records',
+                'label' => 'ملفات المراجعين وجلسات الأسنان',
+                'desc' => 'سجل المراجع الطبي، خطط العلاج متعددة الجلسات، المرفقات والأشعة، ومتابعة الدفعات',
+            ],
             'stadium_booking' => [
                 'key' => 'stadium_booking',
                 'label' => 'إدارة حجز الملاعب',
@@ -94,6 +99,12 @@ class FeatureCatalog
                 'label' => 'عيادات ومستشفيات وصالونات',
                 'channels' => ['whatsapp'],
                 'modules' => ['appointments'],
+            ],
+            'dental' => [
+                'key' => 'dental',
+                'label' => 'عيادات ومراكز الأسنان',
+                'channels' => ['whatsapp'],
+                'modules' => ['appointments', 'dental_records', 'complaints', 'leads', 'reminders'],
             ],
             'hotel' => [
                 'key' => 'hotel',

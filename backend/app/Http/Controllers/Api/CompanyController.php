@@ -2177,7 +2177,7 @@ PROMPT
 
         return response()->json([
             'industry_type' => $company->industry_type,
-            'is_clinic' => in_array((string) $company->industry_type, ['clinic', 'hospital', 'medical'], true),
+            'is_clinic' => in_array((string) $company->industry_type, ['clinic', 'hospital', 'medical', 'dental'], true),
             'schedule' => $cfg['schedule'],
             'horizon' => $cfg['horizon'],
             'registration_window' => $cfg['registration_window'],

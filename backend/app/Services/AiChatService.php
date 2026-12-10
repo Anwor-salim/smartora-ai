@@ -237,6 +237,14 @@ class AiChatService
             }
         }
 
+        // 4b-dental. Dental Patient Treatment Plan & Next Session Lookup
+        if ($company->hasModule('dental_records') || $company->industry_type === 'dental') {
+            $dentalResult = $this->handleDentalSessionInquiryIfActive($company, $conversation, $incomingMessage);
+            if ($dentalResult !== null) {
+                return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $dentalResult, $channel, 'dental_records_engine', $isNewCustomer);
+            }
+        }
+
         // 4b-stadium. Dedicated Stadium Hourly / Consecutive 2h / Recurring Monthly Bot Engine
         if ($company->hasModule('stadium_booking') || $company->industry_type === 'stadium') {
             $stadiumResult = $this->handleStadiumBookingFlowIfActive($company, $conversation, $incomingMessage, $channel);
@@ -7442,5 +7450,71 @@ class AiChatService
         }
 
         return null;
+    }
+
+    /**
+     * Allow dental patients to inquire via WhatsApp about their active treatment plans and next session date.
+     *
+     * @return array{reply: string, conversation_state: string, intent: string}|null
+     */
+    protected function handleDentalSessionInquiryIfActive(
+        Company $company,
+        Conversation $conversation,
+        string $incomingMessage
+    ): ?array {
+        $normMsg = $this->normalizeArabic($incomingMessage);
+        if (!preg_match('/(جلستي|جلساتي|الجايه|القادمه|خطه العلاج|كم جلسه|كم باقي)/ui', $normMsg)) {
+            return null;
+        }
+
+        $phone = \App\Support\PhoneNormalizer::normalize((string) $conversation->customer_phone)
+            ?? preg_replace('/\D+/', '', (string) $conversation->customer_phone);
+
+        $patient = \App\Models\DentalPatient::where('company_id', $company->id)
+            ->where(function ($q) use ($phone, $conversation) {
+                $q->where('phone', $phone)
+                    ->orWhere('phone', $conversation->customer_phone);
+            })
+            ->with(['treatmentPlans.sessions'])
+            ->first();
+
+        if (!$patient) {
+            return [
+                'reply' => "أهلاً بك في {$company->name} 🦷\nلم نعثر على ملف جلسات مسجّل برقمك حتى الآن. إذا رغبت بحجز موعد كشف جديد، أرسل لنا «أبغى أحجز موعد».",
+                'conversation_state' => 'browsing',
+                'intent' => 'dental_patient_not_found',
+            ];
+        }
+
+        $activePlans = $patient->treatmentPlans->where('status', 'active');
+        if ($activePlans->isEmpty()) {
+            return [
+                'reply' => "مرحباً {$patient->name} 🦷\nلا توجد لديك خطط علاج مفتوحة حالياً في {$company->name}. لحجز موعد جديد أرسل «أبغى أحجز موعد».",
+                'conversation_state' => 'browsing',
+                'intent' => 'dental_no_active_plan',
+            ];
+        }
+
+        $lines = ["مرحباً {$patient->name} 🦷 إليك ملخص خطة علاجك في {$company->name}:"];
+        foreach ($activePlans as $plan) {
+            $completed = $plan->sessions->where('status', 'completed')->count();
+            $remaining = max(0, $plan->planned_sessions_count - $completed);
+            $latestWithNext = $plan->sessions->whereNotNull('next_session_date')->sortByDesc('id')->first();
+
+            $lines[] = "• *{$plan->title}*" . ($plan->tooth_number ? " (سن {$plan->tooth_number})" : '')
+                . " — أُنجز {$completed} من {$plan->planned_sessions_count} جلسات (المتبقي: {$remaining}).";
+
+            if ($latestWithNext && $latestWithNext->next_session_date) {
+                $lines[] = "  📅 موعد جلستك القادمة: {$latestWithNext->next_session_date->toDateString()}"
+                    . ($latestWithNext->next_session_time ? " الساعة {$latestWithNext->next_session_time}" : '')
+                    . ($latestWithNext->doctor_name ? " مع {$latestWithNext->doctor_name}" : '');
+            }
+        }
+
+        return [
+            'reply' => implode("\n", $lines),
+            'conversation_state' => 'browsing',
+            'intent' => 'dental_session_summary',
+        ];
     }
 }

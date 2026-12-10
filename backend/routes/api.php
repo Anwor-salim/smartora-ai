@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
+use App\Http\Controllers\Api\CompanyDentalController;
 use App\Http\Controllers\Api\CompanyModulesController;
 use App\Http\Controllers\Api\CompanyStadiumController;
 use App\Http\Controllers\Api\ClinicPortalController;
@@ -181,6 +182,16 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/stadiums/bookings', [CompanyStadiumController::class, 'createBooking']);
         Route::post('/stadiums/bookings/renew-group', [CompanyStadiumController::class, 'renewGroup']);
         Route::post('/stadiums/bookings/{id}/status', [CompanyStadiumController::class, 'updateBookingStatus']);
+
+        // Dental Clinic Patients, Treatment Plans, Sessions & Attachments
+        Route::get('/dental/patients', [CompanyDentalController::class, 'patients']);
+        Route::post('/dental/patients', [CompanyDentalController::class, 'storePatient']);
+        Route::get('/dental/patients/{id}', [CompanyDentalController::class, 'showPatient']);
+        Route::put('/dental/patients/{id}', [CompanyDentalController::class, 'updatePatient']);
+        Route::post('/dental/patients/{id}/plans', [CompanyDentalController::class, 'storePlan']);
+        Route::post('/dental/plans/{planId}/sessions', [CompanyDentalController::class, 'storeSession']);
+        Route::post('/dental/sessions/{sessionId}/attachments', [CompanyDentalController::class, 'uploadAttachment']);
+        Route::delete('/dental/attachments/{attachmentId}', [CompanyDentalController::class, 'deleteAttachment']);
 
         Route::get('/conversations', [CompanyController::class, 'conversations']);
         Route::get('/conversations/{id}', [CompanyController::class, 'conversationDetail']);

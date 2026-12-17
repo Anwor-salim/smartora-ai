@@ -1644,19 +1644,16 @@
         <!-- Doctor Selection -->
         <div v-if="manualAvailability?.doctor_schedule_enabled && manualAvailability?.doctors?.length">
           <label class="mb-1.5 block text-xs font-extrabold text-slate-700">اختر الطبيب *</label>
-          <div class="grid gap-2 sm:grid-cols-2">
-            <button
-              v-for="doc in manualAvailability.doctors"
-              :key="doc.name"
-              type="button"
-              class="rounded-xl border px-3.5 py-2.5 text-right transition"
-              :class="manualForm.doctor_name === doc.name ? 'border-emerald-500 bg-emerald-50/70' : 'border-gray-200 hover:border-gray-300'"
-              @click="manualForm.doctor_name = doc.name"
-            >
-              <div class="text-xs font-black text-[#181A1F]">{{ doc.name }}</div>
-              <div v-if="doc.specialty" class="mt-0.5 text-[11px] font-medium text-slate-500">{{ doc.specialty }}</div>
-            </button>
-          </div>
+          <select
+            v-model="manualForm.doctor_name"
+            required
+            class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm font-bold text-[#181A1F] outline-none focus:border-emerald-500"
+          >
+            <option value="" disabled>اختر الطبيب...</option>
+            <option v-for="doc in manualAvailability.doctors" :key="doc.name" :value="doc.name">
+              {{ doc.name }}{{ doc.specialty ? ` (${doc.specialty})` : '' }}
+            </option>
+          </select>
         </div>
 
         <!-- Registration Window Closed Notice -->

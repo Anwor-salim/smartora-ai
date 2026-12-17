@@ -1607,12 +1607,29 @@
     </UiModalDialog>
 
     <!-- Manual Booking / Edit Modal -->
-    <UiModalDialog
-      v-model="manualModalOpen"
-      :title="editingAppointmentId ? 'تعديل بيانات الموعد' : 'إضافة حجز يدوي جديد'"
-      subtitle="يتم الحجز وفق إعدادات التسجيل وجدول الأطباء والفترات المتاحة."
-      max-width="lg"
+    <div
+      v-if="manualModalOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      @click.self="manualModalOpen = false"
     >
+      <div class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-white p-6 shadow-xl">
+        <div class="mb-4 flex items-start justify-between gap-3 border-b border-gray-100 pb-3">
+          <div>
+            <h3 class="text-base font-black text-[#181A1F]">
+              {{ editingAppointmentId ? 'تعديل بيانات الموعد' : 'إضافة حجز يدوي جديد' }}
+            </h3>
+            <p class="mt-0.5 text-xs font-medium text-slate-500">
+              يتم الحجز وفق إعدادات التسجيل وجدول الأطباء والفترات المتاحة.
+            </p>
+          </div>
+          <button
+            type="button"
+            class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            @click="manualModalOpen = false"
+          >
+            ✕
+          </button>
+        </div>
       <div v-if="manualLoading" class="py-10 text-center text-xs font-bold text-slate-500">
         جاري تحميل جدول المواعيد المتاحة...
       </div>
@@ -1808,7 +1825,8 @@
           </button>
         </div>
       </form>
-    </UiModalDialog>
+      </div>
+    </div>
   </div>
 </template>
 

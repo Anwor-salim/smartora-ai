@@ -1731,6 +1731,40 @@
           />
         </div>
 
+        <!-- Reserved Queue Slots (Admin / Authorized Staff Only) -->
+        <div
+          v-if="!editingAppointmentId && manualAvailability?.can_book_reserved_slots && manualAvailability?.reserved_slots?.length"
+          class="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2"
+        >
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-[#181A1F]">الأدوار المحجوزة الأولى (قبل الدور #{{ manualAvailability.effective_queue_start_from }})</span>
+            <span class="text-[11px] text-slate-500">صلاحية الإدارة</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors"
+              :class="manualForm.requested_queue_number === null ? 'border-[#10B981] bg-[#10B981] text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'"
+              @click="manualForm.requested_queue_number = null"
+            >
+              تلقائي (من #{{ manualAvailability.effective_queue_start_from }})
+            </button>
+            <button
+              v-for="rs in manualAvailability.reserved_slots"
+              :key="rs.queue_number"
+              type="button"
+              :disabled="!rs.available"
+              class="tabular-nums rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+              :class="manualForm.requested_queue_number === rs.queue_number
+                ? 'border-[#10B981] bg-[#10B981] text-white'
+                : (rs.available ? 'border-slate-200 bg-white text-[#181A1F] hover:border-[#10B981]' : 'border-slate-200 bg-slate-100 text-slate-400')"
+              @click="manualForm.requested_queue_number = rs.queue_number"
+            >
+              دور #{{ rs.queue_number }} {{ rs.available ? '' : '(محجوز)' }}
+            </button>
+          </div>
+        </div>
+
         <!-- Custom Booking Fields -->
         <div v-if="manualCustomFields.length" class="grid gap-3 sm:grid-cols-2">
           <div v-for="field in manualCustomFields" :key="field.key">
@@ -2779,8 +2813,29 @@ const manualForm = reactive({
   appointment_date: '',
   shift: '',
   appointment_time: '',
+  requested_queue_number: null as number | null,
   form_data: {} as Record<string, any>,
 })
+
+watch(
+  [() => manualForm.doctor_name, () => manualForm.appointment_date, () => manualForm.shift],
+  async ([doc, dt, sh]) => {
+    if (!manualModalOpen.value || editingAppointmentId.value || !dt) return
+    try {
+      const qs = new URLSearchParams({ date: dt })
+      if (doc) qs.set('doctor_name', doc)
+      if (sh) qs.set('shift', sh)
+      const res = await request<any>(`/company/appointments/availability?${qs.toString()}`)
+      if (res?.booking && manualAvailability.value) {
+        manualAvailability.value.reserved_slots = res.booking.reserved_slots || []
+        manualAvailability.value.effective_queue_start_from = res.booking.effective_queue_start_from
+      }
+      manualForm.requested_queue_number = null
+    } catch {
+      // ignore refresh error
+    }
+  }
+)
 
 const manualSelectedDoctor = computed(() => {
   if (!manualAvailability.value?.doctor_schedule_enabled || !manualForm.doctor_name) return null
@@ -2878,6 +2933,7 @@ async function openManualBookingModal() {
   manualForm.appointment_date = ''
   manualForm.shift = ''
   manualForm.appointment_time = ''
+  manualForm.requested_queue_number = null
   manualForm.form_data = {}
   manualModalOpen.value = true
   manualLoading.value = true
@@ -2945,6 +3001,7 @@ async function submitManualBooking() {
           appointment_date: manualForm.appointment_date,
           shift: manualForm.shift || undefined,
           appointment_time: manualForm.appointment_time || undefined,
+          requested_queue_number: manualForm.requested_queue_number ?? undefined,
           form_data: manualForm.form_data,
         },
       })

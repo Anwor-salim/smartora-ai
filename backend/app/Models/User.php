@@ -47,6 +47,18 @@ class User extends Authenticatable
         return $this->role === 'company_admin';
     }
 
+    public function canBookReservedSlots(): bool
+    {
+        if ($this->isSuperAdmin()) {
+            return true;
+        }
+        $perms = is_array($this->staff_permissions) ? $this->staff_permissions : [];
+        if (empty($perms) && $this->isCompanyAdmin()) {
+            return true;
+        }
+        return !empty($perms['appointments']['book_reserved_slots']);
+    }
+
     public function company(): BelongsTo
     {
         return $this->belongsTo(Company::class);

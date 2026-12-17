@@ -101,10 +101,14 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-3 rounded-2xl bg-slate-50/70 p-4 sm:grid-cols-5">
+        <div class="grid grid-cols-1 gap-3 rounded-2xl bg-slate-50/70 p-4 sm:grid-cols-6">
           <div>
             <label class="mb-1 block text-xs font-extrabold text-slate-700">السعة الافتراضية للفترة</label>
             <input v-model.number="scheduleForm.default_slot_capacity" type="number" min="1" max="500" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">بدء الدور الافتراضي</label>
+            <input v-model.number="scheduleForm.default_queue_start_from" type="number" min="1" max="500" placeholder="1" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
           </div>
           <div>
             <label class="mb-1 block text-xs font-extrabold text-slate-700">بداية الصباح</label>
@@ -174,6 +178,15 @@
                 step="0.01"
                 placeholder="رسوم الدخولية"
                 class="w-32 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-emerald-700 focus:border-[#10B981] focus:outline-none sm:text-sm"
+              />
+              <input
+                v-model.number="doc.queue_start_from"
+                type="number"
+                min="1"
+                max="500"
+                :placeholder="`بدء الدور (${scheduleForm.default_queue_start_from || 1})`"
+                title="رقم الدور الذي يبدأ منه التسجيل العام عند هذا الدكتور"
+                class="w-36 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none sm:text-sm"
               />
               <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-extrabold text-slate-600">
                 <input v-model="doc.active" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
@@ -584,6 +597,7 @@ const weekDaysList = [
 const scheduleForm = ref({
   enabled: true,
   default_slot_capacity: 15,
+  default_queue_start_from: 1,
   shifts: {
     morning: { label: 'الفترة الصباحية', default_time: '08:00', end_time: '12:00' },
     evening: { label: 'الفترة المسائية', default_time: '16:00', end_time: '20:00' },
@@ -703,6 +717,7 @@ const loadClinicDoctors = async () => {
       scheduleForm.value = {
         enabled: res.schedule.enabled !== undefined ? Boolean(res.schedule.enabled) : true,
         default_slot_capacity: Number(res.schedule.default_slot_capacity || 15),
+        default_queue_start_from: Number(res.schedule.default_queue_start_from || 1),
         shifts: {
           morning: {
             label: res.schedule.shifts?.morning?.label || 'الفترة الصباحية',

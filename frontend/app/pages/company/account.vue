@@ -321,6 +321,18 @@
           </table>
         </div>
 
+        <label
+          v-if="userForm.permissions.appointments"
+          class="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs font-bold text-[#181A1F]"
+        >
+          <input
+            v-model="userForm.permissions.appointments.book_reserved_slots"
+            type="checkbox"
+            class="h-4 w-4 rounded border-gray-300 accent-[#10B981]"
+          />
+          <span>السماح بالتسجيل في الأدوار المحجوزة الأولى (قبل رقم بدء الدور المحدد للعامة)</span>
+        </label>
+
         <p v-if="teamError" class="rounded-xl bg-red-50 px-3.5 py-2 text-xs font-bold text-red-600">
           {{ teamError }}
         </p>
@@ -459,7 +471,7 @@ const userForm = reactive({
 })
 
 function buildEmptyPermissions(source?: Record<string, any>) {
-  const map: Record<string, Record<PermAction, boolean>> = {}
+  const map: Record<string, Record<string, boolean>> = {}
   for (const mod of availableModules.value) {
     const src = source?.[mod.key] || {}
     map[mod.key] = {
@@ -467,6 +479,7 @@ function buildEmptyPermissions(source?: Record<string, any>) {
       create: !!src.create,
       edit: !!src.edit,
       delete: !!src.delete,
+      ...(mod.key === 'appointments' ? { book_reserved_slots: !!src.book_reserved_slots } : {}),
     }
   }
   return map

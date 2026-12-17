@@ -415,6 +415,13 @@ class BookingSettings
             $defaultCap = 500;
         }
 
+        $defaultQueueStart = (int) ($raw['default_queue_start_from'] ?? 1);
+        if ($defaultQueueStart < 1) {
+            $defaultQueueStart = 1;
+        } elseif ($defaultQueueStart > 500) {
+            $defaultQueueStart = 500;
+        }
+
         $doctors = [];
         $seenIds = [];
         foreach ((array) ($raw['doctors'] ?? []) as $index => $doc) {
@@ -488,11 +495,17 @@ class BookingSettings
                 }
             }
 
+            $docQueueStart = null;
+            if (isset($doc['queue_start_from']) && $doc['queue_start_from'] !== '' && is_numeric($doc['queue_start_from']) && (int) $doc['queue_start_from'] >= 1) {
+                $docQueueStart = min(500, (int) $doc['queue_start_from']);
+            }
+
             $doctors[] = [
                 'id' => $id,
                 'name' => $name,
                 'specialty' => mb_substr(trim((string) ($doc['specialty'] ?? '')), 0, 120),
                 'entry_fee' => isset($doc['entry_fee']) && $doc['entry_fee'] !== '' && is_numeric($doc['entry_fee']) ? max(0, (float) $doc['entry_fee']) : null,
+                'queue_start_from' => $docQueueStart,
                 'active' => array_key_exists('active', $doc) ? (bool) $doc['active'] : true,
                 'registration_window' => self::sanitizeDoctorRegistrationWindow(
                     is_array($doc['registration_window'] ?? null) ? $doc['registration_window'] : null
@@ -504,6 +517,7 @@ class BookingSettings
         return [
             'enabled' => (bool) ($raw['enabled'] ?? false),
             'default_slot_capacity' => $defaultCap,
+            'default_queue_start_from' => $defaultQueueStart,
             'shifts' => $shifts,
             'doctors' => $doctors,
         ];
@@ -531,6 +545,7 @@ class BookingSettings
             'schedule' => [
                 'enabled' => true,
                 'default_slot_capacity' => 15,
+                'default_queue_start_from' => 1,
                 'shifts' => [
                     'morning' => ['label' => 'الفترة الصباحية', 'default_time' => '08:00', 'end_time' => '12:00'],
                     'evening' => ['label' => 'الفترة المسائية', 'default_time' => '16:00', 'end_time' => '20:00'],

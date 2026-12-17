@@ -545,6 +545,56 @@ class AppointmentBookingService
         ));
     }
 
+    public function getEffectiveQueueStartFrom(Company $company, ?string $doctorName = null): int
+    {
+        $cfg = BookingSettings::forCompany($company);
+        $defaultStart = max(1, (int) ($cfg['schedule']['default_queue_start_from'] ?? 1));
+
+        if ($doctorName) {
+            foreach ((array) ($cfg['schedule']['doctors'] ?? []) as $doc) {
+                if (($doc['name'] ?? '') === $doctorName && !empty($doc['queue_start_from'])) {
+                    return max(1, (int) $doc['queue_start_from']);
+                }
+            }
+        }
+
+        return $defaultStart;
+    }
+
+    public function getReservedSlotsStatus(Company $company, Carbon $date, ?string $doctorName = null, ?string $shift = null): array
+    {
+        $startFrom = $this->getEffectiveQueueStartFrom($company, $doctorName);
+        if ($startFrom <= 1) {
+            return [
+                'start_from' => 1,
+                'reserved_slots' => [],
+            ];
+        }
+
+        $query = Appointment::where('company_id', $company->id)
+            ->whereDate('appointment_date', $date->toDateString())
+            ->whereIn('status', Appointment::ACTIVE_STATUSES)
+            ->where('queue_number', '<', $startFrom);
+
+        if ($doctorName && $shift) {
+            $query->where('doctor_name', $doctorName)->where('shift', $shift);
+        }
+
+        $taken = $query->pluck('queue_number')->map(fn ($n) => (int) $n)->all();
+        $slots = [];
+        for ($q = 1; $q < $startFrom; $q++) {
+            $slots[] = [
+                'queue_number' => $q,
+                'available' => !in_array($q, $taken, true),
+            ];
+        }
+
+        return [
+            'start_from' => $startFrom,
+            'reserved_slots' => $slots,
+        ];
+    }
+
     public function getDoctorSlotCapacity(Company $company, array $doctor, string $dayKey, string $shift): int
     {
         $cfg = BookingSettings::forCompany($company);
@@ -593,8 +643,17 @@ class AppointmentBookingService
                 }
 
                 $cap = $this->getDoctorSlotCapacity($company, $doctor, $dayKey, $shiftKey);
+                $startFrom = $this->getEffectiveQueueStartFrom($company, $doctor['name']);
                 $booked = $this->countBookedForDoctorSlot($company, $doctor['name'], $cursor, $shiftKey);
-                $remaining = max(0, $cap - $booked);
+                $maxPublicQueue = (int) Appointment::where('company_id', $company->id)
+                    ->whereDate('appointment_date', $cursor->toDateString())
+                    ->where('doctor_name', $doctor['name'])
+                    ->where('shift', $shiftKey)
+                    ->whereIn('status', Appointment::ACTIVE_STATUSES)
+                    ->where('queue_number', '>=', $startFrom)
+                    ->max('queue_number');
+                $nextPublicQueue = max($startFrom, $maxPublicQueue + 1);
+                $remaining = $nextPublicQueue > $cap ? 0 : ($cap - $nextPublicQueue + 1);
 
                 if ($onlyAvailable && $remaining <= 0) {
                     continue;
@@ -992,13 +1051,14 @@ class AppointmentBookingService
         ?string $time = null,
         ?string $customerName = null,
         ?array $depositData = null,
-        ?array $doctorSlot = null
+        ?array $doctorSlot = null,
+        ?int $requestedQueueNumber = null
     ): array {
         $tz = $this->getCompanyTimezone($company);
         $targetDate = $date->copy()->setTimezone($tz)->startOfDay();
         $dateString = $targetDate->toDateString();
 
-        $txResult = DB::transaction(function () use ($company, $conversation, $formData, $targetDate, $dateString, $time, $customerName, $depositData, $doctorSlot) {
+        $txResult = DB::transaction(function () use ($company, $conversation, $formData, $targetDate, $dateString, $time, $customerName, $depositData, $doctorSlot, $requestedQueueNumber) {
             $doctorName = $doctorSlot['doctor_name'] ?? null;
             $shift = $doctorSlot['shift'] ?? null;
 
@@ -1068,45 +1128,84 @@ class AppointmentBookingService
             $shift = $doctorSlot['shift'] ?? null;
 
             if ($doctorName && $shift) {
-                $bookedForSlot = Appointment::where('company_id', $company->id)
-                    ->whereDate('appointment_date', $dateString)
-                    ->where('doctor_name', $doctorName)
-                    ->where('shift', $shift)
-                    ->whereIn('status', Appointment::ACTIVE_STATUSES)
-                    ->lockForUpdate()
-                    ->count();
                 $slotCapacity = max(1, (int) ($doctorSlot['capacity'] ?? 15));
-                if ($bookedForSlot >= $slotCapacity) {
-                    return [
-                        'ok' => false,
-                        'reason' => 'doctor_slot_full',
-                        'message' => "تم اكتمال عدد الحجوزات عند الدكتور {$doctorName} في هذا الموعد.",
-                        'requested_date' => $targetDate,
-                        'doctor_name' => $doctorName,
-                        'shift' => $shift,
-                    ];
-                }
+                $startFrom = $this->getEffectiveQueueStartFrom($company, $doctorName);
 
-                $maxQueue = (int) Appointment::where('company_id', $company->id)
-                    ->whereDate('appointment_date', $dateString)
-                    ->where('doctor_name', $doctorName)
-                    ->where('shift', $shift)
-                    ->max('queue_number');
-                $queueNumber = $maxQueue + 1;
+                if ($requestedQueueNumber !== null && $requestedQueueNumber >= 1) {
+                    $alreadyTaken = Appointment::where('company_id', $company->id)
+                        ->whereDate('appointment_date', $dateString)
+                        ->where('doctor_name', $doctorName)
+                        ->where('shift', $shift)
+                        ->where('queue_number', $requestedQueueNumber)
+                        ->whereIn('status', Appointment::ACTIVE_STATUSES)
+                        ->lockForUpdate()
+                        ->exists();
+
+                    if ($alreadyTaken) {
+                        return [
+                            'ok' => false,
+                            'reason' => 'queue_number_taken',
+                            'message' => "الدور رقم #{$requestedQueueNumber} محجوز مسبقاً لهذا الطبيب في هذه الفترة.",
+                        ];
+                    }
+                    $queueNumber = $requestedQueueNumber;
+                } else {
+                    $maxQueue = (int) Appointment::where('company_id', $company->id)
+                        ->whereDate('appointment_date', $dateString)
+                        ->where('doctor_name', $doctorName)
+                        ->where('shift', $shift)
+                        ->whereIn('status', Appointment::ACTIVE_STATUSES)
+                        ->lockForUpdate()
+                        ->max('queue_number');
+                    $queueNumber = max($startFrom, $maxQueue + 1);
+
+                    if ($queueNumber > $slotCapacity) {
+                        return [
+                            'ok' => false,
+                            'reason' => 'doctor_slot_full',
+                            'message' => "تم اكتمال عدد الحجوزات عند الدكتور {$doctorName} في هذا الموعد.",
+                            'requested_date' => $targetDate,
+                            'doctor_name' => $doctorName,
+                            'shift' => $shift,
+                        ];
+                    }
+                }
             } else {
-                if ($this->getRemainingSlots($company, $targetDate) <= 0) {
-                    return [
-                        'ok' => false,
-                        'reason' => 'day_full',
-                        'requested_date' => $targetDate,
-                        'next_available' => $this->findNextAvailableDate($company, $targetDate->copy()->addDay()),
-                    ];
-                }
+                $startFrom = $this->getEffectiveQueueStartFrom($company);
 
-                $maxQueue = (int) Appointment::where('company_id', $company->id)
-                    ->whereDate('appointment_date', $dateString)
-                    ->max('queue_number');
-                $queueNumber = $maxQueue + 1;
+                if ($requestedQueueNumber !== null && $requestedQueueNumber >= 1) {
+                    $alreadyTaken = Appointment::where('company_id', $company->id)
+                        ->whereDate('appointment_date', $dateString)
+                        ->where('queue_number', $requestedQueueNumber)
+                        ->whereIn('status', Appointment::ACTIVE_STATUSES)
+                        ->lockForUpdate()
+                        ->exists();
+
+                    if ($alreadyTaken) {
+                        return [
+                            'ok' => false,
+                            'reason' => 'queue_number_taken',
+                            'message' => "الدور رقم #{$requestedQueueNumber} محجوز مسبقاً في هذا التاريخ.",
+                        ];
+                    }
+                    $queueNumber = $requestedQueueNumber;
+                } else {
+                    if ($this->getRemainingSlots($company, $targetDate) <= 0) {
+                        return [
+                            'ok' => false,
+                            'reason' => 'day_full',
+                            'requested_date' => $targetDate,
+                            'next_available' => $this->findNextAvailableDate($company, $targetDate->copy()->addDay()),
+                        ];
+                    }
+
+                    $maxQueue = (int) Appointment::where('company_id', $company->id)
+                        ->whereDate('appointment_date', $dateString)
+                        ->whereIn('status', Appointment::ACTIVE_STATUSES)
+                        ->lockForUpdate()
+                        ->max('queue_number');
+                    $queueNumber = max($startFrom, $maxQueue + 1);
+                }
             }
 
             $bookingCode = 'BK-' . $company->id . '-' . $targetDate->format('md') . '-' . str_pad((string) $queueNumber, 2, '0', STR_PAD_LEFT);

@@ -1315,6 +1315,25 @@ PROMPT
             }
         }
 
+        $reservedStatus = [
+            'start_from' => $bookingService->getEffectiveQueueStartFrom($company, $request->query('doctor_name')),
+            'reserved_slots' => [],
+        ];
+        if ($request->user()?->canBookReservedSlots() && $request->query('date')) {
+            try {
+                $tz = $bookingService->getCompanyTimezone($company);
+                $d = \Carbon\Carbon::parse((string) $request->query('date'), $tz)->startOfDay();
+                $reservedStatus = $bookingService->getReservedSlotsStatus(
+                    $company,
+                    $d,
+                    $request->query('doctor_name') ?: null,
+                    $request->query('shift') ?: null
+                );
+            } catch (\Throwable) {
+                // ignore invalid date query
+            }
+        }
+
         return response()->json([
             'booking' => [
                 'enabled' => $company->hasModule('appointments'),
@@ -1326,6 +1345,10 @@ PROMPT
                 'doctor_schedule_enabled' => $doctorScheduleEnabled,
                 'doctors' => $doctors,
                 'available_dates' => $bookingService->getAvailableDatesSummary($company, 10),
+                'can_book_reserved_slots' => (bool) $request->user()?->canBookReservedSlots(),
+                'default_queue_start_from' => (int) ($bookingCfg['schedule']['default_queue_start_from'] ?? 1),
+                'reserved_slots' => $reservedStatus['reserved_slots'],
+                'effective_queue_start_from' => $reservedStatus['start_from'],
             ],
         ]);
     }
@@ -1350,8 +1373,19 @@ PROMPT
             'appointment_time' => 'nullable|string|max:40',
             'doctor_name' => 'nullable|string|max:120',
             'shift' => 'nullable|string|in:morning,evening',
+            'requested_queue_number' => 'nullable|integer|min:1|max:500',
             'form_data' => 'nullable|array',
         ]);
+
+        $requestedQueue = isset($validated['requested_queue_number']) ? (int) $validated['requested_queue_number'] : null;
+        if ($requestedQueue !== null) {
+            $startFrom = $bookingService->getEffectiveQueueStartFrom($company, $validated['doctor_name'] ?? null);
+            if ($requestedQueue < $startFrom && !$request->user()?->canBookReservedSlots()) {
+                return response()->json([
+                    'message' => 'ليس لديك صلاحية التسجيل في الأدوار المحجوزة الأولى.',
+                ], 403);
+            }
+        }
 
         $phone = \App\Support\PhoneNormalizer::normalize($validated['customer_phone'])
             ?? preg_replace('/\D+/', '', $validated['customer_phone']);
@@ -1400,7 +1434,8 @@ PROMPT
             $validated['appointment_time'] ?? null,
             trim($validated['customer_name']),
             null,
-            $doctorSlot
+            $doctorSlot,
+            $requestedQueue
         );
 
         if (empty($res['ok'])) {
@@ -2074,6 +2109,7 @@ PROMPT
             'schedule' => 'nullable|array',
             'schedule.enabled' => 'nullable|boolean',
             'schedule.default_slot_capacity' => 'nullable|integer|min:1|max:500',
+            'schedule.default_queue_start_from' => 'nullable|integer|min:1|max:500',
             'schedule.shifts' => 'nullable|array',
             'schedule.doctors' => 'nullable|array|max:60',
         ]);
@@ -2197,6 +2233,7 @@ PROMPT
             'schedule' => 'required|array',
             'schedule.enabled' => 'nullable|boolean',
             'schedule.default_slot_capacity' => 'nullable|integer|min:1|max:500',
+            'schedule.default_queue_start_from' => 'nullable|integer|min:1|max:500',
             'schedule.shifts' => 'nullable|array',
             'schedule.doctors' => 'nullable|array|max:60',
             'horizon' => 'nullable|array',

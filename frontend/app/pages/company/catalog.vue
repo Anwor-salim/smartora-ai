@@ -237,6 +237,14 @@
                       <Instagram class="h-3.5 w-3.5" />
                       <span>نشر</span>
                     </button>
+                    <NuxtLink
+                      :to="`/company/social-publishing?product=${it.id}`"
+                      class="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1.5 text-[11px] font-black text-indigo-700 hover:bg-indigo-100"
+                      title="نشر وجدولة المنتج عبر Buffer"
+                    >
+                      <Send class="h-3.5 w-3.5" />
+                      <span>Buffer</span>
+                    </NuxtLink>
                     <button
                       type="button"
                       class="rounded-lg bg-slate-100 p-1.5 text-slate-700 hover:bg-slate-200"

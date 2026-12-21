@@ -1,0 +1,165 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\CatalogItem;
+use App\Models\Company;
+use App\Models\SocialPost;
+use App\Models\User;
+use Carbon\Carbon;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class CompanyBufferPublishingTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function createCompanyAndUser(string $industry = 'store', array $modules = ['catalog', 'orders']): array
+    {
+        $company = Company::create([
+            'name' => 'متجر الأناقة ' . uniqid(),
+            'slug' => 'elegance-store-' . uniqid(),
+            'industry_type' => $industry,
+            'enabled_modules' => $modules,
+            'status' => 'active',
+            'subscription_starts_at' => Carbon::now()->subDay(),
+            'subscription_expires_at' => Carbon::now()->addMonth(),
+        ]);
+
+        $user = User::create([
+            'company_id' => $company->id,
+            'name' => 'مدير المتجر',
+            'email' => 'store-' . uniqid() . '@example.com',
+            'password' => Hash::make('password123'),
+            'role' => 'company_admin',
+            'status' => 'active',
+        ]);
+
+        return [$company, $user];
+    }
+
+    public function test_clinic_without_social_publishing_module_is_forbidden(): void
+    {
+        [, $clinicAdmin] = $this->createCompanyAndUser('clinic', ['appointments']);
+
+        $this->actingAs($clinicAdmin)
+            ->getJson('/api/company/buffer')
+            ->assertStatus(403)
+            ->assertJsonPath('feature_key', 'social_publishing');
+    }
+
+    public function test_store_can_connect_buffer_sync_channels_generate_caption_and_publish_multi_channel(): void
+    {
+        [$company, $user] = $this->createCompanyAndUser('store', ['catalog', 'orders']);
+
+        $item = CatalogItem::create([
+            'company_id' => $company->id,
+            'name' => 'عطر العود الملكي',
+            'category' => 'عطور',
+            'price' => 250,
+            'currency' => 'ر.س',
+            'description' => 'ثبات 24 ساعة برائحة شرقية فاخرة',
+            'image_url' => 'https://smartora.orderssoft.com/api/public-media/sample.jpg',
+            'is_available' => true,
+        ]);
+
+        Http::fake([
+            'https://api.buffer.com' => function ($request) {
+                $query = (string) ($request->data()['query'] ?? '');
+                if (str_contains($query, 'SmartoraGetOrganizations')) {
+                    return Http::response([
+                        'data' => [
+                            'account' => [
+                                'id' => 'acc_1',
+                                'email' => 'store@buffer.test',
+                                'organizations' => [
+                                    ['id' => 'org_1', 'name' => 'Elegance Org'],
+                                ],
+                            ],
+                        ],
+                    ], 200);
+                }
+                if (str_contains($query, 'SmartoraGetChannels')) {
+                    return Http::response([
+                        'data' => [
+                            'channels' => [
+                                ['id' => 'ch_ig', 'name' => '@elegance_ig', 'displayName' => 'Elegance IG', 'service' => 'instagram', 'isDisconnected' => false],
+                                ['id' => 'ch_fb', 'name' => 'Elegance Page', 'displayName' => 'Elegance FB', 'service' => 'facebook', 'isDisconnected' => false],
+                            ],
+                        ],
+                    ], 200);
+                }
+                if (str_contains($query, 'SmartoraCreatePost')) {
+                    return Http::response([
+                        'data' => [
+                            'createPost' => [
+                                'post' => [
+                                    'id' => 'buf_post_' . uniqid(),
+                                    'status' => 'buffer',
+                                    'dueAt' => '2026-12-22T12:00:00.000Z',
+                                ],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                return Http::response(['data' => []], 200);
+            },
+        ]);
+
+        // 1. Connect Buffer & sync channels
+        $connectRes = $this->actingAs($user)
+            ->postJson('/api/company/buffer/connect', [
+                'api_key' => 'buf_test_secret_key_1234567890',
+                'auto_include_store_url' => true,
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('ok', true)
+            ->assertJsonCount(2, 'config.channels');
+
+        // API key must never be exposed in plaintext
+        $this->assertStringNotContainsString('buf_test_secret_key_1234567890', $connectRes->getContent());
+
+        // 2. Generate smart caption (fallback without external Gemini key in test)
+        $capRes = $this->actingAs($user)
+            ->postJson('/api/company/buffer/generate-caption', [
+                'catalog_item_id' => $item->id,
+                'platform' => 'instagram',
+                'tone' => 'promo',
+                'include_store_url' => true,
+            ])
+            ->assertStatus(200);
+
+        $this->assertStringContainsString('عطر العود الملكي', (string) $capRes->json('caption'));
+        $this->assertStringContainsString("/store/{$company->slug}", (string) $capRes->json('caption'));
+
+        // 3. Publish across both channels simultaneously
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/posts', [
+                'channel_ids' => ['ch_ig', 'ch_fb'],
+                'catalog_item_id' => $item->id,
+                'text' => (string) $capRes->json('caption'),
+                'media_urls' => [$item->image_url],
+                'scheduling_mode' => 'addToQueue',
+            ])
+            ->assertStatus(201)
+            ->assertJsonCount(2, 'posts');
+
+        $this->assertEquals(2, SocialPost::where('company_id', $company->id)->where('status', SocialPost::STATUS_QUEUED)->count());
+
+        // 4. Overview endpoint lists channels & posts
+        $this->actingAs($user)
+            ->getJson('/api/company/buffer')
+            ->assertStatus(200)
+            ->assertJsonPath('buffer.connected', true)
+            ->assertJsonPath('counts.queued', 2);
+
+        // 5. Disconnect
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/disconnect')
+            ->assertStatus(200)
+            ->assertJsonPath('buffer.connected', false);
+    }
+}

@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\AdminLogFixController;
 use App\Http\Controllers\Api\AdminSystemHealthController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\CompanyBufferController;
 use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
 use App\Http\Controllers\Api\CompanyDentalController;
@@ -272,6 +273,20 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/feedback/settings', [CompanyModulesController::class, 'updateFeedbackSettings']);
         Route::post('/feedback/request', [CompanyModulesController::class, 'sendFeedbackRequest']);
         Route::delete('/feedback/{id}', [CompanyModulesController::class, 'deleteFeedback']);
+
+        // Buffer Multi-Channel Social Publishing Module (Stores & Enabled Companies)
+        Route::prefix('buffer')->group(function () {
+            Route::get('/', [CompanyBufferController::class, 'index']);
+            Route::post('/connect', [CompanyBufferController::class, 'connect']);
+            Route::post('/sync', [CompanyBufferController::class, 'sync']);
+            Route::put('/settings', [CompanyBufferController::class, 'updateSettings']);
+            Route::post('/disconnect', [CompanyBufferController::class, 'disconnect']);
+            Route::post('/generate-caption', [CompanyBufferController::class, 'generateCaption']);
+            Route::post('/upload-media', [CompanyBufferController::class, 'uploadMedia']);
+            Route::post('/posts', [CompanyBufferController::class, 'createPost']);
+            Route::post('/posts/{id}/retry', [CompanyBufferController::class, 'retryPost']);
+            Route::delete('/posts/{id}', [CompanyBufferController::class, 'deletePost']);
+        });
 
         Route::prefix('channels')->group(function () {
             Route::get('/whatsapp', [CompanyChannelsController::class, 'whatsappStatus']);

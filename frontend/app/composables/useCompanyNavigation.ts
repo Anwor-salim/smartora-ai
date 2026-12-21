@@ -13,6 +13,7 @@ import {
   Package,
   QrCode,
   Receipt,
+  Send,
   Settings,
   Share2,
   ShoppingBag,
@@ -120,6 +121,9 @@ export const useCompanyNavigation = (pendingAppointmentsCount: Ref<number>) => {
       { to: '/company/channels/whatsapp', label: 'ربط الواتساب', icon: QrCode, exact: false, channel: 'whatsapp', permissionKey: 'channels' },
       { to: '/company/channels/instagram', label: 'ربط إنستقرام', icon: Instagram, exact: false, channel: 'instagram', permissionKey: 'channels' },
       { to: '/company/channels/messenger', label: 'ربط ماسنجر فيسبوك', icon: MessageCircle, exact: false, channel: 'messenger', permissionKey: 'channels' },
+      ...(!isStore.value
+        ? [{ to: '/company/social-publishing', label: t('socialPublishing'), icon: Send, exact: false, module: 'social_publishing' }]
+        : []),
       { to: '/company/addons', label: 'الإضافات والمميزات', icon: Sparkles, exact: false, permissionKey: 'account' },
     ],
   })
@@ -218,6 +222,13 @@ export const useCompanyNavigation = (pendingAppointmentsCount: Ref<number>) => {
       items: [
         { to: '/company/orders', label: t('orders'), icon: ShoppingBag, exact: false, module: 'orders', permissionKey: 'orders' },
         { to: '/company/catalog', label: t('catalog'), icon: Package, exact: false, module: 'catalog', permissionKey: 'catalog' },
+        {
+          to: '/company/social-publishing',
+          label: t('socialPublishing'),
+          icon: Send,
+          exact: false,
+          alwaysVisibleInPackage: true,
+        },
         { to: '/company/complaints', label: t('complaints'), icon: MessageSquareWarning, exact: false, module: 'complaints', permissionKey: 'complaints' },
         { to: '/company/leads', label: t('leads'), icon: Users, exact: false, module: 'leads', permissionKey: 'leads' },
       ],

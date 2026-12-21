@@ -45,6 +45,7 @@ export const useLocale = () => {
     reminders: { ar: 'التذكيرات التلقائية', en: 'Auto Reminders' },
     feedback: { ar: 'تقييم رضا العملاء', en: 'Customer Feedback' },
     voiceNotes: { ar: 'الرسائل الصوتية', en: 'Voice Notes' },
+    socialPublishing: { ar: 'النشر عبر Buffer', en: 'Buffer Publishing' },
     addons: { ar: 'الإضافات والمميزات', en: 'Add-ons & Features' },
     featureRequests: { ar: 'طلبات المميزات', en: 'Feature Requests' },
     featuresCatalog: { ar: 'دليل المميزات', en: 'Features Catalog' },

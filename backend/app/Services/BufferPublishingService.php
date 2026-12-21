@@ -1,0 +1,624 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\CatalogItem;
+use App\Models\Company;
+use App\Models\SocialPost;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
+class BufferPublishingService
+{
+    private const GRAPHQL_ENDPOINT = 'https://api.buffer.com';
+
+    /**
+     * Return safe, sanitized Buffer configuration for the frontend (never exposes raw API key).
+     *
+     * @return array<string, mixed>
+     */
+    public function getSafeConfig(Company $company): array
+    {
+        $cfg = is_array($company->settings['buffer'] ?? null) ? $company->settings['buffer'] : [];
+        $hasKey = !empty($cfg['api_key_encrypted']);
+
+        return [
+            'connected' => $hasKey,
+            'api_key_masked' => $cfg['api_key_masked'] ?? null,
+            'account_email' => $cfg['account_email'] ?? null,
+            'organizations' => $cfg['organizations'] ?? [],
+            'channels' => $cfg['channels'] ?? [],
+            'auto_include_store_url' => (bool) ($cfg['auto_include_store_url'] ?? true),
+            'connected_at' => $cfg['connected_at'] ?? null,
+            'last_synced_at' => $cfg['last_synced_at'] ?? null,
+            'storefront_url' => $this->storefrontUrl($company),
+        ];
+    }
+
+    public function storefrontUrl(Company $company): ?string
+    {
+        if (empty($company->slug)) {
+            return null;
+        }
+
+        $base = rtrim((string) config('app.url', 'https://smartora.orderssoft.com'), '/');
+
+        return "{$base}/store/{$company->slug}";
+    }
+
+    public function getApiKey(Company $company): ?string
+    {
+        $encrypted = $company->settings['buffer']['api_key_encrypted'] ?? null;
+        if (!is_string($encrypted) || $encrypted === '') {
+            return null;
+        }
+
+        try {
+            return Crypt::decryptString($encrypted);
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Validate a Buffer API key, fetch organizations & connected channels, and save encrypted credentials.
+     *
+     * @return array{ok: bool, message: string, config?: array<string, mixed>}
+     */
+    public function connectAndSync(Company $company, string $apiKey, bool $autoIncludeStoreUrl = true): array
+    {
+        $apiKey = trim($apiKey);
+        if ($apiKey === '' || strlen($apiKey) < 10) {
+            return [
+                'ok' => false,
+                'message' => 'يرجى إدخال مفتاح Buffer API Key صالح.',
+            ];
+        }
+
+        $sync = $this->fetchAccountAndChannels($apiKey);
+        if (!$sync['ok']) {
+            return [
+                'ok' => false,
+                'message' => $sync['message'],
+            ];
+        }
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $existing = is_array($settings['buffer'] ?? null) ? $settings['buffer'] : [];
+        $now = Carbon::now()->format('Y-m-d H:i:s');
+
+        $settings['buffer'] = array_merge($existing, [
+            'api_key_encrypted' => Crypt::encryptString($apiKey),
+            'api_key_masked' => $this->maskKey($apiKey),
+            'account_email' => $sync['account_email'],
+            'organizations' => $sync['organizations'],
+            'channels' => $sync['channels'],
+            'auto_include_store_url' => $autoIncludeStoreUrl,
+            'connected_at' => $existing['connected_at'] ?? $now,
+            'last_synced_at' => $now,
+        ]);
+
+        $company->update(['settings' => $settings]);
+
+        $count = count($sync['channels']);
+
+        return [
+            'ok' => true,
+            'message' => $count > 0
+                ? "تم ربط حساب Buffer بنجاح ومزامنة {$count} قناة نشر."
+                : 'تم ربط حساب Buffer بنجاح، لكن لا توجد قنوات تواصل مرتبطة به حالياً داخل Buffer.',
+            'config' => $this->getSafeConfig($company->fresh()),
+        ];
+    }
+
+    /**
+     * Re-sync channels using the already stored encrypted Buffer API key.
+     *
+     * @return array{ok: bool, message: string, config?: array<string, mixed>}
+     */
+    public function syncExisting(Company $company): array
+    {
+        $apiKey = $this->getApiKey($company);
+        if (!$apiKey) {
+            return [
+                'ok' => false,
+                'message' => 'حساب Buffer غير مربوط حالياً. أضف مفتاح API Key أولاً.',
+            ];
+        }
+
+        $autoInclude = (bool) ($company->settings['buffer']['auto_include_store_url'] ?? true);
+
+        return $this->connectAndSync($company, $apiKey, $autoInclude);
+    }
+
+    public function disconnect(Company $company): void
+    {
+        $settings = is_array($company->settings) ? $company->settings : [];
+        unset($settings['buffer']);
+        $company->update(['settings' => $settings]);
+    }
+
+    /**
+     * Query Buffer GraphQL API for the account's organizations and their connected channels.
+     *
+     * @return array<string, mixed>
+     */
+    public function fetchAccountAndChannels(string $apiKey): array
+    {
+        $orgQuery = <<<'GQL'
+query SmartoraGetOrganizations {
+  account {
+    id
+    email
+    organizations {
+      id
+      name
+    }
+  }
+}
+GQL;
+
+        $orgResp = $this->graphql($apiKey, $orgQuery);
+        if (!$orgResp['ok']) {
+            return [
+                'ok' => false,
+                'message' => $orgResp['message'],
+            ];
+        }
+
+        $account = $orgResp['data']['account'] ?? null;
+        if (!is_array($account)) {
+            return [
+                'ok' => false,
+                'message' => 'تعذر قراءة بيانات حساب Buffer. تأكد من صحة مفتاح API Key وصلاحياته.',
+            ];
+        }
+
+        $orgs = is_array($account['organizations'] ?? null) ? $account['organizations'] : [];
+        $channels = [];
+
+        foreach ($orgs as $org) {
+            $orgId = (string) ($org['id'] ?? '');
+            $orgName = (string) ($org['name'] ?? '');
+            if ($orgId === '') {
+                continue;
+            }
+
+            $orgIdLiteral = json_encode($orgId, JSON_UNESCAPED_SLASHES);
+            $chQuery = <<<GQL
+query SmartoraGetChannels {
+  channels(input: { organizationId: {$orgIdLiteral} }) {
+    id
+    name
+    displayName
+    service
+    avatar
+    isDisconnected
+  }
+}
+GQL;
+
+            $chResp = $this->graphql($apiKey, $chQuery);
+            if (!$chResp['ok']) {
+                // Retry with minimal fields in case schema differs slightly
+                $fallbackQuery = <<<GQL
+query SmartoraGetChannelsFallback {
+  channels(input: { organizationId: {$orgIdLiteral} }) {
+    id
+    name
+    service
+  }
+}
+GQL;
+                $chResp = $this->graphql($apiKey, $fallbackQuery);
+            }
+
+            if ($chResp['ok'] && is_array($chResp['data']['channels'] ?? null)) {
+                foreach ($chResp['data']['channels'] as $ch) {
+                    if (!is_array($ch) || empty($ch['id'])) {
+                        continue;
+                    }
+                    $channels[] = [
+                        'id' => (string) $ch['id'],
+                        'name' => (string) ($ch['displayName'] ?? $ch['name'] ?? $ch['id']),
+                        'handle' => (string) ($ch['name'] ?? ''),
+                        'service' => strtolower((string) ($ch['service'] ?? 'social')),
+                        'avatar' => $ch['avatar'] ?? null,
+                        'is_disconnected' => (bool) ($ch['isDisconnected'] ?? false),
+                        'organization_id' => $orgId,
+                        'organization_name' => $orgName,
+                    ];
+                }
+            }
+        }
+
+        return [
+            'ok' => true,
+            'account_email' => $account['email'] ?? null,
+            'organizations' => array_values(array_map(fn ($o) => [
+                'id' => (string) ($o['id'] ?? ''),
+                'name' => (string) ($o['name'] ?? ''),
+            ], $orgs)),
+            'channels' => $channels,
+        ];
+    }
+
+    /**
+     * Dispatch a SocialPost to Buffer GraphQL API (createPost mutation).
+     */
+    public function publishPost(Company $company, SocialPost $post): SocialPost
+    {
+        $apiKey = $this->getApiKey($company);
+        if (!$apiKey) {
+            $post->update([
+                'status' => SocialPost::STATUS_FAILED,
+                'error_message' => 'حساب Buffer غير مربوط أو مفتاح API Key مفقود.',
+            ]);
+
+            return $post->fresh();
+        }
+
+        $mediaUrls = array_values(array_filter(
+            is_array($post->media_urls) ? $post->media_urls : [],
+            fn ($u) => is_string($u) && filter_var(trim($u), FILTER_VALIDATE_URL)
+        ));
+
+        $mode = $post->scheduling_mode ?: 'addToQueue';
+        $saveToDraft = $mode === 'saveToDraft';
+        $graphqlMode = match ($mode) {
+            'shareNow' => 'shareNow',
+            'customScheduled' => 'customScheduled',
+            default => 'addToQueue',
+        };
+
+        $dueAtIso = null;
+        if ($graphqlMode === 'customScheduled' && $post->scheduled_at) {
+            $dueAtIso = $post->scheduled_at->copy()->utc()->toIso8601String();
+        }
+
+        // Attempt 1: send with assets.images if media is present
+        $attempt = $this->executeCreatePost($apiKey, $post->channel_id, $post->text, $graphqlMode, $saveToDraft, $dueAtIso, $mediaUrls, 'images_object');
+
+        // Fallback shape if Buffer schema expects array-style assets
+        if (!$attempt['ok'] && !empty($mediaUrls) && str_contains(strtolower($attempt['message']), 'asset')) {
+            $attempt = $this->executeCreatePost($apiKey, $post->channel_id, $post->text, $graphqlMode, $saveToDraft, $dueAtIso, $mediaUrls, 'assets_list');
+        }
+
+        if (!$attempt['ok']) {
+            Log::warning("Buffer createPost failed for company {$company->id}, post {$post->id}: {$attempt['message']}");
+            $post->update([
+                'status' => SocialPost::STATUS_FAILED,
+                'error_message' => mb_substr($attempt['message'], 0, 1000),
+                'raw_response' => $attempt['raw'] ?? null,
+            ]);
+
+            return $post->fresh();
+        }
+
+        $created = $attempt['post'] ?? [];
+        $newStatus = match ($mode) {
+            'shareNow' => SocialPost::STATUS_PUBLISHED,
+            'customScheduled' => SocialPost::STATUS_SCHEDULED,
+            'saveToDraft' => SocialPost::STATUS_DRAFT,
+            default => SocialPost::STATUS_QUEUED,
+        };
+
+        $post->update([
+            'status' => $newStatus,
+            'buffer_post_id' => $created['id'] ?? null,
+            'buffer_due_at' => $created['dueAt'] ?? $dueAtIso,
+            'error_message' => null,
+            'raw_response' => $created,
+            'published_at' => $newStatus === SocialPost::STATUS_PUBLISHED ? Carbon::now() : $post->published_at,
+        ]);
+
+        return $post->fresh();
+    }
+
+    /**
+     * Generate a persuasive Arabic social media marketing caption via Gemini (with data-driven fallback).
+     *
+     * @param  array<string, mixed>  $options
+     */
+    public function generateSmartCaption(Company $company, ?CatalogItem $item = null, array $options = []): string
+    {
+        $platform = strtolower(trim((string) ($options['platform'] ?? 'general')));
+        $tone = strtolower(trim((string) ($options['tone'] ?? 'engaging')));
+        $customPrompt = trim((string) ($options['topic'] ?? ''));
+        $includeLink = (bool) ($options['include_store_url'] ?? ($company->settings['buffer']['auto_include_store_url'] ?? true));
+        $storeUrl = $includeLink ? $this->storefrontUrl($company) : null;
+
+        $platformHint = match ($platform) {
+            'twitter', 'x' => 'منصة X (تويتر): اجعل النص مختصراً وجذاباً أقل من 240 حرفاً.',
+            'instagram' => 'منصة إنستقرام: نص تسويقي جذاب مع إيموجي متوازنة و5-7 هاشتاجات عربية مناسبة.',
+            'tiktok' => 'منصة تيك توك: نص شبابي سريع ومشوق مع 4-5 هاشتاجات.',
+            'facebook' => 'منصة فيسبوك: نص تسويقي واضح يبرز المميزات والسعر ودعوة صريحة للطلب.',
+            'linkedin' => 'منصة لينكدإن: أسلوب احترافي ومهني.',
+            default => 'منصات التواصل الاجتماعي: نص تسويقي عربي جذاب ومنظم مع 4-6 هاشتاجات.',
+        };
+
+        $toneHint = match ($tone) {
+            'luxury' => 'نبرة فاخرة وراقية.',
+            'promo' => 'نبرة عرض خاص وتخفيض تحفّز على الطلب السريع.',
+            'short' => 'نبرة مختصرة ومباشرة جداً (سطرين أو ثلاثة فقط).',
+            default => 'نبرة تفاعلية وودودة تشجع العميل على التواصل والشراء.',
+        };
+
+        $productContext = '';
+        if ($item) {
+            $currency = $item->currency ?: ($company->settings['catalog_currency'] ?? 'ر.س');
+            $details = [
+                "اسم المنتج: {$item->name}",
+                "السعر: {$item->price} {$currency}",
+            ];
+            if (!empty($item->category)) {
+                $details[] = "التصنيف: {$item->category}";
+            }
+            if (!empty($item->description)) {
+                $details[] = 'الوصف: ' . mb_substr((string) $item->description, 0, 500);
+            }
+            if (!empty($item->colors) && is_array($item->colors)) {
+                $details[] = 'الألوان المتوفرة: ' . implode('، ', $item->colors);
+            }
+            if (!empty($item->sizes) && is_array($item->sizes)) {
+                $details[] = 'المقاسات المتوفرة: ' . implode('، ', $item->sizes);
+            }
+            $productContext = implode("\n", $details);
+        }
+
+        $geminiKey = trim((string) ($company->settings['gemini_api_key'] ?? env('GEMINI_API_KEY', '')));
+        if ($geminiKey !== '' && strlen($geminiKey) >= 25) {
+            $prompt = "أنت كاتب محتوى تسويقي محترف لمتجر «{$company->name}».\n"
+                . "المطلوب: اكتب منشوراً تسويقياً جاهزاً للنشر مباشرة باللغة العربية (بدون مقدمات مثل 'إليك المنشور').\n"
+                . "- {$platformHint}\n"
+                . "- {$toneHint}\n"
+                . ($productContext !== '' ? "\nبيانات المنتج:\n{$productContext}\n" : '')
+                . ($customPrompt !== '' ? "\nفكرة/ملاحظة إضافية من صاحب المتجر: {$customPrompt}\n" : '')
+                . ($storeUrl ? "\nأضف رابط المتجر للطلب المباشر في نهاية المنشور: {$storeUrl}\n" : '');
+
+            foreach (['models/gemini-flash-lite-latest', 'models/gemini-3.5-flash-lite', 'models/gemini-flash-latest'] as $model) {
+                try {
+                    $resp = Http::timeout(15)
+                        ->acceptJson()
+                        ->post("https://generativelanguage.googleapis.com/v1beta/{$model}:generateContent?key={$geminiKey}", [
+                            'contents' => [
+                                ['role' => 'user', 'parts' => [['text' => $prompt]]],
+                            ],
+                            'generationConfig' => [
+                                'temperature' => 0.7,
+                                'maxOutputTokens' => 500,
+                            ],
+                        ]);
+
+                    if ($resp->successful()) {
+                        $parts = data_get($resp->json(), 'candidates.0.content.parts', []);
+                        $text = '';
+                        foreach ($parts as $p) {
+                            if (!empty($p['thought'])) {
+                                continue;
+                            }
+                            if (!empty($p['text'])) {
+                                $text .= $p['text'];
+                            }
+                        }
+                        $text = trim($text);
+                        if ($text !== '') {
+                            return $text;
+                        }
+                    }
+                } catch (Throwable $e) {
+                    Log::warning("Buffer caption generation failed on {$model}: " . $e->getMessage());
+                }
+            }
+        }
+
+        // Clean Arabic data-driven fallback
+        if ($item) {
+            $currency = $item->currency ?: ($company->settings['catalog_currency'] ?? 'ر.س');
+            $lines = [
+                "✨ متوفر الآن لدى {$company->name}: {$item->name}",
+                "💰 السعر: {$item->price} {$currency}",
+            ];
+            if (!empty($item->description)) {
+                $lines[] = mb_substr((string) $item->description, 0, 220);
+            }
+            $lines[] = '📩 اطلب الآن بسهولة وتواصل معنا فوراً!';
+            if ($storeUrl) {
+                $lines[] = "🛒 رابط المتجر: {$storeUrl}";
+            }
+
+            return implode("\n\n", $lines);
+        }
+
+        $fallback = "✨ عروض ومنتجات مميزة بانتظارك في {$company->name}!\n"
+            . ($customPrompt !== '' ? "{$customPrompt}\n" : '')
+            . '📩 تواصل معنا الآن للطلب والاستفسار.';
+
+        if ($storeUrl) {
+            $fallback .= "\n🛒 تصفح المتجر: {$storeUrl}";
+        }
+
+        return $fallback;
+    }
+
+    /**
+     * @param  array<int, string>  $mediaUrls
+     * @return array{ok: bool, message: string, post?: array<string, mixed>, raw?: mixed}
+     */
+    protected function executeCreatePost(
+        string $apiKey,
+        string $channelId,
+        string $text,
+        string $graphqlMode,
+        bool $saveToDraft,
+        ?string $dueAtIso,
+        array $mediaUrls,
+        string $assetShape
+    ): array {
+        $fields = [
+            'text: ' . json_encode($text, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            'channelId: ' . json_encode($channelId, JSON_UNESCAPED_SLASHES),
+            'schedulingType: automatic',
+            'mode: ' . $graphqlMode,
+        ];
+
+        if ($saveToDraft) {
+            $fields[] = 'saveToDraft: true';
+        }
+
+        if ($dueAtIso !== null) {
+            $fields[] = 'dueAt: ' . json_encode($dueAtIso, JSON_UNESCAPED_SLASHES);
+        }
+
+        if (!empty($mediaUrls)) {
+            if ($assetShape === 'images_object') {
+                $imgs = array_map(
+                    fn (string $u) => '{ url: ' . json_encode($u, JSON_UNESCAPED_SLASHES) . ' }',
+                    array_slice($mediaUrls, 0, 10)
+                );
+                $fields[] = 'assets: { images: [' . implode(', ', $imgs) . '] }';
+            } else {
+                $imgs = array_map(
+                    fn (string $u) => '{ image: { url: ' . json_encode($u, JSON_UNESCAPED_SLASHES) . ' } }',
+                    array_slice($mediaUrls, 0, 10)
+                );
+                $fields[] = 'assets: [' . implode(', ', $imgs) . ']';
+            }
+        }
+
+        $inputBlock = implode("\n      ", $fields);
+
+        $mutation = <<<GQL
+mutation SmartoraCreatePost {
+  createPost(
+    input: {
+      {$inputBlock}
+    }
+  ) {
+    ... on PostActionSuccess {
+      post {
+        id
+        status
+        dueAt
+      }
+    }
+    ... on MutationError {
+      message
+    }
+  }
+}
+GQL;
+
+        $resp = $this->graphql($apiKey, $mutation);
+        if (!$resp['ok']) {
+            return $resp;
+        }
+
+        $result = $resp['data']['createPost'] ?? null;
+        if (!is_array($result)) {
+            return [
+                'ok' => false,
+                'message' => 'استجابة غير متوقعة من Buffer createPost.',
+                'raw' => $resp['raw'] ?? null,
+            ];
+        }
+
+        if (!empty($result['message']) && empty($result['post'])) {
+            return [
+                'ok' => false,
+                'message' => (string) $result['message'],
+                'raw' => $result,
+            ];
+        }
+
+        if (!empty($result['post'])) {
+            return [
+                'ok' => true,
+                'message' => 'تم إرسال المنشور إلى Buffer بنجاح.',
+                'post' => $result['post'],
+                'raw' => $result,
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'message' => 'لم يرجع Buffer بيانات المنشور المنشأ.',
+            'raw' => $result,
+        ];
+    }
+
+    /**
+     * Execute a GraphQL request against Buffer API.
+     *
+     * @return array{ok: bool, message: string, data?: array<string, mixed>, raw?: mixed}
+     */
+    protected function graphql(string $apiKey, string $query): array
+    {
+        try {
+            $resp = Http::timeout(20)
+                ->withHeaders([
+                    'Authorization' => 'Bearer ' . $apiKey,
+                    'Content-Type' => 'application/json',
+                    'Accept' => 'application/json',
+                ])
+                ->post(self::GRAPHQL_ENDPOINT, [
+                    'query' => $query,
+                ]);
+
+            $json = $resp->json();
+
+            if ($resp->status() === 401 || $resp->status() === 403) {
+                return [
+                    'ok' => false,
+                    'message' => 'مفتاح Buffer API Key غير صالح أو منتهي الصلاحية (HTTP ' . $resp->status() . ').',
+                    'raw' => $json,
+                ];
+            }
+
+            if (!$resp->successful()) {
+                $err = data_get($json, 'errors.0.message') ?? data_get($json, 'message') ?? ('HTTP ' . $resp->status());
+
+                return [
+                    'ok' => false,
+                    'message' => 'خطأ من خادم Buffer: ' . mb_substr((string) $err, 0, 300),
+                    'raw' => $json,
+                ];
+            }
+
+            if (!empty($json['errors']) && is_array($json['errors'])) {
+                $firstErr = (string) ($json['errors'][0]['message'] ?? 'Buffer GraphQL error');
+
+                return [
+                    'ok' => false,
+                    'message' => $firstErr,
+                    'raw' => $json,
+                ];
+            }
+
+            return [
+                'ok' => true,
+                'message' => 'OK',
+                'data' => is_array($json['data'] ?? null) ? $json['data'] : [],
+                'raw' => $json,
+            ];
+        } catch (Throwable $e) {
+            return [
+                'ok' => false,
+                'message' => 'تعذر الاتصال بخادم Buffer: ' . mb_substr($e->getMessage(), 0, 220),
+            ];
+        }
+    }
+
+    protected function maskKey(string $apiKey): string
+    {
+        $len = strlen($apiKey);
+        if ($len <= 10) {
+            return str_repeat('•', $len);
+        }
+
+        return substr($apiKey, 0, 6) . '••••••' . substr($apiKey, -4);
+    }
+}

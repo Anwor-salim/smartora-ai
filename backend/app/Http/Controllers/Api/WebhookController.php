@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\ProcessInboundWebhookJob;
 use App\Models\CatalogItem;
 use App\Models\Company;
 use App\Models\Conversation;
@@ -43,7 +44,30 @@ class WebhookController extends Controller
      */
     public function waha(Request $request): JsonResponse
     {
+        $event = $request->input('event');
+        if (is_string($event) && $event !== '' && !in_array($event, ['message', 'message.any'], true)) {
+            return response()->json([
+                'status' => 'ignored',
+                'message' => "Non-message event ({$event}) ignored",
+            ]);
+        }
+
+        if ($this->shouldQueueWebhooks($request)) {
+            ProcessInboundWebhookJob::dispatch('waha', $request->all(), null);
+
+            return response()->json(['status' => 'queued'], 200);
+        }
+
         return $this->processInboundWebhook($request, autoSendViaWaha: true);
+    }
+
+    protected function shouldQueueWebhooks(Request $request): bool
+    {
+        if ($request->attributes->get('_from_queue') === true) {
+            return false;
+        }
+
+        return config('queue.default', 'sync') !== 'sync';
     }
 
     /**
@@ -125,25 +149,34 @@ class WebhookController extends Controller
     public function handleMetaWebhook(Request $request, ?string $company = null): JsonResponse
     {
         $payload = $request->all();
+        $fromQueue = $request->attributes->get('_from_queue') === true;
 
-        $companySecret = $this->resolveCompanySignatureSecret($company, 'meta_app_secret', function () use ($payload) {
-            $pid = (string) ($payload['entry'][0]['changes'][0]['value']['metadata']['phone_number_id'] ?? '');
-            return $pid !== '' ? Company::where('meta_phone_number_id', $pid)->first() : null;
-        });
-        $globalWaSecret = trim((string) env('META_WHATSAPP_APP_SECRET', ''));
+        if (!$fromQueue) {
+            $companySecret = $this->resolveCompanySignatureSecret($company, 'meta_app_secret', function () use ($payload) {
+                $pid = (string) ($payload['entry'][0]['changes'][0]['value']['metadata']['phone_number_id'] ?? '');
+                return $pid !== '' ? Company::where('meta_phone_number_id', $pid)->first() : null;
+            });
+            $globalWaSecret = trim((string) env('META_WHATSAPP_APP_SECRET', ''));
 
-        if ($companySecret !== null) {
-            if (!$this->isValidMetaSignature($request, $companySecret, true)) {
-                Log::warning('WhatsApp Meta webhook per-company signature mismatch rejected.');
+            if ($companySecret !== null) {
+                if (!$this->isValidMetaSignature($request, $companySecret, true)) {
+                    Log::warning('WhatsApp Meta webhook per-company signature mismatch rejected.');
+                    return response()->json(['status' => 'forbidden'], 403);
+                }
+            } elseif ($globalWaSecret !== '' && !$this->isValidMetaSignature($request, $globalWaSecret, false)) {
+                Log::warning('WhatsApp Meta webhook global signature mismatch rejected.');
                 return response()->json(['status' => 'forbidden'], 403);
             }
-        } elseif ($globalWaSecret !== '' && !$this->isValidMetaSignature($request, $globalWaSecret, false)) {
-            Log::warning('WhatsApp Meta webhook global signature mismatch rejected.');
-            return response()->json(['status' => 'forbidden'], 403);
         }
 
         if (($payload['object'] ?? null) !== 'whatsapp_business_account') {
             return response()->json(['status' => 'ignored'], 200);
+        }
+
+        if ($this->shouldQueueWebhooks($request)) {
+            ProcessInboundWebhookJob::dispatch('meta_whatsapp', $payload, $company);
+
+            return response()->json(['status' => 'queued'], 200);
         }
 
         $entries = $payload['entry'] ?? [];
@@ -283,33 +316,43 @@ class WebhookController extends Controller
     public function handleInstagramWebhook(Request $request, ?string $company = null): JsonResponse
     {
         $payload = $request->all();
-        $signatureHeader = $request->header('X-Hub-Signature-256');
-        Log::info('Instagram webhook received', [
-            'company_param' => $company,
-            'object' => $payload['object'] ?? null,
-            'entries' => count($payload['entry'] ?? []),
-            'has_sig' => !empty($signatureHeader),
-        ]);
+        $fromQueue = $request->attributes->get('_from_queue') === true;
 
-        // Per-company BYOA secret check first (strict), then optional global secret fallback
-        $companySecret = $this->resolveCompanySignatureSecret($company, 'instagram_app_secret', function () use ($payload) {
-            $entryId = (string) ($payload['entry'][0]['id'] ?? '');
-            return $entryId !== '' ? Company::where('instagram_account_id', $entryId)->first() : null;
-        });
-        $globalIgSecret = trim((string) (config('services.meta_instagram.app_secret') ?: env('META_INSTAGRAM_APP_SECRET', '')));
+        if (!$fromQueue) {
+            $signatureHeader = $request->header('X-Hub-Signature-256');
+            Log::info('Instagram webhook received', [
+                'company_param' => $company,
+                'object' => $payload['object'] ?? null,
+                'entries' => count($payload['entry'] ?? []),
+                'has_sig' => !empty($signatureHeader),
+            ]);
 
-        if ($companySecret !== null) {
-            if (!$this->isValidMetaSignature($request, $companySecret, true)) {
-                Log::warning('Instagram webhook per-company signature mismatch rejected.');
+            // Per-company BYOA secret check first (strict), then optional global secret fallback
+            $companySecret = $this->resolveCompanySignatureSecret($company, 'instagram_app_secret', function () use ($payload) {
+                $entryId = (string) ($payload['entry'][0]['id'] ?? '');
+                return $entryId !== '' ? Company::where('instagram_account_id', $entryId)->first() : null;
+            });
+            $globalIgSecret = trim((string) (config('services.meta_instagram.app_secret') ?: env('META_INSTAGRAM_APP_SECRET', '')));
+
+            if ($companySecret !== null) {
+                if (!$this->isValidMetaSignature($request, $companySecret, true)) {
+                    Log::warning('Instagram webhook per-company signature mismatch rejected.');
+                    return response()->json(['status' => 'forbidden'], 403);
+                }
+            } elseif ($globalIgSecret !== '' && !$this->isValidMetaSignature($request, $globalIgSecret, false)) {
+                Log::warning('Instagram webhook signature mismatch rejected.');
                 return response()->json(['status' => 'forbidden'], 403);
             }
-        } elseif ($globalIgSecret !== '' && !$this->isValidMetaSignature($request, $globalIgSecret, false)) {
-            Log::warning('Instagram webhook signature mismatch rejected.');
-            return response()->json(['status' => 'forbidden'], 403);
         }
 
         if (($payload['object'] ?? null) !== 'instagram') {
             return response()->json(['status' => 'ignored'], 200);
+        }
+
+        if ($this->shouldQueueWebhooks($request)) {
+            ProcessInboundWebhookJob::dispatch('instagram', $payload, $company);
+
+            return response()->json(['status' => 'queued'], 200);
         }
 
         $instagramService = app(InstagramService::class);
@@ -778,26 +821,35 @@ class WebhookController extends Controller
     public function handleMessengerWebhook(Request $request, ?string $company = null): JsonResponse
     {
         $payload = $request->all();
+        $fromQueue = $request->attributes->get('_from_queue') === true;
 
-        // Per-company BYOA secret check first (strict), fallback to global META_MESSENGER_APP_SECRET
-        $companySecret = $this->resolveCompanySignatureSecret($company, 'messenger_app_secret', function () use ($payload) {
-            $entryPage = (string) ($payload['entry'][0]['id'] ?? '');
-            return $entryPage !== '' ? Company::where('messenger_page_id', $entryPage)->first() : null;
-        });
-        $globalFbSecret = trim((string) env('META_MESSENGER_APP_SECRET', ''));
+        if (!$fromQueue) {
+            // Per-company BYOA secret check first (strict), fallback to global META_MESSENGER_APP_SECRET
+            $companySecret = $this->resolveCompanySignatureSecret($company, 'messenger_app_secret', function () use ($payload) {
+                $entryPage = (string) ($payload['entry'][0]['id'] ?? '');
+                return $entryPage !== '' ? Company::where('messenger_page_id', $entryPage)->first() : null;
+            });
+            $globalFbSecret = trim((string) env('META_MESSENGER_APP_SECRET', ''));
 
-        if ($companySecret !== null) {
-            if (!$this->isValidMetaSignature($request, $companySecret, true)) {
-                Log::warning('Messenger webhook per-company signature mismatch or missing header rejected.');
+            if ($companySecret !== null) {
+                if (!$this->isValidMetaSignature($request, $companySecret, true)) {
+                    Log::warning('Messenger webhook per-company signature mismatch or missing header rejected.');
+                    return response()->json(['status' => 'forbidden'], 403);
+                }
+            } elseif ($globalFbSecret !== '' && !$this->isValidMetaSignature($request, $globalFbSecret, true)) {
+                Log::warning('Messenger webhook signature mismatch or missing header rejected.');
                 return response()->json(['status' => 'forbidden'], 403);
             }
-        } elseif ($globalFbSecret !== '' && !$this->isValidMetaSignature($request, $globalFbSecret, true)) {
-            Log::warning('Messenger webhook signature mismatch or missing header rejected.');
-            return response()->json(['status' => 'forbidden'], 403);
         }
 
         if (($payload['object'] ?? null) !== 'page') {
             return response()->json(['status' => 'ignored'], 200);
+        }
+
+        if ($this->shouldQueueWebhooks($request)) {
+            ProcessInboundWebhookJob::dispatch('messenger', $payload, $company);
+
+            return response()->json(['status' => 'queued'], 200);
         }
 
         $messengerService = app(MessengerService::class);

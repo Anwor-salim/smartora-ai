@@ -23,6 +23,19 @@ fi
 php artisan schedule:clear-cache || true
 php artisan schedule:work >> storage/logs/scheduler.log 2>&1 &
 
-# Run multiple PHP CLI workers so outbound Meta API calls (publishing/OAuth) do not deadlock inbound /api/public-media fetches
-export PHP_CLI_SERVER_WORKERS="${PHP_CLI_SERVER_WORKERS:-8}"
+# Start background Queue Workers when QUEUE_CONNECTION is not sync (for async Meta/WAHA/IG/FB webhooks)
+if [ "${QUEUE_CONNECTION:-sync}" != "sync" ]; then
+    WORKER_COUNT="${QUEUE_WORKERS:-3}"
+    for i in $(seq 1 "$WORKER_COUNT"); do
+        (
+            while true; do
+                php artisan queue:work --sleep=1 --tries=3 --timeout=90 --max-time=3600 >> storage/logs/queue.log 2>&1 || true
+                sleep 2
+            done
+        ) &
+    done
+fi
+
+# Run multiple PHP CLI workers so concurrent API requests & outbound calls do not block each other
+export PHP_CLI_SERVER_WORKERS="${PHP_CLI_SERVER_WORKERS:-16}"
 exec php artisan serve --host=0.0.0.0 --port=8000 --no-reload

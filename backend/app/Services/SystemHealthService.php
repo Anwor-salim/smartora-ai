@@ -190,12 +190,37 @@ class SystemHealthService
                 ? (int) (filesize($dbPath) ?: 0)
                 : null;
 
+            $journalMode = null;
+            if ($driver === 'sqlite') {
+                try {
+                    $row = DB::selectOne('PRAGMA journal_mode');
+                    $journalMode = is_object($row) ? strtoupper((string) ($row->journal_mode ?? '')) : null;
+                } catch (Throwable) {
+                    $journalMode = null;
+                }
+            }
+
+            $pendingJobs = 0;
+            $failedJobs = 0;
+            try {
+                $pendingJobs = (int) DB::table('jobs')->count();
+                $failedJobs = (int) DB::table('failed_jobs')->count();
+            } catch (Throwable) {
+                // tables may not exist in minimal setups
+            }
+
             return [
                 'online' => true,
                 'driver' => $driver,
+                'journal_mode' => $journalMode,
                 'latency_ms' => $latencyMs,
                 'size_bytes' => $sizeBytes,
                 'size_formatted' => $sizeBytes !== null ? $this->formatBytes($sizeBytes) : null,
+                'queue' => [
+                    'connection' => (string) config('queue.default'),
+                    'pending_jobs' => $pendingJobs,
+                    'failed_jobs' => $failedJobs,
+                ],
                 'tables' => [
                     'companies' => Company::count(),
                     'users' => User::count(),

@@ -236,8 +236,10 @@
                 <Database class="h-5 w-5" />
               </div>
               <div>
-                <h3 class="text-sm font-black text-[#181A1F]">قاعدة البيانات</h3>
-                <p class="font-mono text-[11px] uppercase text-slate-400">{{ health.services.database.driver }}</p>
+                <h3 class="text-sm font-black text-[#181A1F]">قاعدة البيانات والطابور</h3>
+                <p class="font-mono text-[11px] uppercase text-slate-400">
+                  {{ health.services.database.driver }}<span v-if="health.services.database.journal_mode"> · {{ health.services.database.journal_mode }}</span>
+                </p>
               </div>
             </div>
             <span
@@ -248,9 +250,12 @@
             </span>
           </div>
           <p class="mt-3 text-xs font-medium text-slate-600">
-            الحجم الحالي:
+            الحجم:
             <span class="font-mono font-black text-[#181A1F]" dir="ltr">
               {{ health.services.database.size_formatted || '—' }}
+            </span>
+            <span v-if="health.services.database.queue" class="mr-2 text-[11px] text-slate-500">
+              · Queue ({{ health.services.database.queue.connection }}): {{ health.services.database.queue.pending_jobs }} معلّق / {{ health.services.database.queue.failed_jobs }} فاشل
             </span>
           </p>
           <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-2.5 text-[11px] text-slate-400">

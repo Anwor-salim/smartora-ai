@@ -182,14 +182,18 @@ class WahaWhatsAppService
                 return null;
             }
 
-            // If session is STOPPED or FAILED, start/restart it
+            // If session is STOPPED or FAILED, start/restart it and re-check if it reconnected automatically
             if (in_array($status, ['STOPPED', 'FAILED', ''])) {
                 $this->restartSession($session);
-                usleep(500000);
+                usleep(800000);
+                $rechecked = $this->getSession($session);
+                if (($rechecked['status'] ?? '') === 'WORKING') {
+                    return null;
+                }
             }
 
-            // Request QR as image from WAHA
-            $response = Http::timeout(10)->withHeaders([
+            // Request QR as image from WAHA (extended timeout for busy WAHA sync)
+            $response = Http::timeout(15)->withHeaders([
                 'X-Api-Key' => $this->apiKey,
                 'Accept' => 'image/png',
             ])->get("{$this->baseUrl}/api/{$session}/auth/qr?format=image");

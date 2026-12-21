@@ -277,6 +277,7 @@ class CompanyBufferPublishingTest extends TestCase
                 'text' => 'صورة تيك توك',
                 'media_urls' => ['https://smartora.orderssoft.com/api/public-media/social_posts/p1.jpg'],
                 'scheduling_mode' => 'shareNow',
+                'tiktok_photo_to_video' => false,
             ])
             ->assertStatus(422)
             ->assertJsonPath('posts.0.status', 'failed')

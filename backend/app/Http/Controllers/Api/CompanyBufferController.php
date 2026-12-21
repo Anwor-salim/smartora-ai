@@ -344,7 +344,9 @@ class CompanyBufferController extends Controller
         $postType = (string) ($validated['post_type'] ?? 'post');
         $tiktokTitle = trim((string) ($validated['tiktok_title'] ?? ''));
         $tiktokSchedulingType = (string) ($validated['tiktok_scheduling_type'] ?? 'automatic');
-        $tiktokPhotoToVideo = (bool) ($validated['tiktok_photo_to_video'] ?? false);
+        $tiktokPhotoToVideo = array_key_exists('tiktok_photo_to_video', $validated) && $validated['tiktok_photo_to_video'] !== null
+            ? (bool) $validated['tiktok_photo_to_video']
+            : true;
         $tiktokIsAiGenerated = (bool) ($validated['tiktok_is_ai_generated'] ?? false);
         $tiktokIsBrandOrganic = (bool) ($validated['tiktok_is_brand_organic'] ?? false);
         $tiktokIsBrandedContent = (bool) ($validated['tiktok_is_branded_content'] ?? false);

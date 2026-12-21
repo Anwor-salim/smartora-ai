@@ -46,7 +46,11 @@ class ChannelMessageService
                     $sent = (bool) ($res['success'] ?? false);
                 }
             } elseif ($channel === 'messenger') {
-                if ($company->isMessengerConnected()) {
+                if (str_starts_with($customerPhone, 'sp_fb:') || (!$company->isMessengerConnected() && $this->sendPulseInstagramService->isConnected($company, 'messenger'))) {
+                    $contactId = (string) preg_replace('/^(sp_fb|sp|fb):/', '', $customerPhone);
+                    $res = $this->sendPulseInstagramService->sendTextMessage($company, $contactId, $formatted, null, 'messenger');
+                    $sent = (bool) ($res['ok'] ?? false);
+                } elseif ($company->isMessengerConnected()) {
                     $recipientId = (string) preg_replace('/^fb:/', '', $customerPhone);
                     $res = $this->messengerService->sendDirectMessage($company, $recipientId, $formatted);
                     $sent = (bool) ($res['success'] ?? false);

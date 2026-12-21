@@ -1636,6 +1636,7 @@ class WebhookController extends Controller
         }
 
         $mode = strtolower(trim((string) $request->query('mode', 'webhook')));
+        $channelQuery = $sendPulse->normalizeServiceName((string) $request->query('channel', ''));
         $providedToken = trim((string) ($request->query('token') ?: $request->header('X-SendPulse-Token', '')));
 
         $lastReply = '';
@@ -1644,31 +1645,43 @@ class WebhookController extends Controller
 
         foreach ($events as $ev) {
             $company = null;
+            $effectiveChannel = $channelQuery ?: ($ev['service'] ?: 'instagram');
+
             if ($companyId !== null) {
                 $company = Company::find($companyId);
                 if ($company) {
-                    $expectedToken = (string) ($company->settings['sendpulse']['webhook_token'] ?? '');
+                    $settingsKey = $sendPulse->settingsKeyForChannel($effectiveChannel);
+                    $expectedToken = (string) ($company->settings[$settingsKey]['webhook_token'] ?? '');
                     if ($expectedToken !== '' && $providedToken !== '' && !hash_equals($expectedToken, $providedToken)) {
                         return response()->json(['message' => 'Unauthorized SendPulse webhook token'], 403);
                     }
                 }
             } elseif ($ev['bot_id'] !== '') {
-                $company = $sendPulse->findCompanyByBotId($ev['bot_id']);
+                $matched = $sendPulse->resolveCompanyAndChannelByBotId($ev['bot_id'], $channelQuery ?: ($ev['service'] ?? ''));
+                if ($matched) {
+                    $company = $matched['company'];
+                    $effectiveChannel = $matched['channel'];
+                }
             }
 
             if (!$company || !$company->isSubscriptionActive()) {
                 continue;
             }
 
-            $spCfg = is_array($company->settings['sendpulse'] ?? null) ? $company->settings['sendpulse'] : [];
+            $settingsKey = $sendPulse->settingsKeyForChannel($effectiveChannel);
+            $spCfg = is_array($company->settings[$settingsKey] ?? null) ? $company->settings[$settingsKey] : [];
             if (empty($spCfg['enabled'])) {
                 continue;
             }
 
-            $customerKey = 'sp:' . $ev['contact_id'];
+            $isMessenger = $effectiveChannel === 'messenger';
+            $customerKey = ($isMessenger ? 'sp_fb:' : 'sp:') . $ev['contact_id'];
             $senderLabel = $ev['username'] !== '' ? '@' . $ev['username'] : ($ev['name'] ?: null);
             $channelContext = [
-                'source' => $ev['is_comment'] ? 'instagram_comment' : 'sendpulse_instagram_dm',
+                'source' => $isMessenger
+                    ? ($ev['is_comment'] ? 'messenger_comment' : 'sendpulse_messenger_dm')
+                    : ($ev['is_comment'] ? 'instagram_comment' : 'sendpulse_instagram_dm'),
+                'sendpulse_channel' => $effectiveChannel,
                 'sendpulse_bot_id' => $ev['bot_id'] ?: ($spCfg['bot_id'] ?? null),
                 'sendpulse_contact_id' => $ev['contact_id'],
             ];
@@ -1677,7 +1690,7 @@ class WebhookController extends Controller
                 $company,
                 $customerKey,
                 $ev['text'],
-                'instagram',
+                $effectiveChannel,
                 $senderLabel,
                 null,
                 $channelContext
@@ -1690,9 +1703,9 @@ class WebhookController extends Controller
 
             // Record last inbound message timestamp
             $freshSettings = is_array($company->fresh()->settings) ? $company->fresh()->settings : [];
-            $freshSp = is_array($freshSettings['sendpulse'] ?? null) ? $freshSettings['sendpulse'] : [];
+            $freshSp = is_array($freshSettings[$settingsKey] ?? null) ? $freshSettings[$settingsKey] : [];
             $freshSp['last_message_at'] = now()->format('Y-m-d H:i:s');
-            $freshSettings['sendpulse'] = $freshSp;
+            $freshSettings[$settingsKey] = $freshSp;
             $company->update(['settings' => $freshSettings]);
 
             // Auto-send via SendPulse REST API when called as a Global Webhook (skip in ?mode=flow where Flow Builder sends $.reply itself)
@@ -1701,7 +1714,8 @@ class WebhookController extends Controller
                     $company,
                     $ev['contact_id'],
                     $reply,
-                    $ev['bot_id'] ?: ($spCfg['bot_id'] ?? null)
+                    $ev['bot_id'] ?: ($spCfg['bot_id'] ?? null),
+                    $effectiveChannel
                 );
             }
         }

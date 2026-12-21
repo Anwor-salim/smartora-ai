@@ -1581,13 +1581,23 @@ class CompanyChannelsController extends Controller
      */
     public function sendpulseStatus(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
     {
+        return $this->handleSendpulseStatus($request, $sendPulse, 'instagram');
+    }
+
+    public function sendpulseMessengerStatus(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        return $this->handleSendpulseStatus($request, $sendPulse, 'messenger');
+    }
+
+    protected function handleSendpulseStatus(Request $request, SendPulseInstagramService $sendPulse, string $channel): JsonResponse
+    {
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
 
         return response()->json([
-            'sendpulse' => $sendPulse->getSafeConfig($company),
+            'sendpulse' => $sendPulse->getSafeConfig($company, $channel),
             'is_super_admin' => $request->user()?->role === 'super_admin',
         ]);
     }
@@ -1596,6 +1606,16 @@ class CompanyChannelsController extends Controller
      * Save SendPulse credentials (Agency master or per-store), verify OAuth2 token, sync bots, and bind store bot_id.
      */
     public function saveSendpulseCredentials(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        return $this->handleSaveSendpulseCredentials($request, $sendPulse, 'instagram');
+    }
+
+    public function saveSendpulseMessengerCredentials(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        return $this->handleSaveSendpulseCredentials($request, $sendPulse, 'messenger');
+    }
+
+    protected function handleSaveSendpulseCredentials(Request $request, SendPulseInstagramService $sendPulse, string $channel): JsonResponse
     {
         $company = $this->resolveCompany($request);
         if (!$company) {
@@ -1612,13 +1632,15 @@ class CompanyChannelsController extends Controller
             'auto_reply_dm' => 'nullable|boolean',
         ]);
 
+        $key = $sendPulse->settingsKeyForChannel($channel);
+        $channelLabel = $channel === 'messenger' ? 'ماسنجر فيسبوك' : 'إنستقرام';
         $isSuperAdmin = $request->user()?->role === 'super_admin';
         $mode = $validated['credential_mode'];
         $inputClientId = trim((string) ($validated['client_id'] ?? ''));
         $inputClientSecret = trim((string) ($validated['client_secret'] ?? ''));
 
         $settings = is_array($company->settings) ? $company->settings : [];
-        $cfg = is_array($settings['sendpulse'] ?? null) ? $settings['sendpulse'] : [];
+        $cfg = is_array($settings[$key] ?? null) ? $settings[$key] : [];
         $cfg['credential_mode'] = $mode;
 
         if ($mode === 'agency') {
@@ -1666,75 +1688,102 @@ class CompanyChannelsController extends Controller
             $cfg['auto_reply_dm'] = (bool) $validated['auto_reply_dm'];
         }
 
-        $settings['sendpulse'] = $cfg;
+        $settings[$key] = $cfg;
         $company->update(['settings' => $settings]);
 
-        // Fetch live Instagram bots from SendPulse if credentials are available
-        $creds = $sendPulse->resolveCredentials($company->fresh());
+        // Fetch live bots from SendPulse if credentials are available
+        $creds = $sendPulse->resolveCredentials($company->fresh(), $channel);
         $botsSynced = 0;
         if ($creds) {
-            $botsRes = $sendPulse->listInstagramBots($creds['client_id'], $creds['client_secret']);
+            $botsRes = $sendPulse->listBots($creds['client_id'], $creds['client_secret'], $channel);
             if ($botsRes['ok']) {
                 $bots = $botsRes['bots'];
                 $botsSynced = count($bots);
                 $freshSettings = is_array($company->fresh()->settings) ? $company->fresh()->settings : [];
-                $freshCfg = is_array($freshSettings['sendpulse'] ?? null) ? $freshSettings['sendpulse'] : [];
+                $freshCfg = is_array($freshSettings[$key] ?? null) ? $freshSettings[$key] : [];
                 $freshCfg['bots'] = $bots;
                 $freshCfg['last_synced_at'] = Carbon::now()->format('Y-m-d H:i:s');
 
                 if (empty($freshCfg['bot_id']) && count($bots) === 1) {
                     $freshCfg['bot_id'] = $bots[0]['id'];
+                    $freshCfg['bot_alt_id'] = (string) ($bots[0]['alt_id'] ?? '');
+                    $freshCfg['bot_page_id'] = (string) ($bots[0]['page_id'] ?? '');
                     $freshCfg['bot_name'] = $bots[0]['name'];
                 } elseif (!empty($freshCfg['bot_id'])) {
-                    $matched = collect($bots)->firstWhere('id', $freshCfg['bot_id']);
+                    $matched = collect($bots)->firstWhere('id', $freshCfg['bot_id'])
+                        ?? collect($bots)->firstWhere('alt_id', $freshCfg['bot_id']);
                     if ($matched) {
                         $freshCfg['bot_name'] = $matched['name'];
+                        $freshCfg['bot_alt_id'] = (string) ($matched['alt_id'] ?? '');
+                        $freshCfg['bot_page_id'] = (string) ($matched['page_id'] ?? '');
                     }
                 }
 
-                $freshSettings['sendpulse'] = $freshCfg;
+                $freshSettings[$key] = $freshCfg;
                 $company->update(['settings' => $freshSettings]);
             }
         }
 
         return response()->json([
             'message' => $botsSynced > 0
-                ? "تم حفظ إعدادات SendPulse ومزامنة {$botsSynced} بوت إنستقرام بنجاح"
+                ? "تم حفظ إعدادات SendPulse ومزامنة {$botsSynced} بوت {$channelLabel} بنجاح"
                 : 'تم حفظ إعدادات SendPulse بنجاح',
-            'sendpulse' => $sendPulse->getSafeConfig($company->fresh()),
+            'sendpulse' => $sendPulse->getSafeConfig($company->fresh(), $channel),
         ]);
     }
 
     /**
-     * Re-sync Instagram bots list from SendPulse account.
+     * Re-sync bots list from SendPulse account.
      */
     public function syncSendpulseBots(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        return $this->handleSyncSendpulseBots($request, $sendPulse, 'instagram');
+    }
+
+    public function syncSendpulseMessengerBots(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        return $this->handleSyncSendpulseBots($request, $sendPulse, 'messenger');
+    }
+
+    protected function handleSyncSendpulseBots(Request $request, SendPulseInstagramService $sendPulse, string $channel): JsonResponse
     {
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
 
-        $creds = $sendPulse->resolveCredentials($company);
+        $creds = $sendPulse->resolveCredentials($company, $channel);
         if (!$creds) {
             return response()->json(['message' => 'يرجى حفظ مفاتيح SendPulse API أولاً.'], 422);
         }
 
-        $botsRes = $sendPulse->listInstagramBots($creds['client_id'], $creds['client_secret']);
+        $botsRes = $sendPulse->listBots($creds['client_id'], $creds['client_secret'], $channel);
         if (!$botsRes['ok']) {
             return response()->json(['message' => $botsRes['message'] ?? 'تعذرت مزامنة البوتات'], 422);
         }
 
+        $key = $sendPulse->settingsKeyForChannel($channel);
         $settings = is_array($company->settings) ? $company->settings : [];
-        $cfg = is_array($settings['sendpulse'] ?? null) ? $settings['sendpulse'] : [];
+        $cfg = is_array($settings[$key] ?? null) ? $settings[$key] : [];
         $cfg['bots'] = $botsRes['bots'];
         $cfg['last_synced_at'] = Carbon::now()->format('Y-m-d H:i:s');
-        $settings['sendpulse'] = $cfg;
+
+        if (!empty($cfg['bot_id'])) {
+            $matched = collect($botsRes['bots'])->firstWhere('id', $cfg['bot_id'])
+                ?? collect($botsRes['bots'])->firstWhere('alt_id', $cfg['bot_id']);
+            if ($matched) {
+                $cfg['bot_name'] = $matched['name'];
+                $cfg['bot_alt_id'] = (string) ($matched['alt_id'] ?? '');
+                $cfg['bot_page_id'] = (string) ($matched['page_id'] ?? '');
+            }
+        }
+
+        $settings[$key] = $cfg;
         $company->update(['settings' => $settings]);
 
         return response()->json([
             'message' => 'تم تحديث قائمة بوتات SendPulse (' . count($botsRes['bots']) . ' بوت)',
-            'sendpulse' => $sendPulse->getSafeConfig($company->fresh()),
+            'sendpulse' => $sendPulse->getSafeConfig($company->fresh(), $channel),
         ]);
     }
 
@@ -1743,30 +1792,53 @@ class CompanyChannelsController extends Controller
      */
     public function disconnectSendpulse(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
     {
+        return $this->handleDisconnectSendpulse($request, $sendPulse, 'instagram');
+    }
+
+    public function disconnectSendpulseMessenger(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        return $this->handleDisconnectSendpulse($request, $sendPulse, 'messenger');
+    }
+
+    protected function handleDisconnectSendpulse(Request $request, SendPulseInstagramService $sendPulse, string $channel): JsonResponse
+    {
         $company = $this->resolveCompany($request);
         if (!$company) {
             return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
         }
 
+        $key = $sendPulse->settingsKeyForChannel($channel);
         $settings = is_array($company->settings) ? $company->settings : [];
-        $cfg = is_array($settings['sendpulse'] ?? null) ? $settings['sendpulse'] : [];
+        $cfg = is_array($settings[$key] ?? null) ? $settings[$key] : [];
         $cfg['enabled'] = false;
         $cfg['bot_id'] = '';
+        $cfg['bot_alt_id'] = '';
+        $cfg['bot_page_id'] = '';
         $cfg['bot_name'] = '';
         unset($cfg['client_secret_encrypted'], $cfg['client_secret_masked']);
-        $settings['sendpulse'] = $cfg;
+        $settings[$key] = $cfg;
         $company->update(['settings' => $settings]);
 
         return response()->json([
             'message' => 'تم فصل ربط SendPulse عن هذا المتجر بنجاح',
-            'sendpulse' => $sendPulse->getSafeConfig($company->fresh()),
+            'sendpulse' => $sendPulse->getSafeConfig($company->fresh(), $channel),
         ]);
     }
 
     /**
-     * Simulate an incoming SendPulse Instagram DM through AiChatService.
+     * Simulate an incoming SendPulse DM through AiChatService.
      */
     public function simulateSendpulseMessage(Request $request, AiChatService $aiService): JsonResponse
+    {
+        return $this->handleSimulateSendpulseMessage($request, $aiService, 'instagram');
+    }
+
+    public function simulateSendpulseMessengerMessage(Request $request, AiChatService $aiService): JsonResponse
+    {
+        return $this->handleSimulateSendpulseMessage($request, $aiService, 'messenger');
+    }
+
+    protected function handleSimulateSendpulseMessage(Request $request, AiChatService $aiService, string $channel): JsonResponse
     {
         $company = $this->resolveCompany($request);
         if (!$company) {
@@ -1777,14 +1849,15 @@ class CompanyChannelsController extends Controller
             'message' => 'required|string|max:2000',
         ]);
 
+        $isMessenger = $channel === 'messenger';
         $res = $aiService->handleCustomerMessage(
             $company,
-            'sp:simulator_preview',
+            $isMessenger ? 'sp_fb:simulator_preview' : 'sp:simulator_preview',
             trim($validated['message']),
-            'instagram',
-            '@عميل_تجريبي',
+            $isMessenger ? 'messenger' : 'instagram',
+            $isMessenger ? 'عميل ماسنجر تجريبي' : '@عميل_تجريبي',
             null,
-            ['source' => 'sendpulse_instagram_dm']
+            ['source' => $isMessenger ? 'sendpulse_messenger_dm' : 'sendpulse_instagram_dm']
         );
 
         return response()->json([

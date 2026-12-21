@@ -65,27 +65,29 @@ class SendPulseInstagramService
         return null;
     }
 
+    public function settingsKeyForChannel(string $channel = 'instagram'): string
+    {
+        return strtolower(trim($channel)) === 'messenger' ? 'sendpulse_messenger' : 'sendpulse';
+    }
+
     /**
      * Resolve effective SendPulse credentials for a company (either shared agency credentials or per-store credentials).
      *
      * @return array{client_id: string, client_secret: string, source: string}|null
      */
-    public function resolveCredentials(Company $company): ?array
+    public function resolveCredentials(Company $company, string $channel = 'instagram'): ?array
     {
-        $cfg = is_array($company->settings['sendpulse'] ?? null) ? $company->settings['sendpulse'] : [];
+        $key = $this->settingsKeyForChannel($channel);
+        $cfg = is_array($company->settings[$key] ?? null) ? $company->settings[$key] : [];
+        $fallbackCfg = $key !== 'sendpulse' && is_array($company->settings['sendpulse'] ?? null)
+            ? $company->settings['sendpulse']
+            : [];
         $mode = (string) ($cfg['credential_mode'] ?? 'agency');
 
         if ($mode === 'custom') {
-            $cid = trim((string) ($cfg['client_id'] ?? ''));
-            $enc = (string) ($cfg['client_secret_encrypted'] ?? '');
-            if ($cid !== '' && $enc !== '') {
-                try {
-                    $sec = Crypt::decryptString($enc);
-                    if ($sec !== '') {
-                        return ['client_id' => $cid, 'client_secret' => $sec, 'source' => 'custom'];
-                    }
-                } catch (Throwable) {
-                }
+            $custom = $this->extractCustomCredentials($cfg) ?? $this->extractCustomCredentials($fallbackCfg);
+            if ($custom !== null) {
+                return $custom;
             }
         }
 
@@ -99,6 +101,15 @@ class SendPulseInstagramService
         }
 
         // Fallback to custom even if mode wasn't explicitly 'custom'
+        return $this->extractCustomCredentials($cfg) ?? $this->extractCustomCredentials($fallbackCfg);
+    }
+
+    /**
+     * @param  array<string, mixed>  $cfg
+     * @return array{client_id: string, client_secret: string, source: string}|null
+     */
+    protected function extractCustomCredentials(array $cfg): ?array
+    {
         $cid = trim((string) ($cfg['client_id'] ?? ''));
         $enc = (string) ($cfg['client_secret_encrypted'] ?? '');
         if ($cid !== '' && $enc !== '') {
@@ -114,13 +125,14 @@ class SendPulseInstagramService
         return null;
     }
 
-    public function isConnected(Company $company): bool
+    public function isConnected(Company $company, string $channel = 'instagram'): bool
     {
-        $cfg = is_array($company->settings['sendpulse'] ?? null) ? $company->settings['sendpulse'] : [];
+        $key = $this->settingsKeyForChannel($channel);
+        $cfg = is_array($company->settings[$key] ?? null) ? $company->settings[$key] : [];
 
         return !empty($cfg['enabled'])
             && !empty($cfg['bot_id'])
-            && $this->resolveCredentials($company) !== null;
+            && $this->resolveCredentials($company, $channel) !== null;
     }
 
     /**
@@ -128,21 +140,26 @@ class SendPulseInstagramService
      *
      * @return array<string, mixed>
      */
-    public function getSafeConfig(Company $company): array
+    public function getSafeConfig(Company $company, string $channel = 'instagram'): array
     {
-        $cfg = is_array($company->settings['sendpulse'] ?? null) ? $company->settings['sendpulse'] : [];
+        $normalizedChannel = strtolower(trim($channel)) === 'messenger' ? 'messenger' : 'instagram';
+        $key = $this->settingsKeyForChannel($normalizedChannel);
+        $cfg = is_array($company->settings[$key] ?? null) ? $company->settings[$key] : [];
         $agency = $this->getAgencyCredentials();
-        $resolved = $this->resolveCredentials($company);
+        $resolved = $this->resolveCredentials($company, $normalizedChannel);
         $base = rtrim((string) config('app.url', 'https://smartora.orderssoft.com'), '/');
 
         $webhookToken = (string) ($cfg['webhook_token'] ?? '');
         if ($webhookToken === '') {
-            $webhookToken = $this->ensureWebhookToken($company);
+            $webhookToken = $this->ensureWebhookToken($company, $normalizedChannel);
         }
 
+        $channelParam = $normalizedChannel === 'messenger' ? 'channel=messenger&' : '';
+
         return [
+            'channel' => $normalizedChannel,
             'enabled' => (bool) ($cfg['enabled'] ?? false),
-            'connected' => $this->isConnected($company),
+            'connected' => $this->isConnected($company, $normalizedChannel),
             'credential_mode' => (string) ($cfg['credential_mode'] ?? ($agency ? 'agency' : 'custom')),
             'agency_configured' => $agency !== null,
             'agency_client_id_masked' => $agency ? $this->maskSecret($agency['client_id']) : null,
@@ -150,6 +167,7 @@ class SendPulseInstagramService
             'client_id' => (string) ($cfg['client_id'] ?? ''),
             'client_secret_masked' => !empty($cfg['client_secret_masked']) ? (string) $cfg['client_secret_masked'] : null,
             'bot_id' => (string) ($cfg['bot_id'] ?? ''),
+            'bot_alt_id' => (string) ($cfg['bot_alt_id'] ?? ''),
             'bot_name' => (string) ($cfg['bot_name'] ?? ''),
             'bots' => is_array($cfg['bots'] ?? null) ? $cfg['bots'] : [],
             'auto_reply_dm' => (bool) ($cfg['auto_reply_dm'] ?? true),
@@ -157,22 +175,23 @@ class SendPulseInstagramService
             'last_message_at' => $cfg['last_message_at'] ?? null,
             'webhook_token' => $webhookToken,
             'global_webhook_url' => "{$base}/api/webhook/sendpulse",
-            'store_webhook_url' => "{$base}/api/webhook/sendpulse/{$company->id}?token={$webhookToken}",
-            'flow_webhook_url' => "{$base}/api/webhook/sendpulse/{$company->id}?mode=flow&token={$webhookToken}",
+            'store_webhook_url' => "{$base}/api/webhook/sendpulse/{$company->id}?{$channelParam}token={$webhookToken}",
+            'flow_webhook_url' => "{$base}/api/webhook/sendpulse/{$company->id}?{$channelParam}mode=flow&token={$webhookToken}",
         ];
     }
 
-    public function ensureWebhookToken(Company $company): string
+    public function ensureWebhookToken(Company $company, string $channel = 'instagram'): string
     {
+        $key = $this->settingsKeyForChannel($channel);
         $settings = is_array($company->settings) ? $company->settings : [];
-        $cfg = is_array($settings['sendpulse'] ?? null) ? $settings['sendpulse'] : [];
+        $cfg = is_array($settings[$key] ?? null) ? $settings[$key] : [];
         if (!empty($cfg['webhook_token']) && is_string($cfg['webhook_token'])) {
             return $cfg['webhook_token'];
         }
 
         $token = 'sp_' . Str::random(28);
         $cfg['webhook_token'] = $token;
-        $settings['sendpulse'] = $cfg;
+        $settings[$key] = $cfg;
         $company->update(['settings' => $settings]);
 
         return $token;
@@ -236,6 +255,30 @@ class SendPulseInstagramService
      */
     public function listInstagramBots(string $clientId, string $clientSecret): array
     {
+        return $this->listBots($clientId, $clientSecret, 'instagram');
+    }
+
+    /**
+     * List all Facebook Messenger bots connected to the SendPulse account.
+     *
+     * @return array{ok: bool, bots: array<int, array<string, mixed>>, message?: string}
+     */
+    public function listMessengerBots(string $clientId, string $clientSecret): array
+    {
+        return $this->listBots($clientId, $clientSecret, 'messenger');
+    }
+
+    /**
+     * List bots for a SendPulse channel ('instagram' or 'messenger').
+     *
+     * @return array{ok: bool, bots: array<int, array<string, mixed>>, message?: string}
+     */
+    public function listBots(string $clientId, string $clientSecret, string $channel = 'instagram'): array
+    {
+        $normalized = strtolower(trim($channel)) === 'messenger' ? 'messenger' : 'instagram';
+        $endpoint = $normalized === 'messenger' ? '/messenger/bots' : '/instagram/bots';
+        $label = $normalized === 'messenger' ? 'ماسنجر فيسبوك' : 'إنستقرام';
+
         $auth = $this->requestAccessToken($clientId, $clientSecret);
         if (!$auth['ok']) {
             return ['ok' => false, 'bots' => [], 'message' => $auth['message'] ?? 'فشل المصادقة مع SendPulse'];
@@ -245,7 +288,7 @@ class SendPulseInstagramService
             $resp = Http::timeout(15)
                 ->acceptJson()
                 ->withToken($auth['token'])
-                ->get(self::API_BASE . '/instagram/bots');
+                ->get(self::API_BASE . $endpoint);
 
             if ($resp->status() === 401) {
                 $auth = $this->requestAccessToken($clientId, $clientSecret, true);
@@ -255,14 +298,14 @@ class SendPulseInstagramService
                 $resp = Http::timeout(15)
                     ->acceptJson()
                     ->withToken($auth['token'])
-                    ->get(self::API_BASE . '/instagram/bots');
+                    ->get(self::API_BASE . $endpoint);
             }
 
             if (!$resp->successful()) {
                 return [
                     'ok' => false,
                     'bots' => [],
-                    'message' => 'تعذر جلب بوتات إنستقرام من SendPulse (HTTP ' . $resp->status() . ').',
+                    'message' => "تعذر جلب بوتات {$label} من SendPulse (HTTP " . $resp->status() . ').',
                 ];
             }
 
@@ -272,15 +315,37 @@ class SendPulseInstagramService
 
             if (is_array($rawBots)) {
                 foreach ($rawBots as $b) {
-                    if (!is_array($b) || empty($b['id'])) {
+                    if (!is_array($b)) {
                         continue;
                     }
+                    $primaryId = trim((string) ($b['id'] ?? $b['_id'] ?? ''));
+                    $altId = trim((string) ($b['_id'] ?? ''));
+                    if ($primaryId === '') {
+                        continue;
+                    }
+
+                    // SendPulse Messenger numeric status: 4 = deleted, 8 = ready to delete
+                    $rawStatus = $b['status'] ?? 'active';
+                    if (is_int($rawStatus) && in_array($rawStatus, [4, 8], true)) {
+                        continue;
+                    }
+                    $statusLabel = match ($rawStatus) {
+                        3, '3', 'active' => 'active',
+                        1, '1' => 'new',
+                        2, '2' => 'reconnect_required',
+                        5, '5', 12, '12' => 'inactive',
+                        default => (string) $rawStatus,
+                    };
+
                     $channelData = is_array($b['channel_data'] ?? null) ? $b['channel_data'] : [];
+                    $pageId = trim((string) ($channelData['id'] ?? ''));
                     $bots[] = [
-                        'id' => (string) $b['id'],
-                        'name' => (string) ($b['name'] ?? $channelData['name'] ?? $channelData['username'] ?? $b['id']),
+                        'id' => $primaryId,
+                        'alt_id' => $altId !== '' && $altId !== $primaryId ? $altId : '',
+                        'page_id' => $pageId,
+                        'name' => (string) ($channelData['name'] ?? $b['name'] ?? $channelData['username'] ?? $primaryId),
                         'username' => (string) ($b['username'] ?? $channelData['username'] ?? ''),
-                        'status' => (string) ($b['status'] ?? 'active'),
+                        'status' => $statusLabel,
                     ];
                 }
             }
@@ -292,13 +357,20 @@ class SendPulseInstagramService
     }
 
     /**
-     * Send an outbound Instagram DM to a SendPulse contact_id.
+     * Send an outbound DM to a SendPulse contact_id on Instagram or Facebook Messenger.
      *
      * @return array{ok: bool, message?: string, raw?: mixed}
      */
-    public function sendTextMessage(Company $company, string $contactId, string $text, ?string $botId = null): array
-    {
-        $creds = $this->resolveCredentials($company);
+    public function sendTextMessage(
+        Company $company,
+        string $contactId,
+        string $text,
+        ?string $botId = null,
+        string $channel = 'instagram'
+    ): array {
+        $normalized = strtolower(trim($channel)) === 'messenger' ? 'messenger' : 'instagram';
+
+        $creds = $this->resolveCredentials($company, $normalized);
         if (!$creds) {
             return ['ok' => false, 'message' => 'مفاتيح SendPulse غير مضبوطة لهذا المتجر.'];
         }
@@ -313,20 +385,30 @@ class SendPulseInstagramService
             return ['ok' => false, 'message' => 'نص الرسالة فارغ.'];
         }
 
-        // Instagram DM limit is ~1000 chars per bubble; split cleanly if needed
-        $chunks = $this->splitMessage($cleanText, 950);
+        // Messenger allows up to 2000 chars per bubble; Instagram DM ~1000 chars
+        $chunks = $this->splitMessage($cleanText, $normalized === 'messenger' ? 1900 : 950);
         $lastRaw = null;
 
         foreach ($chunks as $chunk) {
-            $payload = [
-                'contact_id' => $contactId,
-                'message' => [
-                    'type' => 'text',
+            if ($normalized === 'messenger') {
+                $endpoint = self::API_BASE . '/messenger/contacts/sendText';
+                $payload = [
+                    'contact_id' => $contactId,
+                    'message_type' => 'RESPONSE',
                     'text' => $chunk,
-                ],
-            ];
-            if ($botId) {
-                $payload['bot_id'] = $botId;
+                ];
+            } else {
+                $endpoint = self::API_BASE . '/instagram/contacts/send';
+                $payload = [
+                    'contact_id' => $contactId,
+                    'message' => [
+                        'type' => 'text',
+                        'text' => $chunk,
+                    ],
+                ];
+                if ($botId) {
+                    $payload['bot_id'] = $botId;
+                }
             }
 
             try {
@@ -334,7 +416,7 @@ class SendPulseInstagramService
                     ->acceptJson()
                     ->asJson()
                     ->withToken($auth['token'])
-                    ->post(self::API_BASE . '/instagram/contacts/send', $payload);
+                    ->post($endpoint, $payload);
 
                 if ($resp->status() === 401) {
                     $auth = $this->requestAccessToken($creds['client_id'], $creds['client_secret'], true);
@@ -343,14 +425,31 @@ class SendPulseInstagramService
                             ->acceptJson()
                             ->asJson()
                             ->withToken($auth['token'])
-                            ->post(self::API_BASE . '/instagram/contacts/send', $payload);
+                            ->post($endpoint, $payload);
+                    }
+                }
+
+                // For Messenger proactive notifications outside the 24h window, retry once with HUMAN_AGENT tag
+                if ($normalized === 'messenger' && !$resp->successful() && in_array($resp->status(), [400, 422], true)) {
+                    $bodyLower = strtolower((string) $resp->body());
+                    if (str_contains($bodyLower, '24') || str_contains($bodyLower, 'window') || str_contains($bodyLower, 'tag')) {
+                        $resp = Http::timeout(15)
+                            ->acceptJson()
+                            ->asJson()
+                            ->withToken($auth['token'])
+                            ->post($endpoint, [
+                                'contact_id' => $contactId,
+                                'message_type' => 'MESSAGE_TAG',
+                                'message_tag' => 'HUMAN_AGENT',
+                                'text' => $chunk,
+                            ]);
                     }
                 }
 
                 $lastRaw = $resp->json() ?? $resp->body();
                 if (!$resp->successful()) {
                     $errMsg = (string) ($resp->json('message') ?? $resp->body());
-                    Log::warning("SendPulse Instagram send failed for company {$company->id}, contact {$contactId}: HTTP {$resp->status()} {$errMsg}");
+                    Log::warning("SendPulse {$normalized} send failed for company {$company->id}, contact {$contactId}: HTTP {$resp->status()} {$errMsg}");
 
                     return [
                         'ok' => false,
@@ -359,7 +458,7 @@ class SendPulseInstagramService
                     ];
                 }
             } catch (Throwable $e) {
-                Log::warning("SendPulse Instagram send exception: {$e->getMessage()}");
+                Log::warning("SendPulse {$normalized} send exception: {$e->getMessage()}");
 
                 return ['ok' => false, 'message' => $e->getMessage()];
             }
@@ -369,30 +468,78 @@ class SendPulseInstagramService
     }
 
     /**
-     * Resolve a company from a SendPulse bot_id (enables 1 global webhook for 10+ stores!).
+     * Resolve a company from a SendPulse bot_id (backward-compatible helper for Instagram).
      */
-    public function findCompanyByBotId(string $botId): ?Company
+    public function findCompanyByBotId(string $botId, ?string $channel = null): ?Company
+    {
+        $resolved = $this->resolveCompanyAndChannelByBotId($botId, $channel);
+
+        return $resolved['company'] ?? null;
+    }
+
+    /**
+     * Resolve both the Company and channel ('instagram' or 'messenger') from a SendPulse bot_id / _id / page_id.
+     *
+     * @return array{company: Company, channel: string}|null
+     */
+    public function resolveCompanyAndChannelByBotId(string $botId, ?string $serviceHint = null): ?array
     {
         $botId = trim($botId);
         if ($botId === '') {
             return null;
         }
 
-        foreach (Company::where('status', 'active')->get() as $company) {
-            $cfg = is_array($company->settings['sendpulse'] ?? null) ? $company->settings['sendpulse'] : [];
-            if (!empty($cfg['enabled']) && (string) ($cfg['bot_id'] ?? '') === $botId) {
-                return $company;
+        $hint = $this->normalizeServiceName((string) $serviceHint);
+        $channelsToCheck = match ($hint) {
+            'messenger' => ['messenger', 'instagram'],
+            'instagram' => ['instagram', 'messenger'],
+            default => ['instagram', 'messenger'],
+        };
+
+        $companies = Company::where('status', 'active')->get();
+
+        foreach ($channelsToCheck as $ch) {
+            $key = $this->settingsKeyForChannel($ch);
+            foreach ($companies as $company) {
+                $cfg = is_array($company->settings[$key] ?? null) ? $company->settings[$key] : [];
+                if (empty($cfg['enabled'])) {
+                    continue;
+                }
+
+                $candidateIds = array_filter([
+                    trim((string) ($cfg['bot_id'] ?? '')),
+                    trim((string) ($cfg['bot_alt_id'] ?? '')),
+                    trim((string) ($cfg['bot_page_id'] ?? '')),
+                ]);
+
+                if (in_array($botId, $candidateIds, true)) {
+                    return ['company' => $company, 'channel' => $ch];
+                }
             }
         }
 
         return null;
     }
 
+    public function normalizeServiceName(string $service): string
+    {
+        $s = strtolower(trim($service));
+        if (in_array($s, ['messenger', 'facebook', 'fb', 'fb_messenger'], true)) {
+            return 'messenger';
+        }
+        if (in_array($s, ['instagram', 'ig'], true)) {
+            return 'instagram';
+        }
+
+        return '';
+    }
+
     /**
-     * Parse both SendPulse Global Webhook payloads (array or object) and Flow Builder API Request payloads.
+     * Parse both SendPulse Global Webhook payloads (array or object) and Flow Builder API Request payloads
+     * for Instagram and Facebook Messenger.
      *
      * @param  array<string, mixed>  $rawPayload
-     * @return array<int, array{bot_id: string, contact_id: string, username: string, name: string, text: string, event: string, is_comment: bool}>
+     * @return array<int, array{service: string, bot_id: string, contact_id: string, username: string, name: string, text: string, event: string, is_comment: bool}>
      */
     public function parseIncomingEvents(array $rawPayload): array
     {
@@ -411,8 +558,16 @@ class SendPulseInstagramService
                 continue;
             }
 
+            $service = $this->normalizeServiceName((string) (
+                $item['service']
+                ?? $item['channel']
+                ?? data_get($item, 'bot.channel')
+                ?? ''
+            ));
+
             $botId = trim((string) (
                 data_get($item, 'bot.id')
+                ?? data_get($item, 'bot._id')
                 ?? $item['bot_id']
                 ?? data_get($item, 'info.bot.id')
                 ?? ''
@@ -420,9 +575,11 @@ class SendPulseInstagramService
 
             $contactId = trim((string) (
                 data_get($item, 'contact.id')
+                ?? data_get($item, 'contact._id')
                 ?? $item['contact_id']
                 ?? data_get($item, 'subscriber.id')
                 ?? data_get($item, 'contact.instagram_id')
+                ?? data_get($item, 'contact.channel_id')
                 ?? ''
             ));
 
@@ -435,6 +592,7 @@ class SendPulseInstagramService
 
             $name = trim((string) (
                 data_get($item, 'contact.name')
+                ?? data_get($item, 'info.sender.name')
                 ?? $item['name']
                 ?? $username
                 ?? ''
@@ -459,6 +617,7 @@ class SendPulseInstagramService
             $isComment = str_contains($eventTitle, 'comment') || !empty($item['comment_text']);
 
             $events[] = [
+                'service' => $service,
                 'bot_id' => $botId,
                 'contact_id' => $contactId,
                 'username' => ltrim($username, '@'),

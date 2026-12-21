@@ -343,6 +343,13 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/messenger/resubscribe', [CompanyChannelsController::class, 'resubscribeMessengerWebhook']);
             Route::put('/messenger/comments', [CompanyChannelsController::class, 'saveMessengerComments']);
             Route::post('/messenger/simulate', [CompanyChannelsController::class, 'simulateMessengerReply']);
+
+            // SendPulse Facebook Messenger DM Bridge (Agency multi-store & per-store)
+            Route::get('/messenger/sendpulse', [CompanyChannelsController::class, 'sendpulseMessengerStatus']);
+            Route::post('/messenger/sendpulse/credentials', [CompanyChannelsController::class, 'saveSendpulseMessengerCredentials']);
+            Route::post('/messenger/sendpulse/sync-bots', [CompanyChannelsController::class, 'syncSendpulseMessengerBots']);
+            Route::post('/messenger/sendpulse/disconnect', [CompanyChannelsController::class, 'disconnectSendpulseMessenger']);
+            Route::post('/messenger/sendpulse/simulate', [CompanyChannelsController::class, 'simulateSendpulseMessengerMessage']);
         });
     });
 });

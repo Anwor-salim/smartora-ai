@@ -218,8 +218,28 @@
                 </button>
               </div>
 
+              <div
+                v-if="composeForm.tiktok_scheduling_type === 'automatic'"
+                class="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3"
+              >
+                <label class="flex cursor-pointer items-start gap-2.5 text-xs">
+                  <input
+                    v-model="composeForm.tiktok_photo_to_video"
+                    type="checkbox"
+                    class="mt-0.5 h-4 w-4 shrink-0 accent-[#10B981]"
+                  />
+                  <div>
+                    <p class="font-black text-emerald-900">تحويل الصور تلقائياً إلى فيديو قصير (MP4) لتيك توك</p>
+                    <p class="mt-0.5 text-[11px] leading-relaxed text-emerald-800/80">
+                      مُوصى به: يحوّل الصورة (أو عدة صور) تلقائياً إلى فيديو عمودي احترافي 9:16 (5 ثوانٍ) ليُنشر مباشرة على تيك توك بدون أخطاء نشر الصور.
+                    </p>
+                  </div>
+                </label>
+              </div>
+
               <div class="space-y-2">
                 <input
+                  v-if="!composeForm.tiktok_photo_to_video || composeForm.tiktok_scheduling_type === 'notification'"
                   v-model="composeForm.tiktok_title"
                   type="text"
                   maxlength="150"
@@ -530,6 +550,12 @@
                     تذكير على الجوال
                   </span>
                   <span
+                    v-if="p.channel_service === 'tiktok' && p.metadata?.generated_video_url"
+                    class="rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-black text-indigo-700"
+                  >
+                    صورة → فيديو MP4
+                  </span>
+                  <span
                     v-if="p.channel_service === 'tiktok' && p.metadata?.tiktok?.title"
                     class="rounded-md bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-700"
                   >
@@ -777,6 +803,7 @@ const composeForm = reactive({
   scheduled_at: '',
   tiktok_title: '',
   tiktok_scheduling_type: 'automatic' as 'automatic' | 'notification',
+  tiktok_photo_to_video: true,
   tiktok_is_ai_generated: false,
   tiktok_is_brand_organic: false,
 })
@@ -1034,6 +1061,7 @@ const submitPost = async () => {
         scheduled_at: composeForm.scheduling_mode === 'customScheduled' ? composeForm.scheduled_at : null,
         tiktok_title: hasSelectedTikTok.value ? composeForm.tiktok_title.trim() || null : null,
         tiktok_scheduling_type: hasSelectedTikTok.value ? composeForm.tiktok_scheduling_type : null,
+        tiktok_photo_to_video: hasSelectedTikTok.value ? composeForm.tiktok_photo_to_video : false,
         tiktok_is_ai_generated: hasSelectedTikTok.value ? composeForm.tiktok_is_ai_generated : false,
         tiktok_is_brand_organic: hasSelectedTikTok.value ? composeForm.tiktok_is_brand_organic : false,
       },

@@ -335,6 +335,7 @@ class CompanyBufferController extends Controller
             'scheduled_at' => 'nullable|date',
             'tiktok_title' => 'nullable|string|max:150',
             'tiktok_scheduling_type' => 'nullable|in:automatic,notification',
+            'tiktok_photo_to_video' => 'nullable|boolean',
             'tiktok_is_ai_generated' => 'nullable|boolean',
             'tiktok_is_brand_organic' => 'nullable|boolean',
             'tiktok_is_branded_content' => 'nullable|boolean',
@@ -343,6 +344,7 @@ class CompanyBufferController extends Controller
         $postType = (string) ($validated['post_type'] ?? 'post');
         $tiktokTitle = trim((string) ($validated['tiktok_title'] ?? ''));
         $tiktokSchedulingType = (string) ($validated['tiktok_scheduling_type'] ?? 'automatic');
+        $tiktokPhotoToVideo = (bool) ($validated['tiktok_photo_to_video'] ?? false);
         $tiktokIsAiGenerated = (bool) ($validated['tiktok_is_ai_generated'] ?? false);
         $tiktokIsBrandOrganic = (bool) ($validated['tiktok_is_brand_organic'] ?? false);
         $tiktokIsBrandedContent = (bool) ($validated['tiktok_is_branded_content'] ?? false);
@@ -417,6 +419,7 @@ class CompanyBufferController extends Controller
 
                 $postMetadata = [
                     'scheduling_type' => $tiktokSchedulingType,
+                    'tiktok_photo_to_video' => $tiktokPhotoToVideo,
                 ];
                 if (!empty($ttMeta)) {
                     $postMetadata['tiktok'] = $ttMeta;

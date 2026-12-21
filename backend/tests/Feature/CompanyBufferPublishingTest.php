@@ -227,7 +227,8 @@ class CompanyBufferPublishingTest extends TestCase
 
         $this->assertStringContainsString('schedulingType: automatic', $capturedQueries[0]);
         $this->assertStringContainsString('videos: [{ url: "https://smartora.orderssoft.com/api/public-media/social_posts/demo.mp4" }]', $capturedQueries[0]);
-        $this->assertStringContainsString('metadata: { tiktok: { title: "عرض اليوم", isAiGenerated: true, isBrandOrganic: true } }', $capturedQueries[0]);
+        $this->assertStringContainsString('metadata: { tiktok: { isAiGenerated: true, isBrandOrganic: true } }', $capturedQueries[0]);
+        $this->assertStringNotContainsString('title:', $capturedQueries[0]);
 
         // 3. Notification-mode TikTok post (for Story / mobile finish) omits isBrandOrganic per Buffer schema
         $this->actingAs($user)

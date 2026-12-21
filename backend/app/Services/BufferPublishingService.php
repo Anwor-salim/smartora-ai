@@ -9,6 +9,9 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Symfony\Component\Process\Process;
 use Throwable;
 
 class BufferPublishingService
@@ -288,6 +291,32 @@ GQL;
             $mediaUrls = [$mediaUrls[0]];
         }
 
+        // Convert image(s) into a vertical 1080x1920 MP4 video for TikTok automatic publishing when enabled
+        $hasExistingVideo = collect($mediaUrls)->contains(
+            fn (string $u) => preg_match('/\.(mp4|mov|webm)(\?.*)?$/i', $u) === 1
+        );
+        $isTikTokAutoPhotoToVideo = $service === 'tiktok'
+            && (($metadata['scheduling_type'] ?? 'automatic') === 'automatic')
+            && !empty($metadata['tiktok_photo_to_video'])
+            && !empty($mediaUrls)
+            && !$hasExistingVideo;
+
+        if ($isTikTokAutoPhotoToVideo) {
+            $convertedUrl = $this->convertImagesToTikTokVideo($company, $mediaUrls);
+            if (!$convertedUrl) {
+                $post->update([
+                    'status' => SocialPost::STATUS_FAILED,
+                    'error_message' => 'تعذر تحويل الصورة إلى فيديو MP4 لنشرها على تيك توك. يرجى التأكد من صلاحية الصورة والمحاولة مرة أخرى.',
+                ]);
+
+                return $post->fresh();
+            }
+
+            $mediaUrls = [$convertedUrl];
+            $metadata['generated_video_url'] = $convertedUrl;
+            $post->update(['metadata' => $metadata]);
+        }
+
         // Attempt 1: send with assets.images/videos object + channel metadata
         $attempt = $this->executeCreatePost(
             $apiKey,
@@ -532,6 +561,18 @@ GQL;
             $fields[] = 'dueAt: ' . json_encode($dueAtIso, JSON_UNESCAPED_SLASHES);
         }
 
+        $videoUrls = [];
+        $imageUrls = [];
+        if (!empty($mediaUrls)) {
+            foreach (array_slice($mediaUrls, 0, 10) as $u) {
+                if (preg_match('/\.(mp4|mov|webm)(\?.*)?$/i', $u) === 1 || ($channelService === 'instagram' && $postType === 'reel')) {
+                    $videoUrls[] = $u;
+                } else {
+                    $imageUrls[] = $u;
+                }
+            }
+        }
+
         if ($channelService === 'instagram') {
             $igType = match ($postType) {
                 'story' => 'story',
@@ -543,7 +584,8 @@ GQL;
         } elseif ($channelService === 'tiktok') {
             $tt = is_array($metadata['tiktok'] ?? null) ? $metadata['tiktok'] : [];
             $ttFields = [];
-            if (!empty($tt['title']) && is_string($tt['title'])) {
+            // Buffer/TikTok title applies to photo posts only
+            if (empty($videoUrls) && !empty($tt['title']) && is_string($tt['title'])) {
                 $ttFields[] = 'title: ' . json_encode(trim($tt['title']), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             }
             if (!empty($tt['isAiGenerated'])) {
@@ -563,16 +605,6 @@ GQL;
         }
 
         if (!empty($mediaUrls)) {
-            $videoUrls = [];
-            $imageUrls = [];
-            foreach (array_slice($mediaUrls, 0, 10) as $u) {
-                if (preg_match('/\.(mp4|mov|webm)(\?.*)?$/i', $u) === 1 || ($channelService === 'instagram' && $postType === 'reel')) {
-                    $videoUrls[] = $u;
-                } else {
-                    $imageUrls[] = $u;
-                }
-            }
-
             if ($assetShape === 'images_object') {
                 $assetSections = [];
                 if (!empty($imageUrls)) {
@@ -663,6 +695,156 @@ GQL;
             'message' => 'لم يرجع Buffer بيانات المنشور المنشأ.',
             'raw' => $result,
         ];
+    }
+
+    /**
+     * Convert 1-10 product/post images into a TikTok-ready vertical 1080x1920 H.264/AAC MP4 video.
+     *
+     * @param  array<int, string>  $imageUrls
+     */
+    public function convertImagesToTikTokVideo(Company $company, array $imageUrls): ?string
+    {
+        $tmpFiles = [];
+        $localInputs = [];
+
+        try {
+            $disk = Storage::disk('public');
+
+            foreach (array_slice($imageUrls, 0, 10) as $url) {
+                $localPath = $this->resolvePublicMediaLocalPath($url);
+                if ($localPath && is_file($localPath)) {
+                    $localInputs[] = $localPath;
+                    continue;
+                }
+
+                // Download external image URL to temp file
+                $resp = Http::timeout(20)->get($url);
+                if (!$resp->successful() || empty($resp->body())) {
+                    Log::warning("TikTok photo-to-video: failed to download image {$url}");
+                    continue;
+                }
+                $ext = strtolower(pathinfo((string) parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION) ?: 'jpg');
+                if (!in_array($ext, ['jpg', 'jpeg', 'png', 'webp'], true)) {
+                    $ext = 'jpg';
+                }
+                $tmpPath = sys_get_temp_dir() . '/smartora_tt_' . Str::random(10) . ".{$ext}";
+                file_put_contents($tmpPath, $resp->body());
+                $tmpFiles[] = $tmpPath;
+                $localInputs[] = $tmpPath;
+            }
+
+            if (empty($localInputs)) {
+                return null;
+            }
+
+            $relOutput = "social_posts/company_{$company->id}/tiktok_" . date('Ymd_His') . '_' . Str::random(8) . '.mp4';
+            $disk->makeDirectory(dirname($relOutput));
+            $absOutput = $disk->path($relOutput);
+
+            $count = count($localInputs);
+            $durationPerImage = $count === 1 ? 5.0 : 2.5;
+            $totalDuration = $count * $durationPerImage;
+
+            $cmd = ['ffmpeg', '-y'];
+            $filterParts = [];
+            $concatRefs = [];
+
+            foreach ($localInputs as $idx => $path) {
+                $cmd[] = '-loop';
+                $cmd[] = '1';
+                $cmd[] = '-t';
+                $cmd[] = (string) $durationPerImage;
+                $cmd[] = '-i';
+                $cmd[] = $path;
+
+                $filterParts[] = "[{$idx}:v]fps=30,split[bg{$idx}][fg{$idx}];"
+                    . "[bg{$idx}]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5,eq=brightness=-0.12[b{$idx}];"
+                    . "[fg{$idx}]scale=1080:1920:force_original_aspect_ratio=decrease[f{$idx}];"
+                    . "[b{$idx}][f{$idx}]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v{$idx}]";
+                $concatRefs[] = "[v{$idx}]";
+            }
+
+            // Silent AAC audio track (TikTok API works more reliably when an audio stream is present)
+            $audioInputIdx = $count;
+            $cmd[] = '-f';
+            $cmd[] = 'lavfi';
+            $cmd[] = '-t';
+            $cmd[] = (string) $totalDuration;
+            $cmd[] = '-i';
+            $cmd[] = 'anullsrc=channel_layout=stereo:sample_rate=44100';
+
+            if ($count === 1) {
+                $filterComplex = $filterParts[0];
+                $videoMap = '[v0]';
+            } else {
+                $filterComplex = implode(';', $filterParts)
+                    . ';' . implode('', $concatRefs) . "concat=n={$count}:v=1:a=0[vout]";
+                $videoMap = '[vout]';
+            }
+
+            $cmd = array_merge($cmd, [
+                '-filter_complex', $filterComplex,
+                '-map', $videoMap,
+                '-map', "{$audioInputIdx}:a",
+                '-c:v', 'libx264',
+                '-preset', 'veryfast',
+                '-crf', '24',
+                '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac',
+                '-b:a', '128k',
+                '-shortest',
+                '-movflags', '+faststart',
+                $absOutput,
+            ]);
+
+            $process = new Process($cmd);
+            $process->setTimeout(60);
+            $process->run();
+
+            if (!$process->isSuccessful() || !is_file($absOutput) || filesize($absOutput) < 1024) {
+                Log::warning('TikTok photo-to-video ffmpeg failed: ' . mb_substr($process->getErrorOutput(), 0, 800));
+                if (is_file($absOutput)) {
+                    @unlink($absOutput);
+                }
+
+                return null;
+            }
+
+            $base = rtrim((string) config('app.url', ''), '/');
+
+            return "{$base}/api/public-media/{$relOutput}";
+        } catch (Throwable $e) {
+            Log::warning('TikTok photo-to-video exception: ' . $e->getMessage());
+
+            return null;
+        } finally {
+            foreach ($tmpFiles as $tmp) {
+                if (is_file($tmp)) {
+                    @unlink($tmp);
+                }
+            }
+        }
+    }
+
+    /**
+     * If a media URL points to our own /api/public-media/{path}, resolve its local storage path directly.
+     */
+    protected function resolvePublicMediaLocalPath(string $url): ?string
+    {
+        $path = (string) parse_url($url, PHP_URL_PATH);
+        $prefix = '/api/public-media/';
+        if (!str_starts_with($path, $prefix)) {
+            return null;
+        }
+
+        $rel = ltrim(urldecode(substr($path, strlen($prefix))), '/');
+        if ($rel === '' || str_contains($rel, '..')) {
+            return null;
+        }
+
+        $disk = Storage::disk('public');
+
+        return $disk->exists($rel) ? $disk->path($rel) : null;
     }
 
     /**

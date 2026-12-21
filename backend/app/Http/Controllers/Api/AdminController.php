@@ -11,6 +11,7 @@ use App\Models\FeatureRequest;
 use App\Models\SystemNotification;
 use App\Models\User;
 use App\Services\AiChatService;
+use App\Services\SystemLogService;
 use App\Support\FeatureCatalog;
 use App\Support\PhoneNormalizer;
 use Carbon\Carbon;
@@ -199,6 +200,7 @@ class AdminController extends Controller
         $companyAdmins = User::where('role', 'company_admin')->count();
         $unreadNotifications = SystemNotification::where('is_read', false)->count();
         $pendingFeatureRequests = FeatureRequest::where('status', 'pending')->count();
+        $logSummary = app(SystemLogService::class)->summary(5);
 
         // Top 5 companies by conversation volume
         $palette = ['#10B981', '#0EA5E9', '#6366F1', '#14B8A6', '#F43F5E'];
@@ -294,6 +296,8 @@ class AdminController extends Controller
                 'message' => $n->message,
                 'type' => $n->type ?: 'info',
                 'is_read' => (bool) $n->is_read,
+                'is_system_log' => is_array($n->data) && ($n->data['source'] ?? null) === 'laravel_log',
+                'data' => $n->data,
                 'created_at_human' => $n->created_at?->diffForHumans(),
                 'created_at_formatted' => $n->created_at?->format('d/m/Y H:i'),
             ])
@@ -320,6 +324,8 @@ class AdminController extends Controller
                 'connected_whatsapp' => $connectedWa,
                 'connected_instagram' => $connectedIg,
                 'connected_messenger' => $connectedFb,
+                'log_errors_count' => $logSummary['errors_count'],
+                'log_warnings_count' => $logSummary['warnings_count'],
             ],
             'charts' => [
                 'top_companies' => $topCompanies,
@@ -328,6 +334,7 @@ class AdminController extends Controller
             ],
             'recent_companies' => $recentCompanies,
             'recent_notifications' => $recentNotifications,
+            'recent_log_errors' => $logSummary['recent_errors'],
         ]);
     }
 
@@ -1197,19 +1204,25 @@ class AdminController extends Controller
 
         $all = SystemNotification::with('company:id,name')->latest()->take(150)->get();
 
+        $isSystemLog = fn (SystemNotification $n): bool => is_array($n->data) && ($n->data['source'] ?? null) === 'laravel_log';
+
         $counts = [
             'all' => $all->count(),
             'unread' => $all->where('is_read', false)->count(),
             'read' => $all->where('is_read', true)->count(),
+            'system_logs' => $all->filter($isSystemLog)->count(),
         ];
 
         $filter = (string) $request->query('filter', 'all');
-        $filtered = $all->filter(function (SystemNotification $n) use ($filter) {
+        $filtered = $all->filter(function (SystemNotification $n) use ($filter, $isSystemLog) {
             if ($filter === 'unread') {
                 return !$n->is_read;
             }
             if ($filter === 'read') {
                 return (bool) $n->is_read;
+            }
+            if ($filter === 'system_logs') {
+                return $isSystemLog($n);
             }
 
             return true;
@@ -1224,6 +1237,8 @@ class AdminController extends Controller
                 'message' => $n->message,
                 'type' => $n->type ?: 'info',
                 'is_read' => (bool) $n->is_read,
+                'is_system_log' => $isSystemLog($n),
+                'data' => $n->data,
                 'created_at_human' => $n->created_at?->diffForHumans(),
                 'created_at_formatted' => $n->created_at?->format('d/m/Y H:i'),
             ])->all(),
@@ -1295,6 +1310,73 @@ class AdminController extends Controller
         $notif->delete();
 
         return response()->json(['message' => 'تم حذف الإشعار بنجاح']);
+    }
+
+    /**
+     * View parsed Laravel log entries for the Super Admin dashboard.
+     */
+    public function logs(Request $request, SystemLogService $logService): JsonResponse
+    {
+        if ($resp = $this->ensureSuperAdmin($request)) {
+            return $resp;
+        }
+
+        $file = $request->query('file');
+        $level = (string) $request->query('level', 'all');
+        $search = (string) $request->query('search', '');
+        $limit = (int) $request->query('limit', 100);
+
+        try {
+            $payload = $logService->read(
+                is_string($file) && trim($file) !== '' ? trim($file) : null,
+                $level,
+                $search,
+                $limit
+            );
+
+            return response()->json($payload);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    /**
+     * Truncate the selected Laravel log file.
+     */
+    public function clearLogs(Request $request, SystemLogService $logService): JsonResponse
+    {
+        if ($resp = $this->ensureSuperAdmin($request)) {
+            return $resp;
+        }
+
+        $file = $request->query('file', $request->input('file'));
+
+        try {
+            $result = $logService->clear(
+                is_string($file) && trim($file) !== '' ? trim($file) : null
+            );
+
+            if (!$result['existed']) {
+                return response()->json([
+                    'message' => 'ملف السجل غير موجود حالياً',
+                    'file' => $result['file'],
+                ]);
+            }
+
+            if (!$result['cleared']) {
+                return response()->json([
+                    'message' => 'تعذر تفريغ ملف السجل، تحقق من صلاحيات الكتابة على الخادم',
+                    'file' => $result['file'],
+                ], 500);
+            }
+
+            return response()->json([
+                'message' => "تم تفريغ ملف السجل ({$result['file']}) بنجاح",
+                'file' => $result['file'],
+            ]);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
     }
 
     /**

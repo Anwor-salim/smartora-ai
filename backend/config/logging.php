@@ -22,6 +22,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Admin Dashboard Log Notification Levels
+    |--------------------------------------------------------------------------
+    |
+    | Log levels that are automatically forwarded to Super Admin notifications.
+    |
+    */
+
+    'admin_notification_levels' => array_values(array_filter(array_map(
+        'trim',
+        explode(',', (string) env('LOG_ADMIN_NOTIFICATION_LEVELS', 'emergency,alert,critical,error,warning'))
+    ))),
+
+    /*
+    |--------------------------------------------------------------------------
     | Deprecations Log Channel
     |--------------------------------------------------------------------------
     |

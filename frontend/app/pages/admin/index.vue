@@ -19,6 +19,20 @@
         </NuxtLink>
 
         <NuxtLink
+          to="/admin/logs"
+          class="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+        >
+          <Terminal class="h-4 w-4 text-rose-500" />
+          <span>سجل الأخطاء</span>
+          <span
+            v-if="data?.kpis?.log_errors_count"
+            class="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white"
+          >
+            {{ data.kpis.log_errors_count }}
+          </span>
+        </NuxtLink>
+
+        <NuxtLink
           to="/admin/notifications"
           class="inline-flex items-center gap-2 rounded-xl bg-[#1F2227] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#2A2E35] sm:text-sm"
         >
@@ -284,6 +298,12 @@
                 <div class="flex items-center gap-2">
                   <span v-if="!n.is_read" class="h-2 w-2 shrink-0 rounded-full bg-[#10B981]"></span>
                   <p class="truncate text-sm font-bold text-[#181A1F]">{{ n.title }}</p>
+                  <span
+                    v-if="n.is_system_log"
+                    class="shrink-0 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-rose-600"
+                  >
+                    {{ n.data?.level || 'log' }}
+                  </span>
                 </div>
                 <p class="mt-0.5 line-clamp-1 text-xs text-slate-500">{{ n.message }}</p>
                 <p class="mt-1 text-[11px] text-slate-400">
@@ -302,12 +322,63 @@
           </div>
         </div>
       </div>
+
+      <!-- Row 5: Recent Laravel System Log Errors -->
+      <div class="rounded-2xl border border-gray-100 bg-white p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+              <Terminal class="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h3 class="text-sm font-black text-[#181A1F]">أحدث أخطاء النظام (Laravel Logs)</h3>
+              <p class="text-[11px] font-medium text-slate-500">
+                {{ data.kpis.log_errors_count || 0 }} خطأ حرج · {{ data.kpis.log_warnings_count || 0 }} تحذير في السجل الحالي
+              </p>
+            </div>
+          </div>
+
+          <NuxtLink
+            to="/admin/logs"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-extrabold text-slate-700 transition hover:bg-slate-200"
+          >
+            <span>فتح سجل الأخطاء الكامل</span>
+          </NuxtLink>
+        </div>
+
+        <div v-if="!data.recent_log_errors?.length" class="rounded-xl border border-emerald-100 bg-emerald-50/50 py-6 text-center text-xs font-bold text-emerald-700">
+          لا توجد أخطاء مسجلة في ملف Laravel Log حالياً.
+        </div>
+        <div v-else class="divide-y divide-gray-100">
+          <div
+            v-for="err in data.recent_log_errors"
+            :key="err.id"
+            class="flex flex-col gap-1.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded-md bg-rose-50 px-2 py-0.5 text-[10px] font-black uppercase text-rose-700">
+                  {{ err.level }}
+                </span>
+                <span class="font-mono text-[11px] text-slate-400" dir="ltr">{{ err.timestamp }}</span>
+              </div>
+              <p class="mt-1 truncate text-xs font-bold text-[#181A1F]" dir="auto">{{ err.message }}</p>
+            </div>
+            <NuxtLink
+              to="/admin/logs"
+              class="shrink-0 text-xs font-bold text-emerald-600 hover:underline"
+            >
+              التفاصيل ←
+            </NuxtLink>
+          </div>
+        </div>
+      </div>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { Building2, Bell, MessageSquare, CalendarCheck, Wifi, Share2, Users } from 'lucide-vue-next'
+import { Building2, Bell, MessageSquare, CalendarCheck, Wifi, Share2, Users, Terminal } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'admin',
@@ -325,6 +396,7 @@ const data = ref<any>(null)
 
 const pendingCompaniesBadge = useState<number>('admin_pending_companies_badge', () => 0)
 const unreadNotificationsBadge = useState<number>('admin_unread_notifications_badge', () => 0)
+const errorLogsBadge = useState<number>('admin_error_logs_badge', () => 0)
 
 const loadDashboard = async () => {
   loading.value = true
@@ -333,6 +405,7 @@ const loadDashboard = async () => {
     data.value = res
     pendingCompaniesBadge.value = res?.kpis?.pending_companies ?? 0
     unreadNotificationsBadge.value = res?.kpis?.unread_notifications ?? 0
+    errorLogsBadge.value = res?.kpis?.log_errors_count ?? 0
   } catch (err: any) {
     toast.error('تعذر تحميل الإحصائيات', extractErrorMessage(err))
   } finally {

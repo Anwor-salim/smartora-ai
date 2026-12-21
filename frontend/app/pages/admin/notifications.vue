@@ -8,6 +8,14 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <NuxtLink
+          to="/admin/logs"
+          class="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+        >
+          <Terminal class="h-4 w-4 text-rose-500" />
+          <span>سجل Laravel الكامل</span>
+        </NuxtLink>
+
         <button
           v-if="counts.unread > 0"
           type="button"
@@ -75,14 +83,70 @@
               <Info v-else class="h-5 w-5" />
             </div>
 
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <span v-if="!n.is_read" class="h-2 w-2 rounded-full bg-[#10B981]"></span>
                 <p class="text-sm font-extrabold text-[#181A1F]">{{ n.title }}</p>
                 <UiStatusBadge v-if="n.company_name" :label="n.company_name" tone="slate" />
+                <span
+                  v-if="n.is_system_log && n.data?.level"
+                  class="rounded-md px-2 py-0.5 text-[10px] font-black uppercase"
+                  :class="n.type === 'danger' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'"
+                >
+                  {{ n.data.level }}
+                </span>
+                <span
+                  v-if="n.data?.occurrences && n.data.occurrences > 1"
+                  class="rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-black text-white"
+                >
+                  تكرر {{ n.data.occurrences }}×
+                </span>
+                <span
+                  v-if="n.data?.request?.path"
+                  class="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600"
+                  dir="ltr"
+                >
+                  {{ n.data.request.method }} {{ n.data.request.path }}
+                </span>
               </div>
-              <p class="mt-1 text-xs text-slate-600">{{ n.message }}</p>
-              <p class="mt-1 text-[11px] text-slate-400">{{ n.created_at_formatted }} ({{ n.created_at_human }})</p>
+              <p class="mt-1 break-words text-xs text-slate-600" dir="auto">{{ n.message }}</p>
+              <div class="mt-1.5 flex flex-wrap items-center gap-3">
+                <p class="text-[11px] text-slate-400">{{ n.created_at_formatted }} ({{ n.created_at_human }})</p>
+                <button
+                  v-if="n.is_system_log && hasLogDetails(n)"
+                  type="button"
+                  class="inline-flex items-center gap-1 text-[11px] font-extrabold text-emerald-700 hover:underline"
+                  @click="toggleExpand(n.id)"
+                >
+                  <span>{{ expandedIds[n.id] ? 'إخفاء التفاصيل الفنية' : 'عرض التفاصيل الفنية' }}</span>
+                  <ChevronUp v-if="expandedIds[n.id]" class="h-3.5 w-3.5" />
+                  <ChevronDown v-else class="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div
+                v-if="n.is_system_log && expandedIds[n.id]"
+                class="mt-3 space-y-2 rounded-xl bg-[#181A1F] p-3.5 text-left font-mono text-[11px] text-slate-200"
+                dir="ltr"
+              >
+                <div v-if="n.data?.exception" class="space-y-1">
+                  <p class="font-bold text-rose-400">
+                    {{ n.data.exception.class }}: {{ n.data.exception.message }}
+                  </p>
+                  <p class="text-slate-400">
+                    {{ n.data.exception.file }}:{{ n.data.exception.line }}
+                  </p>
+                  <pre v-if="n.data.exception.trace" class="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-all text-[10px] leading-relaxed text-slate-300">{{ n.data.exception.trace }}</pre>
+                </div>
+                <div v-if="n.data?.full_message && n.data.full_message !== n.message">
+                  <p class="mb-1 text-[10px] font-bold uppercase text-slate-400">Full Message</p>
+                  <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all text-[11px] text-slate-200">{{ n.data.full_message }}</pre>
+                </div>
+                <div v-if="n.data?.context && Object.keys(n.data.context).length">
+                  <p class="mb-1 text-[10px] font-bold uppercase text-slate-400">Context</p>
+                  <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-all text-[11px] text-emerald-300">{{ JSON.stringify(n.data.context, null, 2) }}</pre>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -152,7 +216,7 @@
 </template>
 
 <script setup lang="ts">
-import { CheckCheck, Plus, CheckCircle2, AlertTriangle, XCircle, Info, Trash2 } from 'lucide-vue-next'
+import { CheckCheck, Plus, CheckCircle2, AlertTriangle, XCircle, Info, Trash2, Terminal, ChevronDown, ChevronUp } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'admin',
@@ -167,7 +231,8 @@ const saving = ref(false)
 const filter = ref('all')
 const notifications = ref<any[]>([])
 const companiesList = ref<any[]>([])
-const counts = ref<any>({ all: 0, unread: 0, read: 0 })
+const counts = ref<any>({ all: 0, unread: 0, read: 0, system_logs: 0 })
+const expandedIds = ref<Record<number, boolean>>({})
 const unreadBadge = useState<number>('admin_unread_notifications_badge', () => 0)
 
 const createOpen = ref(false)
@@ -176,8 +241,22 @@ const form = ref<any>({ company_id: null, title: '', message: '', type: 'info' }
 const tabs = [
   { key: 'all', label: 'الكل' },
   { key: 'unread', label: 'غير مقروء' },
+  { key: 'system_logs', label: 'أخطاء النظام (Logs)' },
   { key: 'read', label: 'مقروء' },
 ]
+
+const toggleExpand = (id: number) => {
+  expandedIds.value[id] = !expandedIds.value[id]
+}
+
+const hasLogDetails = (n: any) => {
+  if (!n?.data) return false
+  return Boolean(
+    n.data.exception ||
+    (n.data.context && Object.keys(n.data.context).length > 0) ||
+    (n.data.full_message && n.data.full_message !== n.message)
+  )
+}
 
 const iconBg = (type: string) => {
   switch (type) {

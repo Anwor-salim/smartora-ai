@@ -54,6 +54,7 @@ export const useLocale = () => {
     globalConversations: { ar: 'سجل المحادثات', en: 'All Conversations' },
     users: { ar: 'المستخدمون والمدراء', en: 'Users & Admins' },
     notifications: { ar: 'التنبيهات الفورية', en: 'Notifications' },
+    systemLogs: { ar: 'سجل الأخطاء (Logs)', en: 'System Logs' },
     globalSimulator: { ar: 'محاكي البوت العام', en: 'Global Simulator' },
     companyPortal: { ar: 'بوابة المنشآت', en: 'Company Portal' },
     logout: { ar: 'تسجيل الخروج', en: 'Sign Out' },

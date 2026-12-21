@@ -58,7 +58,7 @@
             class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
             :class="isActiveRoute(item.to, item.exact)
               ? 'bg-white/20 text-white'
-              : 'bg-emerald-500/20 text-emerald-400'"
+              : (item.badgeTone === 'danger' ? 'bg-rose-500/20 text-rose-400' : 'bg-emerald-500/20 text-emerald-400')"
           >
             {{ item.badge }}
           </span>
@@ -102,6 +102,20 @@
 
         <!-- User Profile & Language Toggle -->
         <div class="flex items-center gap-3">
+          <NuxtLink
+            to="/admin/logs"
+            class="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-gray-200 bg-white text-slate-600 transition hover:bg-slate-50"
+            title="سجل أخطاء النظام (Laravel Logs)"
+          >
+            <Terminal class="h-4 w-4" />
+            <span
+              v-if="errorLogsBadge > 0"
+              class="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white"
+            >
+              {{ errorLogsBadge > 99 ? '99+' : errorLogsBadge }}
+            </span>
+          </NuxtLink>
+
           <NuxtLink
             to="/admin/notifications"
             class="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-gray-200 bg-white text-slate-600 transition hover:bg-slate-50"
@@ -191,6 +205,7 @@ import {
   MessageSquare,
   Users,
   Bell,
+  Terminal,
   Bot,
   Sparkles,
   Boxes,
@@ -214,6 +229,7 @@ const profileMenuOpen = ref(false)
 const pendingCompaniesBadge = useState<number>('admin_pending_companies_badge', () => 0)
 const pendingFeatureRequestsBadge = useState<number>('admin_pending_feature_requests_badge', () => 0)
 const unreadNotificationsBadge = useState<number>('admin_unread_notifications_badge', () => 0)
+const errorLogsBadge = useState<number>('admin_error_logs_badge', () => 0)
 
 const userInitial = computed(() => {
   const name = (user.value?.name || 'أ').trim()
@@ -228,6 +244,7 @@ const navItems = computed(() => [
   { to: '/admin/conversations', label: t('globalConversations'), icon: MessageSquare, exact: false },
   { to: '/admin/users', label: t('users'), icon: Users, exact: false },
   { to: '/admin/notifications', label: t('notifications'), icon: Bell, exact: false, badge: unreadNotificationsBadge.value },
+  { to: '/admin/logs', label: t('systemLogs'), icon: Terminal, exact: false, badge: errorLogsBadge.value, badgeTone: 'danger' },
   { to: '/admin/simulator', label: t('globalSimulator'), icon: Bot, exact: false },
 ])
 
@@ -242,6 +259,7 @@ const refreshAdminBadges = async () => {
     pendingCompaniesBadge.value = res?.kpis?.pending_companies ?? 0
     pendingFeatureRequestsBadge.value = res?.kpis?.pending_feature_requests ?? 0
     unreadNotificationsBadge.value = res?.kpis?.unread_notifications ?? 0
+    errorLogsBadge.value = res?.kpis?.log_errors_count ?? 0
   } catch {
     // ignore badge fetch errors
   }

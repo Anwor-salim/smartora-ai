@@ -126,6 +126,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/notifications/{id}/read', [AdminController::class, 'markNotificationRead']);
         Route::delete('/notifications/{id}', [AdminController::class, 'deleteNotification']);
 
+        Route::get('/logs', [AdminController::class, 'logs']);
+        Route::delete('/logs', [AdminController::class, 'clearLogs']);
+
         Route::post('/simulator/send', [AdminController::class, 'simulatorSend']);
         Route::post('/simulator/reset', [AdminController::class, 'simulatorReset']);
     });

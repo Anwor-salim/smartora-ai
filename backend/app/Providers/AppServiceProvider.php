@@ -2,6 +2,9 @@
 
 namespace App\Providers;
 
+use App\Services\SystemLogNotificationListener;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 
@@ -23,5 +26,9 @@ class AppServiceProvider extends ServiceProvider
         if (app()->environment('production') || request()->header('x-forwarded-proto') === 'https') {
             URL::forceScheme('https');
         }
+
+        Log::listen(function (MessageLogged $event): void {
+            app(SystemLogNotificationListener::class)->handle($event);
+        });
     }
 }

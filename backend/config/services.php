@@ -42,4 +42,10 @@ return [
         'verify_token' => env('META_INSTAGRAM_VERIFY_TOKEN', 'smartora_ig_global_2026'),
     ],
 
+    'fixer_bridge' => [
+        'url' => rtrim((string) env('FIXER_BRIDGE_URL', ''), '/'),
+        'secret' => (string) env('FIXER_BRIDGE_SECRET', ''),
+        'callback_base_url' => rtrim((string) env('FIXER_CALLBACK_BASE_URL', env('APP_URL', 'https://smartora.orderssoft.com')), '/'),
+    ],
+
 ];

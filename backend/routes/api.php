@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AdminController;
+use App\Http\Controllers\Api\AdminLogFixController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
@@ -21,6 +22,9 @@ Route::prefix('auth')->group(function () {
 // Inbound WhatsApp Webhooks (n8n / API & Direct WAHA Auto-Reply)
 Route::post('/webhook/whatsapp', [WebhookController::class, 'whatsapp']);
 Route::post('/webhook/waha', [WebhookController::class, 'waha']);
+
+// Signed internal callback from Host AI Fixer Bridge (HMAC-SHA256 verified)
+Route::post('/internal/fixer/tickets/{id}/callback', [AdminLogFixController::class, 'callback']);
 
 // Official Meta WhatsApp Cloud API Webhooks
 Route::get('/webhook/meta', [WebhookController::class, 'verifyMetaWebhook']);
@@ -128,6 +132,15 @@ Route::middleware('auth:sanctum')->group(function () {
 
         Route::get('/logs', [AdminController::class, 'logs']);
         Route::delete('/logs', [AdminController::class, 'clearLogs']);
+
+        Route::get('/logs/tickets', [AdminLogFixController::class, 'index']);
+        Route::get('/logs/tickets/{id}', [AdminLogFixController::class, 'show']);
+        Route::post('/logs/tickets/analyze', [AdminLogFixController::class, 'analyze']);
+        Route::post('/logs/tickets/{id}/reanalyze', [AdminLogFixController::class, 'reanalyze']);
+        Route::post('/logs/tickets/{id}/approve', [AdminLogFixController::class, 'approveFix']);
+        Route::post('/logs/tickets/{id}/merge', [AdminLogFixController::class, 'mergePr']);
+        Route::post('/logs/tickets/{id}/reject', [AdminLogFixController::class, 'reject']);
+        Route::delete('/logs/tickets/{id}', [AdminLogFixController::class, 'destroy']);
 
         Route::post('/simulator/send', [AdminController::class, 'simulatorSend']);
         Route::post('/simulator/reset', [AdminController::class, 'simulatorReset']);

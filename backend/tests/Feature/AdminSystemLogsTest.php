@@ -178,6 +178,13 @@ class AdminSystemLogsTest extends TestCase
             ->assertJsonCount(1, 'entries')
             ->assertJsonPath('entries.0.level', 'warning');
 
+        // 3b. Date & time range filters
+        $this->actingAs($admin)
+            ->getJson("/api/admin/logs?file={$logFile}&date_from=2026-12-21&date_to=2026-12-21&time_from=10:05&time_to=10:12")
+            ->assertStatus(200)
+            ->assertJsonPath('counts.all', 2)
+            ->assertJsonCount(2, 'entries');
+
         // 4. Path traversal protection
         $this->actingAs($admin)
             ->getJson('/api/admin/logs?file=../.env')

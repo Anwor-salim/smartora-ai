@@ -56,6 +56,14 @@ class SystemLogService
         }
 
         usort($files, function (array $a, array $b): int {
+            $aIsLaravel = $this->isLaravelLogFile($a['name']);
+            $bIsLaravel = $this->isLaravelLogFile($b['name']);
+
+            // Always prioritize Laravel log files (laravel.log / laravel-YYYY-MM-DD.log) over scheduler.log etc.
+            if ($aIsLaravel !== $bIsLaravel) {
+                return $aIsLaravel ? -1 : 1;
+            }
+
             if ($a['_mtime'] === $b['_mtime']) {
                 if ($a['name'] === 'laravel.log') {
                     return -1;
@@ -64,7 +72,7 @@ class SystemLogService
                     return 1;
                 }
 
-                return strcmp($a['name'], $b['name']);
+                return strcmp($b['name'], $a['name']);
             }
 
             return $b['_mtime'] <=> $a['_mtime'];
@@ -87,7 +95,11 @@ class SystemLogService
         string $level = 'all',
         string $search = '',
         int $limit = 100,
-        int $maxBytes = 2097152
+        int $maxBytes = 2097152,
+        ?string $dateFrom = null,
+        ?string $dateTo = null,
+        ?string $timeFrom = null,
+        ?string $timeTo = null
     ): array {
         $limit = max(1, min(500, $limit));
         $files = $this->listFiles();
@@ -129,6 +141,35 @@ class SystemLogService
 
         // Newest entries first
         $parsed = array_reverse($parsed);
+
+        $dateFrom = $this->normalizeDate($dateFrom);
+        $dateTo = $this->normalizeDate($dateTo);
+        $timeFrom = $this->normalizeTime($timeFrom, false);
+        $timeTo = $this->normalizeTime($timeTo, true);
+
+        // Apply date/time window first so KPI counts accurately reflect the selected day & time range
+        if ($dateFrom !== null || $dateTo !== null || $timeFrom !== null || $timeTo !== null) {
+            $parsed = array_values(array_filter($parsed, function (array $entry) use ($dateFrom, $dateTo, $timeFrom, $timeTo): bool {
+                $ts = (string) ($entry['timestamp'] ?? '');
+                $entryDate = strlen($ts) >= 10 ? substr($ts, 0, 10) : '';
+                $entryTime = strlen($ts) >= 19 ? substr($ts, 11, 8) : '';
+
+                if ($dateFrom !== null && ($entryDate === '' || $entryDate < $dateFrom)) {
+                    return false;
+                }
+                if ($dateTo !== null && ($entryDate === '' || $entryDate > $dateTo)) {
+                    return false;
+                }
+                if ($timeFrom !== null && ($entryTime === '' || $entryTime < $timeFrom)) {
+                    return false;
+                }
+                if ($timeTo !== null && ($entryTime === '' || $entryTime > $timeTo)) {
+                    return false;
+                }
+
+                return true;
+            }));
+        }
 
         $byLevel = array_fill_keys(self::ALL_LEVELS, 0);
         foreach ($parsed as $entry) {
@@ -288,6 +329,31 @@ class SystemLogService
         return $name !== ''
             && basename($name) === $name
             && preg_match('/^[A-Za-z0-9._-]+\.log$/', $name) === 1;
+    }
+
+    protected function isLaravelLogFile(string $name): bool
+    {
+        return $name === 'laravel.log' || preg_match('/^laravel-\d{4}-\d{2}-\d{2}\.log$/', $name) === 1;
+    }
+
+    protected function normalizeDate(?string $value): ?string
+    {
+        $v = trim((string) ($value ?? ''));
+
+        return preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) === 1 ? $v : null;
+    }
+
+    protected function normalizeTime(?string $value, bool $isEnd): ?string
+    {
+        $v = trim((string) ($value ?? ''));
+        if (preg_match('/^\d{2}:\d{2}$/', $v) === 1) {
+            return $v . ($isEnd ? ':59' : ':00');
+        }
+        if (preg_match('/^\d{2}:\d{2}:\d{2}$/', $v) === 1) {
+            return $v;
+        }
+
+        return null;
     }
 
     protected function readTail(string $path, int $size, int $maxBytes): string

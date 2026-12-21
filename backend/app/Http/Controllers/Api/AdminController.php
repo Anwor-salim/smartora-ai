@@ -1325,13 +1325,22 @@ class AdminController extends Controller
         $level = (string) $request->query('level', 'all');
         $search = (string) $request->query('search', '');
         $limit = (int) $request->query('limit', 100);
+        $dateFrom = $request->query('date_from');
+        $dateTo = $request->query('date_to');
+        $timeFrom = $request->query('time_from');
+        $timeTo = $request->query('time_to');
 
         try {
             $payload = $logService->read(
                 is_string($file) && trim($file) !== '' ? trim($file) : null,
                 $level,
                 $search,
-                $limit
+                $limit,
+                2097152,
+                is_string($dateFrom) ? $dateFrom : null,
+                is_string($dateTo) ? $dateTo : null,
+                is_string($timeFrom) ? $timeFrom : null,
+                is_string($timeTo) ? $timeTo : null
             );
 
             return response()->json($payload);

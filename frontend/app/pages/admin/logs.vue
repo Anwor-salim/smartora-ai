@@ -220,6 +220,82 @@
           </div>
         </div>
 
+        <!-- Date & Time Filter Row -->
+        <div class="flex flex-col gap-3 border-t border-gray-100 pt-3 lg:flex-row lg:items-center lg:justify-between">
+          <!-- Quick Date Presets -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="ml-1 inline-flex items-center gap-1 text-[11px] font-extrabold text-slate-500">
+              <Calendar class="h-3.5 w-3.5" />
+              <span>الفترة:</span>
+            </span>
+            <button
+              v-for="preset in datePresets"
+              :key="preset.key"
+              type="button"
+              class="rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition"
+              :class="activeDatePreset === preset.key
+                ? 'bg-[#10B981] text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
+              @click="applyDatePreset(preset.key)"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+
+          <!-- Custom Date & Time Inputs -->
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <label class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-slate-50/60 px-2.5 py-1.5">
+              <span class="text-[11px] font-bold text-slate-500">من يوم</span>
+              <input
+                v-model="dateFrom"
+                type="date"
+                class="bg-transparent font-mono text-xs font-bold text-[#181A1F] focus:outline-none"
+                @change="onManualDateTimeChange"
+              />
+            </label>
+
+            <label class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-slate-50/60 px-2.5 py-1.5">
+              <span class="text-[11px] font-bold text-slate-500">إلى يوم</span>
+              <input
+                v-model="dateTo"
+                type="date"
+                class="bg-transparent font-mono text-xs font-bold text-[#181A1F] focus:outline-none"
+                @change="onManualDateTimeChange"
+              />
+            </label>
+
+            <label class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-slate-50/60 px-2.5 py-1.5">
+              <Clock class="h-3.5 w-3.5 text-slate-400" />
+              <span class="text-[11px] font-bold text-slate-500">من</span>
+              <input
+                v-model="timeFrom"
+                type="time"
+                class="bg-transparent font-mono text-xs font-bold text-[#181A1F] focus:outline-none"
+                @change="onManualDateTimeChange"
+              />
+            </label>
+
+            <label class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-slate-50/60 px-2.5 py-1.5">
+              <span class="text-[11px] font-bold text-slate-500">إلى</span>
+              <input
+                v-model="timeTo"
+                type="time"
+                class="bg-transparent font-mono text-xs font-bold text-[#181A1F] focus:outline-none"
+                @change="onManualDateTimeChange"
+              />
+            </label>
+
+            <button
+              v-if="hasActiveDateTimeFilter || search.trim()"
+              type="button"
+              class="rounded-xl bg-rose-50 px-2.5 py-1.5 text-[11px] font-extrabold text-rose-600 transition hover:bg-rose-100"
+              @click="resetFilters"
+            >
+              مسح الفلاتر
+            </button>
+          </div>
+        </div>
+
         <div class="flex items-center gap-5 overflow-x-auto border-t border-gray-100 pt-3 text-xs font-bold sm:text-sm">
           <button
             v-for="tab in levelTabs"
@@ -726,6 +802,8 @@ import {
   GitPullRequest,
   GitMerge,
   ExternalLink,
+  Calendar,
+  Clock,
 } from 'lucide-vue-next'
 
 definePageMeta({
@@ -747,6 +825,72 @@ const level = ref('all')
 const search = ref('')
 const limit = ref(100)
 const selectedFile = ref('')
+const dateFrom = ref('')
+const dateTo = ref('')
+const timeFrom = ref('')
+const timeTo = ref('')
+const activeDatePreset = ref<'all' | 'today' | 'yesterday' | '7d' | 'custom'>('all')
+
+const datePresets = [
+  { key: 'all', label: 'الكل' },
+  { key: 'today', label: 'اليوم' },
+  { key: 'yesterday', label: 'أمس' },
+  { key: '7d', label: 'آخر 7 أيام' },
+] as const
+
+const hasActiveDateTimeFilter = computed(() =>
+  Boolean(dateFrom.value || dateTo.value || timeFrom.value || timeTo.value)
+)
+
+const formatLocalDate = (d: Date) => {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+const applyDatePreset = (preset: 'all' | 'today' | 'yesterday' | '7d') => {
+  activeDatePreset.value = preset
+  const now = new Date()
+  if (preset === 'all') {
+    dateFrom.value = ''
+    dateTo.value = ''
+    timeFrom.value = ''
+    timeTo.value = ''
+  } else if (preset === 'today') {
+    const today = formatLocalDate(now)
+    dateFrom.value = today
+    dateTo.value = today
+  } else if (preset === 'yesterday') {
+    const yest = new Date(now)
+    yest.setDate(now.getDate() - 1)
+    const str = formatLocalDate(yest)
+    dateFrom.value = str
+    dateTo.value = str
+  } else if (preset === '7d') {
+    const start = new Date(now)
+    start.setDate(now.getDate() - 6)
+    dateFrom.value = formatLocalDate(start)
+    dateTo.value = formatLocalDate(now)
+  }
+  loadLogs()
+}
+
+const onManualDateTimeChange = () => {
+  activeDatePreset.value = hasActiveDateTimeFilter.value ? 'custom' : 'all'
+  loadLogs()
+}
+
+const resetFilters = () => {
+  search.value = ''
+  dateFrom.value = ''
+  dateTo.value = ''
+  timeFrom.value = ''
+  timeTo.value = ''
+  activeDatePreset.value = 'all'
+  level.value = 'all'
+  loadLogs()
+}
 
 const files = ref<any[]>([])
 const currentFile = ref<any>({
@@ -899,6 +1043,10 @@ const loadLogs = async () => {
     params.set('limit', String(limit.value))
     if (search.value.trim()) params.set('search', search.value.trim())
     if (selectedFile.value) params.set('file', selectedFile.value)
+    if (dateFrom.value) params.set('date_from', dateFrom.value)
+    if (dateTo.value) params.set('date_to', dateTo.value)
+    if (timeFrom.value) params.set('time_from', timeFrom.value)
+    if (timeTo.value) params.set('time_to', timeTo.value)
 
     const res = await request<any>(`/admin/logs?${params.toString()}`)
     files.value = res.files || []

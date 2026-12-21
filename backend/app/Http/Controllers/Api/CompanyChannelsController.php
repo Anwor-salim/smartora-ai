@@ -12,12 +12,14 @@ use App\Services\InstagramPublishingService;
 use App\Services\InstagramService;
 use App\Services\MessengerService;
 use App\Services\MetaWhatsAppService;
+use App\Services\SendPulseInstagramService;
 use App\Services\WahaWhatsAppService;
 use App\Support\FeatureCatalog;
 use App\Support\PhoneNormalizer;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -1571,6 +1573,224 @@ class CompanyChannelsController extends Controller
         return response()->json([
             'reply' => $res['reply'] ?? '',
             'engine' => $res['engine'] ?? null,
+        ]);
+    }
+
+    /**
+     * Return safe SendPulse Instagram DM configuration for the active store.
+     */
+    public function sendpulseStatus(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+
+        return response()->json([
+            'sendpulse' => $sendPulse->getSafeConfig($company),
+            'is_super_admin' => $request->user()?->role === 'super_admin',
+        ]);
+    }
+
+    /**
+     * Save SendPulse credentials (Agency master or per-store), verify OAuth2 token, sync bots, and bind store bot_id.
+     */
+    public function saveSendpulseCredentials(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+
+        $validated = $request->validate([
+            'credential_mode' => 'required|in:agency,custom',
+            'client_id' => 'nullable|string|max:200',
+            'client_secret' => 'nullable|string|max:300',
+            'bot_id' => 'nullable|string|max:160',
+            'bot_name' => 'nullable|string|max:160',
+            'enabled' => 'nullable|boolean',
+            'auto_reply_dm' => 'nullable|boolean',
+        ]);
+
+        $isSuperAdmin = $request->user()?->role === 'super_admin';
+        $mode = $validated['credential_mode'];
+        $inputClientId = trim((string) ($validated['client_id'] ?? ''));
+        $inputClientSecret = trim((string) ($validated['client_secret'] ?? ''));
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $cfg = is_array($settings['sendpulse'] ?? null) ? $settings['sendpulse'] : [];
+        $cfg['credential_mode'] = $mode;
+
+        if ($mode === 'agency') {
+            // Super admin can save/update shared Agency master credentials directly from UI
+            if ($inputClientId !== '' && $inputClientSecret !== '') {
+                if (!$isSuperAdmin) {
+                    return response()->json([
+                        'message' => 'تحديث مفاتيح حساب الوكالة الموحّد متاح للسوبر أدمن فقط.',
+                    ], 403);
+                }
+                $authCheck = $sendPulse->requestAccessToken($inputClientId, $inputClientSecret, true);
+                if (!$authCheck['ok']) {
+                    return response()->json(['message' => $authCheck['message']], 422);
+                }
+                $sendPulse->saveAgencyCredentials($inputClientId, $inputClientSecret);
+            }
+        } else {
+            if ($inputClientId !== '') {
+                $cfg['client_id'] = $inputClientId;
+            }
+            if ($inputClientSecret !== '') {
+                $effectiveId = $cfg['client_id'] ?? '';
+                if ($effectiveId === '') {
+                    return response()->json(['message' => 'يرجى إدخال Client ID الخاص بـ SendPulse.'], 422);
+                }
+                $authCheck = $sendPulse->requestAccessToken($effectiveId, $inputClientSecret, true);
+                if (!$authCheck['ok']) {
+                    return response()->json(['message' => $authCheck['message']], 422);
+                }
+                $cfg['client_secret_encrypted'] = Crypt::encryptString($inputClientSecret);
+                $cfg['client_secret_masked'] = $sendPulse->maskSecret($inputClientSecret);
+            }
+        }
+
+        if (array_key_exists('bot_id', $validated)) {
+            $cfg['bot_id'] = trim((string) ($validated['bot_id'] ?? ''));
+        }
+        if (array_key_exists('bot_name', $validated)) {
+            $cfg['bot_name'] = trim((string) ($validated['bot_name'] ?? ''));
+        }
+        if (array_key_exists('enabled', $validated) && $validated['enabled'] !== null) {
+            $cfg['enabled'] = (bool) $validated['enabled'];
+        }
+        if (array_key_exists('auto_reply_dm', $validated) && $validated['auto_reply_dm'] !== null) {
+            $cfg['auto_reply_dm'] = (bool) $validated['auto_reply_dm'];
+        }
+
+        $settings['sendpulse'] = $cfg;
+        $company->update(['settings' => $settings]);
+
+        // Fetch live Instagram bots from SendPulse if credentials are available
+        $creds = $sendPulse->resolveCredentials($company->fresh());
+        $botsSynced = 0;
+        if ($creds) {
+            $botsRes = $sendPulse->listInstagramBots($creds['client_id'], $creds['client_secret']);
+            if ($botsRes['ok']) {
+                $bots = $botsRes['bots'];
+                $botsSynced = count($bots);
+                $freshSettings = is_array($company->fresh()->settings) ? $company->fresh()->settings : [];
+                $freshCfg = is_array($freshSettings['sendpulse'] ?? null) ? $freshSettings['sendpulse'] : [];
+                $freshCfg['bots'] = $bots;
+                $freshCfg['last_synced_at'] = Carbon::now()->format('Y-m-d H:i:s');
+
+                if (empty($freshCfg['bot_id']) && count($bots) === 1) {
+                    $freshCfg['bot_id'] = $bots[0]['id'];
+                    $freshCfg['bot_name'] = $bots[0]['name'];
+                } elseif (!empty($freshCfg['bot_id'])) {
+                    $matched = collect($bots)->firstWhere('id', $freshCfg['bot_id']);
+                    if ($matched) {
+                        $freshCfg['bot_name'] = $matched['name'];
+                    }
+                }
+
+                $freshSettings['sendpulse'] = $freshCfg;
+                $company->update(['settings' => $freshSettings]);
+            }
+        }
+
+        return response()->json([
+            'message' => $botsSynced > 0
+                ? "تم حفظ إعدادات SendPulse ومزامنة {$botsSynced} بوت إنستقرام بنجاح"
+                : 'تم حفظ إعدادات SendPulse بنجاح',
+            'sendpulse' => $sendPulse->getSafeConfig($company->fresh()),
+        ]);
+    }
+
+    /**
+     * Re-sync Instagram bots list from SendPulse account.
+     */
+    public function syncSendpulseBots(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+
+        $creds = $sendPulse->resolveCredentials($company);
+        if (!$creds) {
+            return response()->json(['message' => 'يرجى حفظ مفاتيح SendPulse API أولاً.'], 422);
+        }
+
+        $botsRes = $sendPulse->listInstagramBots($creds['client_id'], $creds['client_secret']);
+        if (!$botsRes['ok']) {
+            return response()->json(['message' => $botsRes['message'] ?? 'تعذرت مزامنة البوتات'], 422);
+        }
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $cfg = is_array($settings['sendpulse'] ?? null) ? $settings['sendpulse'] : [];
+        $cfg['bots'] = $botsRes['bots'];
+        $cfg['last_synced_at'] = Carbon::now()->format('Y-m-d H:i:s');
+        $settings['sendpulse'] = $cfg;
+        $company->update(['settings' => $settings]);
+
+        return response()->json([
+            'message' => 'تم تحديث قائمة بوتات SendPulse (' . count($botsRes['bots']) . ' بوت)',
+            'sendpulse' => $sendPulse->getSafeConfig($company->fresh()),
+        ]);
+    }
+
+    /**
+     * Disconnect SendPulse from this store (does not delete shared agency keys).
+     */
+    public function disconnectSendpulse(Request $request, SendPulseInstagramService $sendPulse): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $cfg = is_array($settings['sendpulse'] ?? null) ? $settings['sendpulse'] : [];
+        $cfg['enabled'] = false;
+        $cfg['bot_id'] = '';
+        $cfg['bot_name'] = '';
+        unset($cfg['client_secret_encrypted'], $cfg['client_secret_masked']);
+        $settings['sendpulse'] = $cfg;
+        $company->update(['settings' => $settings]);
+
+        return response()->json([
+            'message' => 'تم فصل ربط SendPulse عن هذا المتجر بنجاح',
+            'sendpulse' => $sendPulse->getSafeConfig($company->fresh()),
+        ]);
+    }
+
+    /**
+     * Simulate an incoming SendPulse Instagram DM through AiChatService.
+     */
+    public function simulateSendpulseMessage(Request $request, AiChatService $aiService): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+
+        $validated = $request->validate([
+            'message' => 'required|string|max:2000',
+        ]);
+
+        $res = $aiService->handleCustomerMessage(
+            $company,
+            'sp:simulator_preview',
+            trim($validated['message']),
+            'instagram',
+            '@عميل_تجريبي',
+            null,
+            ['source' => 'sendpulse_instagram_dm']
+        );
+
+        return response()->json([
+            'reply' => trim(str_replace('**', '', (string) ($res['reply'] ?? ''))),
+            'engine' => $res['engine'] ?? null,
+            'conversation_id' => $res['conversation_id'] ?? null,
         ]);
     }
 }

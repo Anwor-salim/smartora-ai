@@ -42,6 +42,12 @@ return [
         'verify_token' => env('META_INSTAGRAM_VERIFY_TOKEN', 'smartora_ig_global_2026'),
     ],
 
+    'sendpulse' => [
+        'client_id' => env('SENDPULSE_CLIENT_ID'),
+        'client_secret' => env('SENDPULSE_CLIENT_SECRET'),
+        'webhook_secret' => env('SENDPULSE_WEBHOOK_SECRET'),
+    ],
+
     'fixer_bridge' => [
         'url' => rtrim((string) env('FIXER_BRIDGE_URL', ''), '/'),
         'secret' => (string) env('FIXER_BRIDGE_SECRET', ''),

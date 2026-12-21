@@ -8,8 +8,8 @@
         </p>
       </div>
       <UiStatusBadge
-        :label="state.connection_status === 'connected' ? 'متصل' : 'غير متصل'"
-        :tone="state.connection_status === 'connected' ? 'emerald' : 'rose'"
+        :label="state.connection_status === 'connected' ? 'متصل (Meta)' : (spState.connected ? 'متصل (SendPulse)' : 'غير متصل')"
+        :tone="(state.connection_status === 'connected' || spState.connected) ? 'emerald' : 'rose'"
         dot
       />
     </div>
@@ -20,11 +20,27 @@
         <button
           type="button"
           class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition"
+          :class="activeTab === 'sendpulse' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+          @click="activeTab = 'sendpulse'; loadSendpulse()"
+        >
+          <Zap class="h-4 w-4 text-emerald-600" />
+          <span>ربط SendPulse (خاص إنستقرام — بديل Meta)</span>
+          <span
+            v-if="spState.connected"
+            class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-black text-emerald-700"
+          >
+            متصل
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition"
           :class="activeTab === 'connect' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
           @click="activeTab = 'connect'"
         >
           <Instagram class="h-4 w-4" />
-          <span>الربط وأتمتة التعليقات</span>
+          <span>الربط الرسمي عبر Meta (للمستقبل)</span>
         </button>
 
         <button
@@ -52,6 +68,289 @@
 
     <div v-if="loading" class="rounded-2xl border border-gray-100 bg-white p-10 text-center text-sm font-bold text-slate-400">
       جاري تحميل إعدادات انستقرام...
+    </div>
+
+    <!-- ==================== TAB 0: SENDPULSE INSTAGRAM DM BRIDGE ==================== -->
+    <div v-else-if="activeTab === 'sendpulse'" class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      <!-- Left: Credentials & Bot Mapping -->
+      <div class="rounded-2xl border border-gray-100 bg-white p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-black text-[#181A1F]">ربط SendPulse لخاص وتعليقات إنستقرام</h3>
+            <p class="mt-0.5 text-xs text-slate-500">
+              اربط حتى 10+ متاجر بحساب SendPulse واحد واستقبل رسائل الخاص والتعليقات داخل محرك الذكاء الاصطناعي ولوحة الطلبات.
+            </p>
+          </div>
+          <span
+            class="rounded-full px-3 py-1 text-[11px] font-black"
+            :class="spState.connected ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'"
+          >
+            {{ spState.connected ? 'متصل ومفعّل' : 'غير مفعّل' }}
+          </span>
+        </div>
+
+        <!-- Credential Mode Switcher -->
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            class="rounded-xl border p-3 text-right transition"
+            :class="spForm.credential_mode === 'agency' ? 'border-[#10B981] bg-emerald-50/70' : 'border-gray-200 bg-white hover:border-gray-300'"
+            @click="spForm.credential_mode = 'agency'"
+          >
+            <p class="text-xs font-black text-[#181A1F]">حساب الوكالة الموحّد (مُوصى به)</p>
+            <p class="mt-0.5 text-[11px] text-slate-500">حساب SendPulse واحد يخدم جميع المتاجر عبر رقم البوت فقط</p>
+          </button>
+
+          <button
+            type="button"
+            class="rounded-xl border p-3 text-right transition"
+            :class="spForm.credential_mode === 'custom' ? 'border-[#10B981] bg-emerald-50/70' : 'border-gray-200 bg-white hover:border-gray-300'"
+            @click="spForm.credential_mode = 'custom'"
+          >
+            <p class="text-xs font-black text-[#181A1F]">حساب SendPulse خاص بالمتجر</p>
+            <p class="mt-0.5 text-[11px] text-slate-500">مفاتيح Client ID وSecret مستقلة لهذا المتجر فقط</p>
+          </button>
+        </div>
+
+        <!-- Agency Mode Info / Super Admin Inputs -->
+        <div v-if="spForm.credential_mode === 'agency'" class="space-y-3 rounded-xl border border-slate-100 bg-slate-50/80 p-3.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-extrabold text-slate-700">حالة مفاتيح حساب الوكالة الموحّد:</span>
+            <span
+              class="rounded-md px-2 py-0.5 text-[10px] font-black"
+              :class="spState.agency_configured ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'"
+            >
+              {{ spState.agency_configured ? `مضبوطة (${spState.agency_client_id_masked})` : 'غير مضبوطة بعد' }}
+            </span>
+          </div>
+
+          <template v-if="spIsSuperAdmin">
+            <p class="text-[11px] text-slate-500">
+              بصفتك السوبر أدمن، أدخل مفاتيح حسابك في SendPulse مرة واحدة (من <strong>Account Settings → API</strong>) لتصبح متاحة لكل المتاجر:
+            </p>
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label class="mb-1 block text-[11px] font-extrabold text-slate-700">SendPulse Client ID (ID)</label>
+                <input
+                  v-model="spForm.client_id"
+                  type="text"
+                  dir="ltr"
+                  :placeholder="spState.agency_configured ? 'اتركه فارغاً للإبقاء على الحالي' : 'أدخل API ID من SendPulse'"
+                  class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-mono focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label class="mb-1 block text-[11px] font-extrabold text-slate-700">SendPulse Client Secret</label>
+                <input
+                  v-model="spForm.client_secret"
+                  type="password"
+                  dir="ltr"
+                  :placeholder="spState.agency_configured ? '••••••••••••' : 'أدخل API Secret من SendPulse'"
+                  class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-mono focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+            </div>
+          </template>
+          <p v-else-if="!spState.agency_configured" class="text-[11px] text-amber-700">
+            لم يضبط مدير المنصة مفاتيح الوكالة بعد؛ يمكنك التبديل لخيار «حساب SendPulse خاص بالمتجر» أو التواصل مع الدعم.
+          </p>
+        </div>
+
+        <!-- Custom Store Credentials -->
+        <div v-else class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">SendPulse Client ID *</label>
+            <input
+              v-model="spForm.client_id"
+              type="text"
+              dir="ltr"
+              placeholder="API ID من إعدادات SendPulse"
+              class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-xs font-mono focus:border-[#10B981] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">
+              SendPulse Client Secret {{ spState.client_secret_masked ? `(${spState.client_secret_masked})` : '*' }}
+            </label>
+            <input
+              v-model="spForm.client_secret"
+              type="password"
+              dir="ltr"
+              placeholder="API Secret من إعدادات SendPulse"
+              class="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-xs font-mono focus:border-[#10B981] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <!-- Bot Picker (multi-store mapping) -->
+        <div class="space-y-2 border-t border-gray-100 pt-3">
+          <div class="flex items-center justify-between">
+            <label class="text-xs font-extrabold text-slate-700">بوت إنستقرام المرتبط بهذا المتجر (Bot ID)</label>
+            <button
+              v-if="spState.has_credentials"
+              type="button"
+              :disabled="spSyncing"
+              class="inline-flex items-center gap-1 text-[11px] font-black text-emerald-700 hover:underline disabled:opacity-50"
+              @click="syncSendpulseBots"
+            >
+              <RefreshCw class="h-3 w-3" :class="spSyncing ? 'animate-spin' : ''" />
+              <span>تحديث قائمة البوتات</span>
+            </button>
+          </div>
+
+          <select
+            v-if="spState.bots?.length"
+            v-model="spForm.bot_id"
+            class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-xs font-bold text-[#181A1F] focus:border-[#10B981] focus:outline-none"
+          >
+            <option value="">-- اختر حساب إنستقرام لهذا المتجر --</option>
+            <option v-for="b in spState.bots" :key="b.id" :value="b.id">
+              {{ b.name }} {{ b.username ? `(@${b.username})` : '' }} — {{ b.id }}
+            </option>
+          </select>
+
+          <input
+            v-model="spForm.bot_id"
+            type="text"
+            dir="ltr"
+            placeholder="أو الصق Bot ID مباشرة من SendPulse (مثال: 64a1b2c3...)"
+            class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-mono focus:border-[#10B981] focus:outline-none"
+          />
+        </div>
+
+        <!-- Toggles -->
+        <div class="space-y-2">
+          <label class="flex cursor-pointer items-center justify-between rounded-xl border border-gray-200 px-3.5 py-2.5 text-xs font-extrabold text-[#181A1F]">
+            <span>تفعيل استقبال والرد على خاص إنستقرام عبر SendPulse</span>
+            <input v-model="spForm.enabled" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+          </label>
+          <label class="flex cursor-pointer items-center justify-between rounded-xl border border-gray-200 px-3.5 py-2.5 text-xs font-bold text-slate-700">
+            <span>إرسال الرد تلقائياً عبر SendPulse API عند وصول Global Webhook</span>
+            <input v-model="spForm.auto_reply_dm" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+          </label>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            :disabled="spSaving"
+            class="rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white shadow-xs hover:bg-[#059669] disabled:opacity-60"
+            @click="saveSendpulse"
+          >
+            {{ spSaving ? 'جاري التحقق والحفظ...' : 'حفظ وفحص الاتصال وجلب البوتات' }}
+          </button>
+
+          <button
+            v-if="spState.connected || spState.bot_id"
+            type="button"
+            class="rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-black text-rose-600 hover:bg-rose-100"
+            @click="disconnectSendpulse"
+          >
+            فصل SendPulse
+          </button>
+        </div>
+
+        <p v-if="spState.last_message_at" class="text-[11px] font-bold text-emerald-700">
+          آخر رسالة واردة من SendPulse: {{ spState.last_message_at }}
+        </p>
+      </div>
+
+      <!-- Right: Webhook URLs, Setup Guide & Simulator -->
+      <div class="space-y-5">
+        <div class="rounded-2xl border border-gray-100 bg-white p-6 space-y-4">
+          <h3 class="text-base font-black text-[#181A1F]">روابط Webhook للربط داخل SendPulse</h3>
+
+          <div class="space-y-2">
+            <label class="block text-xs font-extrabold text-slate-700">
+              1️⃣ رابط Global Webhook الموحّد (للرسائل الخاصة DM — يخدم كل متاجرك الـ 10 معاً)
+            </label>
+            <div class="flex gap-2">
+              <input
+                :value="spState.global_webhook_url"
+                readonly
+                dir="ltr"
+                class="flex-1 rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700"
+              />
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                @click="copyText(spState.global_webhook_url)"
+              >
+                <Copy class="h-3.5 w-3.5" />
+                <span>نسخ</span>
+              </button>
+            </div>
+            <p class="text-[11px] text-slate-500">
+              في SendPulse: <strong>Chatbots → Settings → Webhooks</strong> ← أضف هذا الرابط لحدث <code>incoming_message</code>.
+            </p>
+          </div>
+
+          <div class="space-y-2 border-t border-gray-100 pt-3">
+            <label class="block text-xs font-extrabold text-slate-700">
+              2️⃣ رابط Flow API Request (لتعليق ← خاص Comment-to-DM لهذا المتجر)
+            </label>
+            <div class="flex gap-2">
+              <input
+                :value="spState.flow_webhook_url"
+                readonly
+                dir="ltr"
+                class="flex-1 rounded-xl border border-gray-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700"
+              />
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                @click="copyText(spState.flow_webhook_url)"
+              >
+                <Copy class="h-3.5 w-3.5" />
+                <span>نسخ</span>
+              </button>
+            </div>
+            <pre class="overflow-x-auto rounded-xl bg-slate-900 p-3 text-[11px] text-emerald-300" dir="ltr">{
+  "contact_id": "{{contact_id}}",
+  "username": "{{username}}",
+  "name": "{{first_name}}",
+  "comment_text": "{{last_message}}"
+}</pre>
+            <p class="text-[11px] leading-relaxed text-slate-500">
+              في SendPulse Flow Builder (لحدث <strong>Comment on your post</strong>): أضف كتلة <strong>API Request (POST)</strong> بهذا الرابط والـ JSON أعلاه، واربط الحقل الراجع <code>$.reply</code> بمتغير <code>ai_reply</code> ثم أرسله في رسالة الخاص للعميل.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-emerald-100 bg-emerald-50/50 p-3.5 text-xs space-y-1.5 text-slate-700">
+            <p class="font-black text-emerald-900">خطوات إضافة متجر عميل جديد (بدون كلمة مرور):</p>
+            <ol class="list-decimal space-y-1 pr-4 text-[11px] leading-relaxed">
+              <li>يفعّل العميل في إنستقرام: <strong>السماح بالوصول إلى الرسائل</strong>، ويضيفك كمسؤول على صفحة الفيسبوك المربوطة.</li>
+              <li>تضيف إنستقرام العميل في حسابك الموحّد على <strong>SendPulse</strong>.</li>
+              <li>تختار <strong>Bot ID</strong> من القائمة هنا وتضغط <strong>حفظ وتفعيل</strong> — وخلاص يشتغل الذكاء الاصطناعي ولوحة الطلبات فوراً!</li>
+            </ol>
+          </div>
+        </div>
+
+        <!-- SendPulse Live Simulator -->
+        <div class="rounded-2xl border border-gray-100 bg-white p-6 space-y-3">
+          <h3 class="text-sm font-black text-[#181A1F]">اختبار محاكاة رسالة واردة من SendPulse</h3>
+          <div class="flex gap-2">
+            <input
+              v-model="spSimMsg"
+              type="text"
+              placeholder="مثال: بكم سعر كوب السيراميك؟ أو أريد طلب..."
+              class="flex-1 rounded-xl border border-gray-200 px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
+              @keyup.enter="runSendpulseSim"
+            />
+            <button
+              type="button"
+              :disabled="spSimBusy || !spSimMsg.trim()"
+              class="rounded-xl bg-[#1F2227] px-4 py-2 text-xs font-black text-white hover:bg-[#2A2E35] disabled:opacity-50"
+              @click="runSendpulseSim"
+            >
+              {{ spSimBusy ? '...' : 'اختبار' }}
+            </button>
+          </div>
+          <div v-if="spSimReply" class="rounded-xl border border-emerald-100 bg-emerald-50/40 p-3 text-xs leading-relaxed whitespace-pre-wrap text-[#181A1F]">
+            {{ spSimReply }}
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- ==================== TAB 1: CONNECTION & COMMENTS ==================== -->
@@ -857,7 +1156,7 @@
 </template>
 
 <script setup lang="ts">
-import { BarChart3, CalendarPlus, Copy, DownloadCloud, Eye, EyeOff, Instagram, MessageSquare, Pencil, Plus, RefreshCw, Send, StickyNote, Trash2 } from 'lucide-vue-next'
+import { BarChart3, CalendarPlus, Copy, DownloadCloud, Eye, EyeOff, Instagram, MessageSquare, Pencil, Plus, RefreshCw, Send, StickyNote, Trash2, Zap } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'company',
@@ -868,10 +1167,41 @@ const route = useRoute()
 const { request, extractErrorMessage } = useApi()
 const toast = useToast()
 
-const activeTab = ref<'connect' | 'posts' | 'analytics'>('connect')
+const activeTab = ref<'sendpulse' | 'connect' | 'posts' | 'analytics'>('sendpulse')
 const loading = ref(true)
 const resubscribing = ref(false)
 const state = ref<any>({})
+const spIsSuperAdmin = ref(false)
+const spSaving = ref(false)
+const spSyncing = ref(false)
+const spSimBusy = ref(false)
+const spSimMsg = ref('بكم سعر كوب السيراميك؟')
+const spSimReply = ref('')
+const spState = ref<any>({
+  enabled: false,
+  connected: false,
+  credential_mode: 'agency',
+  agency_configured: false,
+  agency_client_id_masked: null,
+  has_credentials: false,
+  client_id: '',
+  client_secret_masked: null,
+  bot_id: '',
+  bot_name: '',
+  bots: [],
+  auto_reply_dm: true,
+  global_webhook_url: '',
+  store_webhook_url: '',
+  flow_webhook_url: '',
+})
+const spForm = reactive({
+  credential_mode: 'agency' as 'agency' | 'custom',
+  client_id: '',
+  client_secret: '',
+  bot_id: '',
+  enabled: true,
+  auto_reply_dm: true,
+})
 const credForm = ref({ instagram_account_id: '', instagram_username: '', instagram_access_token: '', instagram_verify_token: '', instagram_app_secret: '' })
 const commentForm = ref({ comment_reply_enabled: false, comment_keywords: '', comment_public_reply: '' })
 const simMsg = ref('بكم هذا المنتج؟')
@@ -1337,6 +1667,101 @@ const confirmDeletePost = async (forceLocal = false) => {
   }
 }
 
+const loadSendpulse = async () => {
+  try {
+    const res = await request<any>('/company/channels/instagram/sendpulse')
+    spState.value = res.sendpulse || spState.value
+    spIsSuperAdmin.value = Boolean(res.is_super_admin)
+    spForm.credential_mode = (spState.value.credential_mode === 'custom' ? 'custom' : 'agency')
+    spForm.client_id = spForm.credential_mode === 'custom' ? (spState.value.client_id || '') : ''
+    spForm.client_secret = ''
+    spForm.bot_id = spState.value.bot_id || ''
+    spForm.enabled = Boolean(spState.value.enabled)
+    spForm.auto_reply_dm = Boolean(spState.value.auto_reply_dm ?? true)
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+const saveSendpulse = async () => {
+  spSaving.value = true
+  try {
+    const res = await request<any>('/company/channels/instagram/sendpulse/credentials', {
+      method: 'POST',
+      body: {
+        credential_mode: spForm.credential_mode,
+        client_id: spForm.client_id.trim() || null,
+        client_secret: spForm.client_secret.trim() || null,
+        bot_id: spForm.bot_id.trim() || null,
+        enabled: spForm.enabled,
+        auto_reply_dm: spForm.auto_reply_dm,
+      },
+    })
+    toast.success(res.message)
+    if (res.sendpulse) {
+      spState.value = res.sendpulse
+      spForm.bot_id = res.sendpulse.bot_id || ''
+      spForm.client_secret = ''
+    }
+  } catch (err: any) {
+    toast.error('تعذر حفظ إعدادات SendPulse', extractErrorMessage(err))
+  } finally {
+    spSaving.value = false
+  }
+}
+
+const syncSendpulseBots = async () => {
+  spSyncing.value = true
+  try {
+    const res = await request<any>('/company/channels/instagram/sendpulse/sync-bots', { method: 'POST' })
+    toast.success(res.message)
+    if (res.sendpulse) spState.value = res.sendpulse
+  } catch (err: any) {
+    toast.error('تعذرت مزامنة البوتات', extractErrorMessage(err))
+  } finally {
+    spSyncing.value = false
+  }
+}
+
+const disconnectSendpulse = async () => {
+  try {
+    const res = await request<any>('/company/channels/instagram/sendpulse/disconnect', { method: 'POST' })
+    toast.success(res.message)
+    if (res.sendpulse) {
+      spState.value = res.sendpulse
+      spForm.enabled = false
+      spForm.bot_id = ''
+    }
+  } catch (err: any) {
+    toast.error('تعذر فصل SendPulse', extractErrorMessage(err))
+  }
+}
+
+const runSendpulseSim = async () => {
+  spSimBusy.value = true
+  try {
+    const res = await request<any>('/company/channels/instagram/sendpulse/simulate', {
+      method: 'POST',
+      body: { message: spSimMsg.value },
+    })
+    spSimReply.value = res.reply || ''
+  } catch (err: any) {
+    toast.error('تعذرت المحاكاة', extractErrorMessage(err))
+  } finally {
+    spSimBusy.value = false
+  }
+}
+
+const copyText = async (val: string) => {
+  if (!val) return
+  try {
+    await navigator.clipboard.writeText(val)
+    toast.success('تم النسخ إلى الحافظة')
+  } catch {
+    toast.warning('تعذر النسخ التلقائي — انسخه يدوياً')
+  }
+}
+
 onMounted(async () => {
   if (!useAuth().hasChannel('instagram')) {
     toast.warning('قناة إنستقرام غير مفعّلة لمنشأتك', 'يمكنك طلب تفعيلها من قسم الإضافات.')
@@ -1345,7 +1770,10 @@ onMounted(async () => {
   }
   if (route.query.oauth === 'success') toast.success('تم ربط حساب انستقرام بنجاح!')
   if (route.query.oauth === 'error') toast.error('فشل الربط', String(route.query.message || ''))
-  await loadStatus()
+  await Promise.all([loadStatus(), loadSendpulse()])
+  if (state.value.connection_status === 'connected' && !spState.value.connected) {
+    activeTab.value = 'connect'
+  }
   await loadPosts()
 })
 </script>

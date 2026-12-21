@@ -14,6 +14,7 @@ use App\Services\InstagramService;
 use App\Services\MediaAttachmentService;
 use App\Services\MessengerService;
 use App\Services\MetaWhatsAppService;
+use App\Services\SendPulseInstagramService;
 use App\Services\WahaWhatsAppService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -1611,6 +1612,106 @@ class WebhookController extends Controller
         }
 
         return $digits;
+    }
+
+    /**
+     * Inbound SendPulse Webhook (Global multi-tenant by bot_id OR per-company /api/webhook/sendpulse/{company}).
+     * Supports both Global Incoming Message Webhooks (auto-sends reply via SendPulse REST API)
+     * and Flow Builder External API Requests (?mode=flow returns synchronous JSON { reply } without double-sending).
+     */
+    public function handleSendPulseWebhook(
+        Request $request,
+        SendPulseInstagramService $sendPulse,
+        ?int $companyId = null
+    ): JsonResponse {
+        $raw = $request->all();
+        $events = $sendPulse->parseIncomingEvents($raw);
+
+        if (empty($events)) {
+            return response()->json([
+                'status' => 'ignored',
+                'reply' => '',
+                'processed' => 0,
+            ], 200);
+        }
+
+        $mode = strtolower(trim((string) $request->query('mode', 'webhook')));
+        $providedToken = trim((string) ($request->query('token') ?: $request->header('X-SendPulse-Token', '')));
+
+        $lastReply = '';
+        $lastConversationId = null;
+        $processed = 0;
+
+        foreach ($events as $ev) {
+            $company = null;
+            if ($companyId !== null) {
+                $company = Company::find($companyId);
+                if ($company) {
+                    $expectedToken = (string) ($company->settings['sendpulse']['webhook_token'] ?? '');
+                    if ($expectedToken !== '' && $providedToken !== '' && !hash_equals($expectedToken, $providedToken)) {
+                        return response()->json(['message' => 'Unauthorized SendPulse webhook token'], 403);
+                    }
+                }
+            } elseif ($ev['bot_id'] !== '') {
+                $company = $sendPulse->findCompanyByBotId($ev['bot_id']);
+            }
+
+            if (!$company || !$company->isSubscriptionActive()) {
+                continue;
+            }
+
+            $spCfg = is_array($company->settings['sendpulse'] ?? null) ? $company->settings['sendpulse'] : [];
+            if (empty($spCfg['enabled'])) {
+                continue;
+            }
+
+            $customerKey = 'sp:' . $ev['contact_id'];
+            $senderLabel = $ev['username'] !== '' ? '@' . $ev['username'] : ($ev['name'] ?: null);
+            $channelContext = [
+                'source' => $ev['is_comment'] ? 'instagram_comment' : 'sendpulse_instagram_dm',
+                'sendpulse_bot_id' => $ev['bot_id'] ?: ($spCfg['bot_id'] ?? null),
+                'sendpulse_contact_id' => $ev['contact_id'],
+            ];
+
+            $result = $this->aiChatService->handleCustomerMessage(
+                $company,
+                $customerKey,
+                $ev['text'],
+                'instagram',
+                $senderLabel,
+                null,
+                $channelContext
+            );
+
+            $reply = trim(str_replace('**', '', (string) ($result['reply'] ?? '')));
+            $lastReply = $reply;
+            $lastConversationId = $result['conversation_id'] ?? null;
+            $processed++;
+
+            // Record last inbound message timestamp
+            $freshSettings = is_array($company->fresh()->settings) ? $company->fresh()->settings : [];
+            $freshSp = is_array($freshSettings['sendpulse'] ?? null) ? $freshSettings['sendpulse'] : [];
+            $freshSp['last_message_at'] = now()->format('Y-m-d H:i:s');
+            $freshSettings['sendpulse'] = $freshSp;
+            $company->update(['settings' => $freshSettings]);
+
+            // Auto-send via SendPulse REST API when called as a Global Webhook (skip in ?mode=flow where Flow Builder sends $.reply itself)
+            if ($mode !== 'flow' && $reply !== '' && ($spCfg['auto_reply_dm'] ?? true)) {
+                $sendPulse->sendTextMessage(
+                    $company,
+                    $ev['contact_id'],
+                    $reply,
+                    $ev['bot_id'] ?: ($spCfg['bot_id'] ?? null)
+                );
+            }
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'reply' => $lastReply,
+            'conversation_id' => $lastConversationId,
+            'processed' => $processed,
+        ], 200);
     }
 
     /**

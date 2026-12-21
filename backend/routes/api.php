@@ -46,6 +46,10 @@ Route::post('/webhook/messenger', [WebhookController::class, 'handleMessengerWeb
 Route::get('/webhook/messenger/{company}', [WebhookController::class, 'verifyMessengerWebhook']);
 Route::post('/webhook/messenger/{company}', [WebhookController::class, 'handleMessengerWebhook']);
 
+// SendPulse Instagram DM & Comment-to-DM Webhooks (Global multi-tenant by bot_id & per-company)
+Route::post('/webhook/sendpulse', [WebhookController::class, 'handleSendPulseWebhook']);
+Route::post('/webhook/sendpulse/{companyId}', [WebhookController::class, 'handleSendPulseWebhook'])->whereNumber('companyId');
+
 // Public signed booking deposit receipt image viewer
 Route::get('/booking-receipts/{appointment}/{hash}', [CompanyController::class, 'serveBookingReceipt']);
 
@@ -325,6 +329,13 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/instagram/posts/{id}/comments/{commentId}/toggle-hide', [CompanyChannelsController::class, 'toggleHideInstagramPostComment']);
             Route::delete('/instagram/posts/{id}/comments/{commentId}', [CompanyChannelsController::class, 'deleteInstagramPostComment']);
             Route::delete('/instagram/posts/{id}', [CompanyChannelsController::class, 'deleteInstagramPost']);
+
+            // SendPulse Instagram DM Bridge (Agency multi-store & per-store)
+            Route::get('/instagram/sendpulse', [CompanyChannelsController::class, 'sendpulseStatus']);
+            Route::post('/instagram/sendpulse/credentials', [CompanyChannelsController::class, 'saveSendpulseCredentials']);
+            Route::post('/instagram/sendpulse/sync-bots', [CompanyChannelsController::class, 'syncSendpulseBots']);
+            Route::post('/instagram/sendpulse/disconnect', [CompanyChannelsController::class, 'disconnectSendpulse']);
+            Route::post('/instagram/sendpulse/simulate', [CompanyChannelsController::class, 'simulateSendpulseMessage']);
 
             Route::get('/messenger', [CompanyChannelsController::class, 'messengerStatus']);
             Route::post('/messenger/credentials', [CompanyChannelsController::class, 'saveMessengerCredentials']);

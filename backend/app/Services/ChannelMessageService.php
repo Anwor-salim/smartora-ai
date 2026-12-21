@@ -15,6 +15,7 @@ class ChannelMessageService
         protected MetaWhatsAppService $metaWhatsAppService,
         protected InstagramService $instagramService,
         protected MessengerService $messengerService,
+        protected SendPulseInstagramService $sendPulseInstagramService,
     ) {}
 
     /**
@@ -35,7 +36,11 @@ class ChannelMessageService
 
         try {
             if ($channel === 'instagram') {
-                if ($company->isInstagramConnected()) {
+                if (str_starts_with($customerPhone, 'sp:') || (!$company->isInstagramConnected() && $this->sendPulseInstagramService->isConnected($company))) {
+                    $contactId = (string) preg_replace('/^(sp|ig):/', '', $customerPhone);
+                    $res = $this->sendPulseInstagramService->sendTextMessage($company, $contactId, $formatted);
+                    $sent = (bool) ($res['ok'] ?? false);
+                } elseif ($company->isInstagramConnected()) {
                     $recipientId = (string) preg_replace('/^ig:/', '', $customerPhone);
                     $res = $this->instagramService->sendDirectMessage($company, $recipientId, $formatted);
                     $sent = (bool) ($res['success'] ?? false);

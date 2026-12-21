@@ -1536,6 +1536,7 @@ class CompanyChannelsController extends Controller
             'gif' => 'image/gif',
             'mp4' => 'video/mp4',
             'mov' => 'video/quicktime',
+            'webm' => 'video/webm',
             default => $disk->mimeType($clean) ?: 'application/octet-stream',
         };
 

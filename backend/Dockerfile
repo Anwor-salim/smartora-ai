@@ -28,6 +28,7 @@ COPY docker/run.sh /usr/local/bin/start-app
 
 RUN sed -i 's/\r$//' /usr/local/bin/start-app \
     && chmod +x /usr/local/bin/start-app \
+    && printf "upload_max_filesize=64M\npost_max_size=70M\nmemory_limit=256M\n" > /usr/local/etc/php/conf.d/uploads.ini \
     && mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs storage/app/knowledge_documents storage/app/private/knowledge_documents database \
     && touch database/database.sqlite \
     && chown -R www-data:www-data storage database

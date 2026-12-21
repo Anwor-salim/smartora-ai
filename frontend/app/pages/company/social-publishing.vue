@@ -184,6 +184,64 @@
                 </button>
               </div>
             </div>
+
+            <!-- TikTok Options Panel -->
+            <div v-if="hasSelectedTikTok" class="space-y-3 border-t border-gray-100 pt-3">
+              <div class="flex flex-wrap items-center justify-between gap-1">
+                <label class="text-xs font-extrabold text-slate-700">خيارات النشر على تيك توك</label>
+                <span class="text-[11px] text-slate-400">يدعم الفيديو (MP4/MOV) أو الصور/الألبوم</span>
+              </div>
+
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  class="rounded-xl border p-2.5 text-right transition"
+                  :class="composeForm.tiktok_scheduling_type === 'automatic'
+                    ? 'border-[#10B981] bg-emerald-50/70'
+                    : 'border-gray-200 bg-white hover:border-gray-300'"
+                  @click="composeForm.tiktok_scheduling_type = 'automatic'"
+                >
+                  <p class="text-xs font-black text-[#181A1F]">نشر تلقائي مباشر (Feed)</p>
+                  <p class="mt-0.5 text-[11px] text-slate-500">ينشر الفيديو أو الصور تلقائياً في حسابك على تيك توك</p>
+                </button>
+
+                <button
+                  type="button"
+                  class="rounded-xl border p-2.5 text-right transition"
+                  :class="composeForm.tiktok_scheduling_type === 'notification'
+                    ? 'border-[#10B981] bg-emerald-50/70'
+                    : 'border-gray-200 bg-white hover:border-gray-300'"
+                  @click="composeForm.tiktok_scheduling_type = 'notification'"
+                >
+                  <p class="text-xs font-black text-[#181A1F]">تذكير على الجوال (للستوري أو التعديل)</p>
+                  <p class="mt-0.5 text-[11px] text-slate-500">يرسل إشعاراً لتطبيق Buffer لتنشره ستوري أو تضيف موسيقى</p>
+                </button>
+              </div>
+
+              <div class="space-y-2">
+                <input
+                  v-model="composeForm.tiktok_title"
+                  type="text"
+                  maxlength="150"
+                  placeholder="عنوان منشور الصور في تيك توك (اختياري — يظهر عند نشر الصور/الألبوم)"
+                  class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-[#181A1F] focus:border-[#10B981] focus:outline-none"
+                />
+
+                <div class="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-600">
+                  <label class="inline-flex cursor-pointer items-center gap-1.5">
+                    <input v-model="composeForm.tiktok_is_ai_generated" type="checkbox" class="h-3.5 w-3.5 accent-[#10B981]" />
+                    <span>إفصاح: محتوى بالذكاء الاصطناعي</span>
+                  </label>
+                  <label
+                    v-if="composeForm.tiktok_scheduling_type === 'automatic'"
+                    class="inline-flex cursor-pointer items-center gap-1.5"
+                  >
+                    <input v-model="composeForm.tiktok_is_brand_organic" type="checkbox" class="h-3.5 w-3.5 accent-[#10B981]" />
+                    <span>محتوى ترويجي لمتجرك</span>
+                  </label>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- 2. Content & AI Caption -->
@@ -263,9 +321,14 @@
             <!-- Media Images / Videos -->
             <div class="space-y-2.5 border-t border-gray-100 pt-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <label class="text-xs font-extrabold text-slate-700">
-                  {{ composeForm.post_type === 'reel' ? 'فيديو الريلز (MP4 / MOV)' : 'صور / فيديو المنشور' }}
-                </label>
+                <div>
+                  <label class="text-xs font-extrabold text-slate-700">
+                    {{ (hasSelectedInstagram && composeForm.post_type === 'reel')
+                      ? 'فيديو الريلز (MP4 / MOV)'
+                      : (hasSelectedTikTok ? 'فيديو أو صور المنشور (مطلوب لتيك توك)' : 'صور / فيديو المنشور') }}
+                  </label>
+                  <p class="text-[10px] text-slate-400">يدعم صور JPG/PNG/WebP وفيديو MP4/MOV/WebM حتى 60 ميجابايت</p>
+                </div>
                 <label
                   class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-black text-slate-700 transition hover:bg-slate-200"
                   :class="{ 'opacity-60 pointer-events-none': uploadingMedia }"
@@ -274,7 +337,7 @@
                   <span>{{ uploadingMedia ? 'جاري الرفع...' : 'رفع صورة أو فيديو' }}</span>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
+                    accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm"
                     multiple
                     class="hidden"
                     @change="onUploadMedia"
@@ -288,12 +351,12 @@
                   :key="idx"
                   class="group relative h-20 w-20 overflow-hidden rounded-xl border border-gray-200 bg-slate-50"
                 >
-                  <div
-                    v-if="/\.(mp4|mov|webm)(\?.*)?$/i.test(url)"
-                    class="flex h-full w-full items-center justify-center bg-slate-900 text-[10px] font-black text-white"
-                  >
-                    VIDEO
-                  </div>
+                  <template v-if="isVideoUrl(url)">
+                    <video :src="url" muted playsinline preload="metadata" class="h-full w-full object-cover" />
+                    <span class="absolute bottom-1 right-1 rounded bg-slate-900/80 px-1.5 py-0.5 text-[9px] font-black text-white">
+                      VIDEO
+                    </span>
+                  </template>
                   <img v-else :src="url" alt="صورة المنشور" class="h-full w-full object-cover" />
                   <button
                     type="button"
@@ -311,7 +374,7 @@
                   v-model="newMediaUrl"
                   type="url"
                   dir="ltr"
-                  placeholder="أو الصق رابط صورة مباشر (https://...)"
+                  placeholder="أو الصق رابط صورة أو فيديو مباشر (https://...)"
                   class="flex-1 rounded-xl border border-gray-200 px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
                   @keyup.enter="addMediaUrl"
                 />
@@ -425,8 +488,14 @@
             class="flex flex-col gap-3 p-4 transition hover:bg-slate-50/50 sm:flex-row sm:items-start sm:justify-between"
           >
             <div class="flex items-start gap-3 min-w-0 flex-1">
+              <div
+                v-if="p.media_urls?.length && isVideoUrl(p.media_urls[0])"
+                class="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-zinc-900 text-[10px] font-black text-white"
+              >
+                VIDEO
+              </div>
               <img
-                v-if="p.media_urls?.length"
+                v-else-if="p.media_urls?.length"
                 :src="p.media_urls[0]"
                 alt="صورة"
                 class="h-14 w-14 shrink-0 rounded-xl border border-gray-200 object-cover"
@@ -453,6 +522,18 @@
                     class="rounded-md bg-pink-50 px-2 py-0.5 text-[10px] font-black text-pink-700"
                   >
                     {{ postTypeLabel(p.post_type) }}
+                  </span>
+                  <span
+                    v-if="p.channel_service === 'tiktok' && p.metadata?.scheduling_type === 'notification'"
+                    class="rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-black text-amber-700"
+                  >
+                    تذكير على الجوال
+                  </span>
+                  <span
+                    v-if="p.channel_service === 'tiktok' && p.metadata?.tiktok?.title"
+                    class="rounded-md bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-700"
+                  >
+                    {{ p.metadata.tiktok.title }}
                   </span>
                   <span v-if="p.catalog_item_name" class="rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                     منتج: {{ p.catalog_item_name }}
@@ -694,6 +775,10 @@ const composeForm = reactive({
   media_urls: [] as string[],
   scheduling_mode: 'addToQueue' as 'addToQueue' | 'shareNow' | 'customScheduled' | 'saveToDraft',
   scheduled_at: '',
+  tiktok_title: '',
+  tiktok_scheduling_type: 'automatic' as 'automatic' | 'notification',
+  tiktok_is_ai_generated: false,
+  tiktok_is_brand_organic: false,
 })
 
 const instagramPostTypes = [
@@ -708,6 +793,14 @@ const hasSelectedInstagram = computed(() =>
     (c: any) => composeForm.channel_ids.includes(c.id) && String(c.service || '').toLowerCase() === 'instagram'
   )
 )
+
+const hasSelectedTikTok = computed(() =>
+  (buffer.value.channels || []).some(
+    (c: any) => composeForm.channel_ids.includes(c.id) && String(c.service || '').toLowerCase() === 'tiktok'
+  )
+)
+
+const isVideoUrl = (url?: string) => /\.(mp4|mov|webm)(\?.*)?$/i.test(String(url || ''))
 
 const instagramPostTypeHint = computed(() => ({
   post: 'صورة واحدة في الخلاصة (Feed)',
@@ -939,12 +1032,17 @@ const submitPost = async () => {
         media_urls: composeForm.media_urls,
         scheduling_mode: composeForm.scheduling_mode,
         scheduled_at: composeForm.scheduling_mode === 'customScheduled' ? composeForm.scheduled_at : null,
+        tiktok_title: hasSelectedTikTok.value ? composeForm.tiktok_title.trim() || null : null,
+        tiktok_scheduling_type: hasSelectedTikTok.value ? composeForm.tiktok_scheduling_type : null,
+        tiktok_is_ai_generated: hasSelectedTikTok.value ? composeForm.tiktok_is_ai_generated : false,
+        tiktok_is_brand_organic: hasSelectedTikTok.value ? composeForm.tiktok_is_brand_organic : false,
       },
     })
     toast.success(res.message)
     composeForm.text = ''
     composeForm.media_urls = []
     composeForm.catalog_item_id = null
+    composeForm.tiktok_title = ''
     activeTab.value = 'posts'
     await loadData()
   } catch (err: any) {

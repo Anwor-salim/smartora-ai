@@ -162,4 +162,93 @@ class CompanyBufferPublishingTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('buffer.connected', false);
     }
+
+    public function test_store_can_publish_tiktok_with_metadata_video_and_notification_mode(): void
+    {
+        [$company, $user] = $this->createCompanyAndUser('store', ['catalog', 'orders']);
+
+        $company->update([
+            'settings' => [
+                'buffer' => [
+                    'connected' => true,
+                    'api_key_encrypted' => \Illuminate\Support\Facades\Crypt::encryptString('buf_tiktok_secret_123456'),
+                    'channels' => [
+                        ['id' => 'ch_tt', 'name' => 'store_tiktok', 'service' => 'tiktok', 'is_disconnected' => false],
+                    ],
+                ],
+            ],
+        ]);
+
+        // 1. TikTok without media is rejected cleanly
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/posts', [
+                'channel_ids' => ['ch_tt'],
+                'text' => 'منشور بدون وسائط',
+                'media_urls' => [],
+                'scheduling_mode' => 'shareNow',
+            ])
+            ->assertStatus(422);
+
+        $capturedQueries = [];
+        Http::fake([
+            'https://api.buffer.com' => function ($request) use (&$capturedQueries) {
+                $query = (string) ($request->data()['query'] ?? '');
+                $capturedQueries[] = $query;
+
+                return Http::response([
+                    'data' => [
+                        'createPost' => [
+                            'post' => [
+                                'id' => 'buf_tt_' . count($capturedQueries),
+                                'status' => 'sent',
+                                'dueAt' => null,
+                            ],
+                        ],
+                    ],
+                ], 200);
+            },
+        ]);
+
+        // 2. Automatic TikTok post with video + title + AI/organic flags
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/posts', [
+                'channel_ids' => ['ch_tt'],
+                'text' => 'فيديو عرض جديد في المتجر',
+                'media_urls' => ['https://smartora.orderssoft.com/api/public-media/social_posts/demo.mp4'],
+                'scheduling_mode' => 'shareNow',
+                'tiktok_title' => 'عرض اليوم',
+                'tiktok_scheduling_type' => 'automatic',
+                'tiktok_is_ai_generated' => true,
+                'tiktok_is_brand_organic' => true,
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('posts.0.metadata.scheduling_type', 'automatic')
+            ->assertJsonPath('posts.0.metadata.tiktok.title', 'عرض اليوم');
+
+        $this->assertStringContainsString('schedulingType: automatic', $capturedQueries[0]);
+        $this->assertStringContainsString('videos: [{ url: "https://smartora.orderssoft.com/api/public-media/social_posts/demo.mp4" }]', $capturedQueries[0]);
+        $this->assertStringContainsString('metadata: { tiktok: { title: "عرض اليوم", isAiGenerated: true, isBrandOrganic: true } }', $capturedQueries[0]);
+
+        // 3. Notification-mode TikTok post (for Story / mobile finish) omits isBrandOrganic per Buffer schema
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/posts', [
+                'channel_ids' => ['ch_tt'],
+                'text' => 'تذكير لنشر ستوري تيك توك',
+                'media_urls' => [
+                    'https://smartora.orderssoft.com/api/public-media/social_posts/p1.jpg',
+                    'https://smartora.orderssoft.com/api/public-media/social_posts/p2.jpg',
+                ],
+                'scheduling_mode' => 'addToQueue',
+                'tiktok_title' => 'ألبوم صور',
+                'tiktok_scheduling_type' => 'notification',
+                'tiktok_is_brand_organic' => true,
+            ])
+            ->assertStatus(201)
+            ->assertJsonPath('posts.0.metadata.scheduling_type', 'notification');
+
+        $this->assertStringContainsString('schedulingType: notification', $capturedQueries[1]);
+        $this->assertStringContainsString('p1.jpg', $capturedQueries[1]);
+        $this->assertStringContainsString('p2.jpg', $capturedQueries[1]);
+        $this->assertStringNotContainsString('isBrandOrganic', $capturedQueries[1]);
+    }
 }

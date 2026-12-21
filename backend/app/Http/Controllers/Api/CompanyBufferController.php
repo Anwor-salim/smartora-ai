@@ -60,6 +60,7 @@ class CompanyBufferController extends Controller
             'post_type' => $p->post_type ?: 'post',
             'text' => $p->text,
             'media_urls' => $p->media_urls ?? [],
+            'metadata' => $p->metadata ?? [],
             'scheduling_mode' => $p->scheduling_mode,
             'scheduled_at' => $p->scheduled_at?->format('Y-m-d H:i'),
             'buffer_due_at' => $p->buffer_due_at,
@@ -284,11 +285,12 @@ class CompanyBufferController extends Controller
         }
 
         $request->validate([
-            'file' => 'required|file|mimes:jpg,jpeg,png,webp,mp4,mov|max:30720',
+            'file' => 'required|file|mimes:jpg,jpeg,png,webp,mp4,mov,webm|max:61440',
         ]);
 
         $file = $request->file('file');
         $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
+        $isVideo = in_array($ext, ['mp4', 'mov', 'webm'], true);
         $relPath = "social_posts/company_{$company->id}/" . date('Ymd_His') . '_' . Str::random(8) . ".{$ext}";
         Storage::disk('public')->putFileAs(dirname($relPath), $file, basename($relPath));
 
@@ -297,7 +299,8 @@ class CompanyBufferController extends Controller
 
         return response()->json([
             'url' => $url,
-            'message' => 'تم رفع الصورة بنجاح',
+            'media_type' => $isVideo ? 'video' : 'image',
+            'message' => $isVideo ? 'تم رفع الفيديو بنجاح' : 'تم رفع الصورة بنجاح',
         ], 201);
     }
 
@@ -330,9 +333,19 @@ class CompanyBufferController extends Controller
             'catalog_item_id' => 'nullable|integer',
             'scheduling_mode' => 'required|in:shareNow,addToQueue,customScheduled,saveToDraft',
             'scheduled_at' => 'nullable|date',
+            'tiktok_title' => 'nullable|string|max:150',
+            'tiktok_scheduling_type' => 'nullable|in:automatic,notification',
+            'tiktok_is_ai_generated' => 'nullable|boolean',
+            'tiktok_is_brand_organic' => 'nullable|boolean',
+            'tiktok_is_branded_content' => 'nullable|boolean',
         ]);
 
         $postType = (string) ($validated['post_type'] ?? 'post');
+        $tiktokTitle = trim((string) ($validated['tiktok_title'] ?? ''));
+        $tiktokSchedulingType = (string) ($validated['tiktok_scheduling_type'] ?? 'automatic');
+        $tiktokIsAiGenerated = (bool) ($validated['tiktok_is_ai_generated'] ?? false);
+        $tiktokIsBrandOrganic = (bool) ($validated['tiktok_is_brand_organic'] ?? false);
+        $tiktokIsBrandedContent = (bool) ($validated['tiktok_is_branded_content'] ?? false);
 
         if ($validated['scheduling_mode'] === 'customScheduled' && empty($validated['scheduled_at'])) {
             return response()->json([
@@ -360,6 +373,12 @@ class CompanyBufferController extends Controller
             return strtolower((string) ($meta['service'] ?? '')) === 'instagram';
         });
 
+        $hasTikTok = collect($channelIds)->contains(function ($cid) use ($cachedChannels) {
+            $meta = $cachedChannels->get($cid);
+
+            return strtolower((string) ($meta['service'] ?? '')) === 'tiktok';
+        });
+
         if ($hasInstagram) {
             if ($postType === 'carousel' && count($mediaUrls) < 2) {
                 return response()->json([
@@ -373,12 +392,36 @@ class CompanyBufferController extends Controller
             }
         }
 
+        if ($hasTikTok && empty($mediaUrls)) {
+            return response()->json([
+                'message' => 'النشر على تيك توك يتطلب إرفاق فيديو (MP4/MOV) أو صورة واحدة على الأقل.',
+            ], 422);
+        }
+
         $scheduledAt = !empty($validated['scheduled_at']) ? Carbon::parse($validated['scheduled_at']) : null;
 
         $createdPosts = [];
 
         foreach ($channelIds as $channelId) {
             $meta = $cachedChannels->get($channelId);
+            $service = strtolower((string) ($meta['service'] ?? 'social'));
+
+            $postMetadata = null;
+            if ($service === 'tiktok') {
+                $ttMeta = array_filter([
+                    'title' => $tiktokTitle !== '' ? $tiktokTitle : null,
+                    'isAiGenerated' => $tiktokIsAiGenerated ? true : null,
+                    'isBrandOrganic' => $tiktokIsBrandOrganic ? true : null,
+                    'isBrandedContent' => $tiktokIsBrandedContent ? true : null,
+                ], fn ($v) => $v !== null);
+
+                $postMetadata = [
+                    'scheduling_type' => $tiktokSchedulingType,
+                ];
+                if (!empty($ttMeta)) {
+                    $postMetadata['tiktok'] = $ttMeta;
+                }
+            }
 
             $post = SocialPost::create([
                 'company_id' => $company->id,
@@ -387,10 +430,11 @@ class CompanyBufferController extends Controller
                 'provider' => 'buffer',
                 'channel_id' => $channelId,
                 'channel_name' => $meta['name'] ?? $channelId,
-                'channel_service' => $meta['service'] ?? 'social',
+                'channel_service' => $service,
                 'post_type' => $postType,
                 'text' => trim($validated['text']),
                 'media_urls' => $mediaUrls,
+                'metadata' => $postMetadata,
                 'scheduling_mode' => $validated['scheduling_mode'],
                 'scheduled_at' => $scheduledAt,
                 'status' => SocialPost::STATUS_PENDING,

@@ -281,9 +281,10 @@ GQL;
 
         $postType = strtolower((string) ($post->post_type ?: 'post'));
         $service = strtolower((string) ($post->channel_service ?: ''));
+        $metadata = is_array($post->metadata) ? $post->metadata : [];
 
-        // For single feed post or story, keep primary media item; carousel keeps up to 10
-        if (in_array($postType, ['post', 'story', 'reel'], true) && count($mediaUrls) > 1) {
+        // For single Instagram feed post, story, or reel, keep primary media item; carousels & TikTok keep up to 10
+        if ($service === 'instagram' && in_array($postType, ['post', 'story', 'reel'], true) && count($mediaUrls) > 1) {
             $mediaUrls = [$mediaUrls[0]];
         }
 
@@ -298,7 +299,8 @@ GQL;
             $mediaUrls,
             'images_object',
             $service,
-            $postType
+            $postType,
+            $metadata
         );
 
         // Fallback shape if Buffer schema expects array-style assets
@@ -313,7 +315,8 @@ GQL;
                 $mediaUrls,
                 'assets_list',
                 $service,
-                $postType
+                $postType,
+                $metadata
             );
         }
 
@@ -488,12 +491,17 @@ GQL;
         array $mediaUrls,
         string $assetShape,
         string $channelService = '',
-        string $postType = 'post'
+        string $postType = 'post',
+        array $metadata = []
     ): array {
+        $schedulingType = ($channelService === 'tiktok' && ($metadata['scheduling_type'] ?? '') === 'notification')
+            ? 'notification'
+            : 'automatic';
+
         $fields = [
             'text: ' . json_encode($text, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             'channelId: ' . json_encode($channelId, JSON_UNESCAPED_SLASHES),
-            'schedulingType: automatic',
+            'schedulingType: ' . $schedulingType,
             'mode: ' . $graphqlMode,
         ];
 
@@ -513,13 +521,33 @@ GQL;
             };
             $shareToFeed = $igType === 'story' ? 'false' : 'true';
             $fields[] = "metadata: { instagram: { type: {$igType}, shouldShareToFeed: {$shareToFeed} } }";
+        } elseif ($channelService === 'tiktok') {
+            $tt = is_array($metadata['tiktok'] ?? null) ? $metadata['tiktok'] : [];
+            $ttFields = [];
+            if (!empty($tt['title']) && is_string($tt['title'])) {
+                $ttFields[] = 'title: ' . json_encode(trim($tt['title']), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            }
+            if (!empty($tt['isAiGenerated'])) {
+                $ttFields[] = 'isAiGenerated: true';
+            }
+            // Buffer TikTok schema notes that branded/promotional flags do not apply to notification-scheduled posts
+            if ($schedulingType === 'automatic') {
+                if (!empty($tt['isBrandedContent'])) {
+                    $ttFields[] = 'isBrandedContent: true';
+                } elseif (!empty($tt['isBrandOrganic'])) {
+                    $ttFields[] = 'isBrandOrganic: true';
+                }
+            }
+            if (!empty($ttFields)) {
+                $fields[] = 'metadata: { tiktok: { ' . implode(', ', $ttFields) . ' } }';
+            }
         }
 
         if (!empty($mediaUrls)) {
             $videoUrls = [];
             $imageUrls = [];
             foreach (array_slice($mediaUrls, 0, 10) as $u) {
-                if (preg_match('/\.(mp4|mov|webm)(\?.*)?$/i', $u) === 1 || $postType === 'reel') {
+                if (preg_match('/\.(mp4|mov|webm)(\?.*)?$/i', $u) === 1 || ($channelService === 'instagram' && $postType === 'reel')) {
                     $videoUrls[] = $u;
                 } else {
                     $imageUrls[] = $u;

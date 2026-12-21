@@ -98,7 +98,7 @@ class AdminLogFixWorkflowTest extends TestCase
         $ticketId = (int) $analyzeRes->json('ticket.id');
 
         // Unsigned callback must be rejected
-        $this->postJson("/api/internal/fixer/tickets/{$ticketId}/callback", [
+        $this->postJson("/api/webhook/fixer/tickets/{$ticketId}/callback", [
             'status' => 'awaiting_approval',
         ])->assertStatus(401);
 
@@ -117,7 +117,7 @@ class AdminLogFixWorkflowTest extends TestCase
         $this->withHeaders([
             'X-Fixer-Signature' => $bridge->signPayload($analysisPayload),
             'Content-Type' => 'application/json',
-        ])->post("/api/internal/fixer/tickets/{$ticketId}/callback", json_decode($analysisPayload, true))
+        ])->post("/api/webhook/fixer/tickets/{$ticketId}/callback", json_decode($analysisPayload, true))
             ->assertStatus(200);
 
         $ticket = LogFixTicket::findOrFail($ticketId);
@@ -149,7 +149,7 @@ class AdminLogFixWorkflowTest extends TestCase
         $this->withHeaders([
             'X-Fixer-Signature' => $bridge->signPayload($prPayload),
             'Content-Type' => 'application/json',
-        ])->post("/api/internal/fixer/tickets/{$ticketId}/callback", json_decode($prPayload, true))
+        ])->post("/api/webhook/fixer/tickets/{$ticketId}/callback", json_decode($prPayload, true))
             ->assertStatus(200);
 
         $this->assertEquals(LogFixTicket::STATUS_PR_OPEN, $ticket->fresh()->status);

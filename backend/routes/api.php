@@ -24,7 +24,7 @@ Route::post('/webhook/whatsapp', [WebhookController::class, 'whatsapp']);
 Route::post('/webhook/waha', [WebhookController::class, 'waha']);
 
 // Signed internal callback from Host AI Fixer Bridge (HMAC-SHA256 verified)
-Route::post('/internal/fixer/tickets/{id}/callback', [AdminLogFixController::class, 'callback']);
+Route::post('/webhook/fixer/tickets/{id}/callback', [AdminLogFixController::class, 'callback']);
 
 // Official Meta WhatsApp Cloud API Webhooks
 Route::get('/webhook/meta', [WebhookController::class, 'verifyMetaWebhook']);

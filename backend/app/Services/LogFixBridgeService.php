@@ -22,7 +22,7 @@ class LogFixBridgeService
     {
         $base = rtrim((string) config('services.fixer_bridge.callback_base_url', config('app.url', '')), '/');
 
-        return "{$base}/api/internal/fixer/tickets/{$ticket->id}/callback";
+        return "{$base}/api/webhook/fixer/tickets/{$ticket->id}/callback";
     }
 
     public function isConfigured(): bool

@@ -159,21 +159,19 @@
           </div>
 
           <!-- Doctor Selection (when doctor schedule is enabled) -->
-          <div v-if="clinic.booking.doctor_schedule_enabled && clinic.booking.doctors?.length" class="space-y-3">
-            <label class="block text-xs font-extrabold text-slate-700">اختر الطبيب</label>
-            <div class="grid gap-2.5 sm:grid-cols-2">
-              <button
-                v-for="doc in clinic.booking.doctors"
-                :key="doc.name"
-                type="button"
-                class="rounded-2xl border p-3.5 text-right transition"
-                :class="aptForm.doctor_name === doc.name ? 'border-emerald-500 bg-emerald-50/70' : 'border-gray-200 hover:border-gray-300'"
-                @click="selectDoctor(doc)"
-              >
-                <div class="text-sm font-black text-[#181A1F]">{{ doc.name }}</div>
-                <div v-if="doc.specialty" class="mt-0.5 text-xs font-medium text-slate-500">{{ doc.specialty }}</div>
-              </button>
-            </div>
+          <div v-if="clinic.booking.doctor_schedule_enabled && clinic.booking.doctors?.length">
+            <label class="mb-1.5 block text-xs font-extrabold text-slate-700">اختر الطبيب *</label>
+            <select
+              v-model="aptForm.doctor_name"
+              required
+              class="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm font-bold text-[#181A1F] outline-none focus:border-emerald-500"
+              @change="aptForm.appointment_date = ''"
+            >
+              <option value="" disabled>اختر الطبيب...</option>
+              <option v-for="doc in clinic.booking.doctors" :key="doc.name" :value="doc.name">
+                {{ doc.name }}{{ doc.specialty ? ` (${doc.specialty})` : '' }}
+              </option>
+            </select>
           </div>
 
           <!-- Registration Window Closed Notice -->
@@ -606,6 +604,8 @@ watch(
   () => {
     if (availableDatesForSelection.value.length && !availableDatesForSelection.value.some((d: any) => d.date === aptForm.appointment_date)) {
       aptForm.appointment_date = availableDatesForSelection.value[0]?.date || ''
+    } else if (!availableDatesForSelection.value.length && clinic.value?.booking?.doctor_schedule_enabled) {
+      aptForm.appointment_date = ''
     }
     if (availableShiftsForDate.value.length) {
       const currentValid = availableShiftsForDate.value.some((s: any) => s.shift === aptForm.shift)
@@ -629,11 +629,6 @@ watch(
   }
 )
 
-function selectDoctor(doc: any) {
-  aptForm.doctor_name = doc.name
-  aptForm.appointment_date = ''
-}
-
 function onReceiptChange(e: Event) {
   const input = e.target as HTMLInputElement
   receiptFile.value = input.files?.[0] || null
@@ -654,6 +649,9 @@ async function fetchClinic() {
   loadError.value = ''
   try {
     clinic.value = await $fetch(`${apiBase.value}/clinic/${slug.value}`)
+    if (clinic.value?.booking?.doctor_schedule_enabled && clinic.value?.booking?.doctors?.length && !aptForm.doctor_name) {
+      aptForm.doctor_name = clinic.value.booking.doctors[0].name
+    }
   } catch (err: any) {
     loadError.value = err?.data?.message || 'تعذر العثور على بوابة العيادة المطلوبة.'
   } finally {

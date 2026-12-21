@@ -73,6 +73,23 @@
       <button
         type="button"
         class="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-extrabold transition sm:text-sm"
+        :class="activeTab === 'comments' ? 'bg-[#1F2227] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'"
+        @click="activeTab = 'comments'; loadComments()"
+      >
+        <MessageSquare class="h-4 w-4" />
+        <span>صندوق التعليقات الموحّد</span>
+        <span
+          v-if="commentCounts.unreplied > 0"
+          class="rounded-full px-2 py-0.5 text-[11px] font-black"
+          :class="activeTab === 'comments' ? 'bg-emerald-500 text-white' : 'bg-rose-100 text-rose-700'"
+        >
+          {{ commentCounts.unreplied }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-extrabold transition sm:text-sm"
         :class="activeTab === 'connect' ? 'bg-[#1F2227] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'"
         @click="activeTab = 'connect'"
       >
@@ -604,7 +621,228 @@
       </div>
     </template>
 
-    <!-- ==================== TAB 3: BUFFER CONNECTION & SETTINGS ==================== -->
+    <!-- ==================== TAB 3: UNIFIED COMMENTS INBOX ==================== -->
+    <template v-else-if="activeTab === 'comments'">
+      <div
+        v-if="!buffer.connected"
+        class="rounded-2xl border border-amber-200 bg-amber-50/70 p-6 text-center space-y-3"
+      >
+        <p class="text-sm font-black text-[#181A1F]">اربط حساب Buffer أولاً لعرض التعليقات والرد عليها</p>
+        <button
+          type="button"
+          class="rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white hover:bg-[#059669]"
+          @click="activeTab = 'connect'"
+        >
+          إعدادات الربط
+        </button>
+      </div>
+
+      <template v-else>
+        <!-- Filter Bar -->
+        <div class="flex flex-col gap-3 rounded-2xl border border-gray-100 bg-white px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex items-center gap-5 overflow-x-auto text-xs font-bold sm:text-sm">
+            <button
+              v-for="tab in commentFilterTabs"
+              :key="tab.key"
+              type="button"
+              class="flex shrink-0 items-center gap-2 border-b-2 pb-2 transition"
+              :class="commentStatusFilter === tab.key
+                ? 'border-[#10B981] text-[#181A1F]'
+                : 'border-transparent text-slate-400 hover:text-slate-700'"
+              @click="commentStatusFilter = tab.key; loadComments()"
+            >
+              <span>{{ tab.label }}</span>
+              <span
+                class="rounded-full px-2 py-0.5 text-[11px] font-extrabold"
+                :class="commentStatusFilter === tab.key ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'"
+              >
+                {{ commentCounts[tab.key] ?? 0 }}
+              </span>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              v-model="commentChannelFilter"
+              class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-[#181A1F] focus:border-[#10B981] focus:outline-none"
+              @change="loadComments()"
+            >
+              <option value="">كل القنوات المربوطة</option>
+              <option v-for="ch in buffer.channels" :key="ch.id" :value="ch.id">
+                {{ ch.name }} ({{ serviceArabicName(ch.service) }})
+              </option>
+            </select>
+
+            <button
+              type="button"
+              :disabled="loadingComments"
+              class="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-extrabold text-slate-700 hover:bg-slate-200 disabled:opacity-60"
+              @click="loadComments()"
+            >
+              <RefreshCw class="h-3.5 w-3.5" :class="loadingComments ? 'animate-spin' : ''" />
+              <span>تحديث</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Comments List -->
+        <div class="overflow-hidden rounded-2xl border border-gray-100 bg-white">
+          <div v-if="loadingComments && !comments.length" class="p-12 text-center text-sm font-bold text-slate-400">
+            جاري جلب التعليقات من حساباتك المربوطة في Buffer...
+          </div>
+          <div v-else-if="!comments.length" class="p-12 text-center space-y-2">
+            <p class="text-sm font-black text-slate-500">لا توجد تعليقات مطابقة لهذا الفلتر حالياً</p>
+            <p class="text-xs text-slate-400">تظهر هنا تعليقات العملاء من إنستقرام وتيك توك وفيسبوك وباقي القنوات المربوطة بـ Buffer للرد عليها فوراً.</p>
+          </div>
+          <div v-else class="divide-y divide-gray-100">
+            <div
+              v-for="c in comments"
+              :key="c.id"
+              class="p-4 sm:p-5 space-y-3 transition hover:bg-slate-50/40"
+            >
+              <!-- Comment Header -->
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <img
+                    v-if="c.author_avatar"
+                    :src="c.author_avatar"
+                    :alt="c.author_name"
+                    class="h-10 w-10 shrink-0 rounded-full border border-gray-200 object-cover"
+                  />
+                  <div
+                    v-else
+                    class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-black text-slate-600"
+                  >
+                    {{ (c.author_name || '؟').slice(0, 2).toUpperCase() }}
+                  </div>
+
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="text-xs font-black text-[#181A1F]">{{ c.author_name }}</span>
+                      <span v-if="c.author_username" class="text-[11px] font-mono text-slate-400" dir="ltr">@{{ c.author_username }}</span>
+                      <span
+                        class="rounded-md px-2 py-0.5 text-[10px] font-black"
+                        :class="serviceBadgeClass(c.channel_service)"
+                      >
+                        {{ serviceArabicName(c.channel_service) }} · {{ c.channel_name }}
+                      </span>
+                      <span
+                        class="rounded-md px-2 py-0.5 text-[10px] font-black"
+                        :class="commentStatusClass(c.status)"
+                      >
+                        {{ commentStatusLabel(c.status) }}
+                      </span>
+                      <span
+                        v-if="c.catalog_item_name"
+                        class="rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700"
+                      >
+                        منتج: {{ c.catalog_item_name }}
+                      </span>
+                    </div>
+                    <p class="mt-0.5 text-[11px] text-slate-400">
+                      {{ c.published_at_formatted }} ({{ c.published_at_human }})
+                    </p>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                  <a
+                    v-if="c.public_url"
+                    :href="c.public_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    <ExternalLink class="h-3 w-3" />
+                    <span>عرض</span>
+                  </a>
+                  <button
+                    v-if="c.status === 'unreplied'"
+                    type="button"
+                    :disabled="dismissingCommentId === c.id"
+                    class="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-200 disabled:opacity-50"
+                    @click="toggleDismissComment(c, false)"
+                  >
+                    {{ dismissingCommentId === c.id ? '...' : 'إغلاق' }}
+                  </button>
+                  <button
+                    v-else-if="c.status === 'dismissed'"
+                    type="button"
+                    :disabled="dismissingCommentId === c.id"
+                    class="rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-700 hover:bg-amber-100 disabled:opacity-50"
+                    @click="toggleDismissComment(c, true)"
+                  >
+                    {{ dismissingCommentId === c.id ? '...' : 'إعادة فتح' }}
+                  </button>
+                </div>
+              </div>
+
+              <!-- Comment Body -->
+              <div class="rounded-xl border border-slate-100 bg-slate-50/90 px-3.5 py-2.5 text-sm leading-relaxed text-[#181A1F]">
+                {{ c.text }}
+              </div>
+
+              <!-- Linked Post Context Snippet (if available) -->
+              <p v-if="c.post_text" class="truncate text-[11px] text-slate-400">
+                على المنشور: {{ c.post_text }}
+              </p>
+
+              <!-- Reply Composer -->
+              <div class="rounded-xl border border-emerald-100 bg-emerald-50/30 p-3 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <select
+                      v-model="commentProductMap[c.id]"
+                      class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#181A1F] focus:border-[#10B981] focus:outline-none"
+                    >
+                      <option :value="null">تلقائي من الكتالوج (أو بدون منتج)</option>
+                      <option v-for="item in catalogItems" :key="item.id" :value="item.id">
+                        {{ item.name }} ({{ item.price }} {{ item.currency }})
+                      </option>
+                    </select>
+
+                    <button
+                      type="button"
+                      :disabled="aiReplyingCommentId === c.id"
+                      class="inline-flex items-center gap-1.5 rounded-lg bg-[#1F2227] px-3 py-1.5 text-[11px] font-black text-white transition hover:bg-[#2A2E35] disabled:opacity-60"
+                      @click="generateCommentReply(c)"
+                    >
+                      <Sparkles class="h-3.5 w-3.5 text-emerald-400" :class="aiReplyingCommentId === c.id ? 'animate-spin' : ''" />
+                      <span>{{ aiReplyingCommentId === c.id ? 'جاري التوليد...' : 'توليد رد بالـ AI' }}</span>
+                    </button>
+                  </div>
+
+                  <span v-if="buffer.storefront_url" class="text-[10px] font-bold text-emerald-700">
+                    سيُضمّن رابط المتجر تلقائياً في الرد الذكي
+                  </span>
+                </div>
+
+                <div class="flex flex-col gap-2 sm:flex-row">
+                  <textarea
+                    v-model="commentReplyDrafts[c.id]"
+                    rows="2"
+                    placeholder="اكتب ردك على العميل هنا أو اضغط «توليد رد بالـ AI»..."
+                    class="flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs leading-relaxed text-[#181A1F] focus:border-[#10B981] focus:outline-none"
+                  ></textarea>
+
+                  <button
+                    type="button"
+                    :disabled="sendingCommentReplyId === c.id || !(commentReplyDrafts[c.id] || '').trim()"
+                    class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#10B981] px-4 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-50 sm:self-end"
+                    @click="sendCommentReply(c)"
+                  >
+                    <Send class="h-3.5 w-3.5" />
+                    <span>{{ sendingCommentReplyId === c.id ? 'جاري الإرسال...' : 'إرسال الرد' }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </template>
+
+    <!-- ==================== TAB 4: BUFFER CONNECTION & SETTINGS ==================== -->
     <template v-else>
       <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <!-- Connect Form -->
@@ -753,6 +991,8 @@ import {
   Check,
   X,
   Trash2,
+  MessageSquare,
+  ExternalLink,
 } from 'lucide-vue-next'
 
 definePageMeta({
@@ -764,14 +1004,18 @@ const route = useRoute()
 const { request, extractErrorMessage } = useApi()
 const toast = useToast()
 
-const activeTab = ref<'compose' | 'posts' | 'connect'>('compose')
+const activeTab = ref<'compose' | 'posts' | 'comments' | 'connect'>('compose')
 const loading = ref(true)
+const loadingComments = ref(false)
 const connecting = ref(false)
 const syncing = ref(false)
 const generatingCaption = ref(false)
 const uploadingMedia = ref(false)
 const submittingPost = ref(false)
 const retryingId = ref<number | null>(null)
+const aiReplyingCommentId = ref<string | null>(null)
+const sendingCommentReplyId = ref<string | null>(null)
+const dismissingCommentId = ref<string | null>(null)
 
 const buffer = ref<any>({
   connected: false,
@@ -787,6 +1031,34 @@ const counts = ref<any>({ all: 0, published: 0, queued: 0, scheduled: 0, draft: 
 const posts = ref<any[]>([])
 const catalogItems = ref<any[]>([])
 const postStatusFilter = ref('all')
+
+const comments = ref<any[]>([])
+const commentCounts = ref<any>({ all: 0, unreplied: 0, replied: 0, dismissed: 0 })
+const commentStatusFilter = ref('all')
+const commentChannelFilter = ref('')
+const commentReplyDrafts = reactive<Record<string, string>>({})
+const commentProductMap = reactive<Record<string, number | null>>({})
+
+const commentFilterTabs = [
+  { key: 'all', label: 'الكل' },
+  { key: 'unreplied', label: 'بحاجة لرد' },
+  { key: 'replied', label: 'تم الرد' },
+  { key: 'dismissed', label: 'مغلق' },
+]
+
+const commentStatusLabel = (status: string) => ({
+  unreplied: 'بحاجة لرد',
+  replied: 'تم الرد',
+  replying: 'جاري الإرسال',
+  dismissed: 'مغلق',
+}[status] || status)
+
+const commentStatusClass = (status: string) => ({
+  unreplied: 'bg-rose-100 text-rose-700',
+  replied: 'bg-emerald-100 text-emerald-700',
+  replying: 'bg-sky-100 text-sky-700',
+  dismissed: 'bg-slate-200 text-slate-600',
+}[status] || 'bg-slate-100 text-slate-600')
 
 const connectForm = reactive({
   api_key: '',
@@ -1163,7 +1435,103 @@ const deletePost = async (id: number) => {
   }
 }
 
-onMounted(loadData)
+const loadComments = async (silent = false) => {
+  if (!buffer.value.connected) return
+  if (!silent) loadingComments.value = true
+  try {
+    const params = new URLSearchParams()
+    if (commentStatusFilter.value) params.set('status', commentStatusFilter.value)
+    if (commentChannelFilter.value) params.set('channel_id', commentChannelFilter.value)
+    const res = await request<any>(`/company/buffer/comments?${params.toString()}`)
+    comments.value = res.comments || []
+    commentCounts.value = res.counts || commentCounts.value
+    for (const c of comments.value) {
+      if (!(c.id in commentProductMap)) {
+        commentProductMap[c.id] = c.catalog_item_id || null
+      }
+      if (!(c.id in commentReplyDrafts)) {
+        commentReplyDrafts[c.id] = ''
+      }
+    }
+  } catch (err: any) {
+    if (!silent) toast.error('تعذر جلب التعليقات', extractErrorMessage(err))
+  } finally {
+    if (!silent) loadingComments.value = false
+  }
+}
+
+const generateCommentReply = async (c: any) => {
+  aiReplyingCommentId.value = c.id
+  try {
+    const res = await request<any>('/company/buffer/comments/ai-reply', {
+      method: 'POST',
+      body: {
+        comment_text: c.text,
+        author_name: c.author_name,
+        platform: c.channel_service,
+        post_text: c.post_text || '',
+        catalog_item_id: commentProductMap[c.id] || null,
+        include_store_url: true,
+      },
+    })
+    if (res.reply) {
+      commentReplyDrafts[c.id] = res.reply
+      toast.success('تم توليد الرد المقترح بنجاح')
+    }
+  } catch (err: any) {
+    toast.error('تعذر توليد الرد', extractErrorMessage(err))
+  } finally {
+    aiReplyingCommentId.value = null
+  }
+}
+
+const sendCommentReply = async (c: any) => {
+  const text = (commentReplyDrafts[c.id] || '').trim()
+  if (!text) return
+  sendingCommentReplyId.value = c.id
+  try {
+    const res = await request<any>('/company/buffer/comments/reply', {
+      method: 'POST',
+      body: {
+        engagement_id: c.id,
+        text,
+      },
+    })
+    toast.success(res.message || 'تم إرسال الرد بنجاح')
+    commentReplyDrafts[c.id] = ''
+    await loadComments(true)
+  } catch (err: any) {
+    toast.error('تعذر إرسال الرد', extractErrorMessage(err))
+  } finally {
+    sendingCommentReplyId.value = null
+  }
+}
+
+const toggleDismissComment = async (c: any, undismiss: boolean) => {
+  dismissingCommentId.value = c.id
+  try {
+    const res = await request<any>('/company/buffer/comments/dismiss', {
+      method: 'POST',
+      body: {
+        engagement_id: c.id,
+        undismiss,
+      },
+    })
+    toast.success(res.message)
+    await loadComments(true)
+  } catch (err: any) {
+    toast.error('تعذر تحديث حالة التعليق', extractErrorMessage(err))
+  } finally {
+    dismissingCommentId.value = null
+  }
+}
+
+onMounted(async () => {
+  await loadData()
+  if (buffer.value.connected) {
+    loadComments(true)
+  }
+})
 
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)

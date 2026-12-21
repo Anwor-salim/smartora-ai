@@ -527,4 +527,108 @@ class CompanyBufferController extends Controller
 
         return response()->json(['message' => 'تم حذف السجل بنجاح']);
     }
+
+    /**
+     * Fetch unified comments inbox across all connected Buffer channels.
+     */
+    public function comments(Request $request, BufferPublishingService $buffer): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureBufferAccess($company)) {
+            return $resp;
+        }
+
+        $res = $buffer->fetchCommentsInbox($company, [
+            'status' => $request->query('status', 'all'),
+            'channel_id' => $request->query('channel_id', ''),
+        ]);
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /**
+     * Suggest an AI-crafted Arabic public reply for a social comment using store catalog & storefront link.
+     */
+    public function suggestCommentReply(Request $request, BufferPublishingService $buffer): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureBufferAccess($company)) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'comment_text' => 'required|string|min:1|max:2000',
+            'author_name' => 'nullable|string|max:120',
+            'platform' => 'nullable|string|max:40',
+            'post_text' => 'nullable|string|max:1000',
+            'catalog_item_id' => 'nullable|integer',
+            'include_store_url' => 'nullable|boolean',
+        ]);
+
+        $item = null;
+        if (!empty($validated['catalog_item_id'])) {
+            $item = CatalogItem::where('company_id', $company->id)->find((int) $validated['catalog_item_id']);
+        }
+
+        $reply = $buffer->generateCommentAiReply($company, $validated['comment_text'], $item, [
+            'author_name' => $validated['author_name'] ?? '',
+            'platform' => $validated['platform'] ?? 'instagram',
+            'post_text' => $validated['post_text'] ?? '',
+            'include_store_url' => $validated['include_store_url'] ?? true,
+        ]);
+
+        return response()->json(['reply' => $reply]);
+    }
+
+    /**
+     * Send a public reply to a comment through Buffer GraphQL API.
+     */
+    public function replyComment(Request $request, BufferPublishingService $buffer): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureBufferAccess($company)) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'engagement_id' => 'required|string|max:180',
+            'text' => 'required|string|min:1|max:2000',
+        ]);
+
+        $res = $buffer->replyToComment($company, trim($validated['engagement_id']), trim($validated['text']));
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /**
+     * Dismiss or reopen a comment in Buffer inbox.
+     */
+    public function dismissComment(Request $request, BufferPublishingService $buffer): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureBufferAccess($company)) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'engagement_id' => 'required|string|max:180',
+            'undismiss' => 'nullable|boolean',
+        ]);
+
+        $res = $buffer->dismissComment($company, trim($validated['engagement_id']), (bool) ($validated['undismiss'] ?? false));
+
+        return response()->json($res, $res['ok'] ? 200 : 422);
+    }
 }

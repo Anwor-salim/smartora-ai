@@ -698,6 +698,433 @@ GQL;
     }
 
     /**
+     * Fetch unified comments inbox across all connected Buffer channels (last 12 months).
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    public function fetchCommentsInbox(Company $company, array $filters = []): array
+    {
+        $apiKey = $this->getApiKey($company);
+        if (!$apiKey) {
+            return [
+                'ok' => false,
+                'message' => 'حساب Buffer غير مربوط حالياً.',
+                'comments' => [],
+                'counts' => ['all' => 0, 'unreplied' => 0, 'replied' => 0, 'dismissed' => 0],
+            ];
+        }
+
+        $buf = is_array($company->settings['buffer'] ?? null) ? $company->settings['buffer'] : [];
+        $channels = is_array($buf['channels'] ?? null) ? $buf['channels'] : [];
+        $channelsById = collect($channels)->keyBy('id');
+
+        $orgs = is_array($buf['organizations'] ?? null) ? $buf['organizations'] : [];
+        if (empty($orgs)) {
+            $orgIds = collect($channels)->pluck('organization_id')->filter()->unique()->values()->all();
+            $orgs = array_map(fn ($id) => ['id' => (string) $id], $orgIds);
+        }
+
+        if (empty($orgs)) {
+            return [
+                'ok' => true,
+                'comments' => [],
+                'counts' => ['all' => 0, 'unreplied' => 0, 'replied' => 0, 'dismissed' => 0],
+            ];
+        }
+
+        $channelFilter = trim((string) ($filters['channel_id'] ?? ''));
+        $statusFilter = trim((string) ($filters['status'] ?? 'all'));
+
+        $allComments = [];
+        $lastError = null;
+
+        foreach ($orgs as $org) {
+            $orgId = (string) ($org['id'] ?? '');
+            if ($orgId === '') {
+                continue;
+            }
+
+            $orgIdLit = json_encode($orgId, JSON_UNESCAPED_SLASHES);
+            $channelArg = '';
+            if ($channelFilter !== '') {
+                $chMeta = $channelsById->get($channelFilter);
+                if ($chMeta && !empty($chMeta['organization_id']) && (string) $chMeta['organization_id'] !== $orgId) {
+                    continue;
+                }
+                $channelArg = ', channelIds: [' . json_encode($channelFilter, JSON_UNESCAPED_SLASHES) . ']';
+            }
+
+            $query = <<<GQL
+query SmartoraCommentsInbox {
+  engagementInboxByChannelIds(
+    input: {
+      organizationId: {$orgIdLit}
+      engagementType: comment{$channelArg}
+    }
+    first: 50
+  ) {
+    edges {
+      node {
+        ... on Comment {
+          id
+          channelId
+          postId
+          text
+          status
+          serviceType
+          publicUrl
+          publishedAt
+          repliedAt
+          dismissedAt
+          isHidden
+          isDeleted
+          isOwnEngagement
+          author {
+            name
+            username
+            avatar
+          }
+        }
+      }
+    }
+  }
+}
+GQL;
+
+            $resp = $this->graphql($apiKey, $query);
+            if (!$resp['ok']) {
+                $lastError = $resp['message'] ?? 'تعذر جلب التعليقات من Buffer';
+                continue;
+            }
+
+            $edges = $resp['data']['engagementInboxByChannelIds']['edges'] ?? [];
+            if (!is_array($edges)) {
+                continue;
+            }
+
+            foreach ($edges as $edge) {
+                $node = is_array($edge['node'] ?? null) ? $edge['node'] : null;
+                if (!$node || empty($node['id']) || !empty($node['isDeleted'])) {
+                    continue;
+                }
+                $chId = (string) ($node['channelId'] ?? '');
+                $chMeta = $channelsById->get($chId);
+                $publishedAt = !empty($node['publishedAt']) ? Carbon::parse($node['publishedAt']) : null;
+                $author = is_array($node['author'] ?? null) ? $node['author'] : [];
+
+                $allComments[] = [
+                    'id' => (string) $node['id'],
+                    'channel_id' => $chId,
+                    'channel_name' => (string) ($chMeta['name'] ?? $chId),
+                    'channel_service' => strtolower((string) ($chMeta['service'] ?? $node['serviceType'] ?? 'social')),
+                    'post_id' => (string) ($node['postId'] ?? ''),
+                    'text' => (string) ($node['text'] ?? ''),
+                    'status' => strtolower((string) ($node['status'] ?? 'unreplied')),
+                    'public_url' => $node['publicUrl'] ?? null,
+                    'is_hidden' => (bool) ($node['isHidden'] ?? false),
+                    'is_own' => (bool) ($node['isOwnEngagement'] ?? false),
+                    'author_name' => (string) ($author['name'] ?: ($author['username'] ?: 'مستخدم')),
+                    'author_username' => (string) ($author['username'] ?? ''),
+                    'author_avatar' => $author['avatar'] ?? null,
+                    'published_at' => $node['publishedAt'] ?? null,
+                    'published_at_formatted' => $publishedAt?->format('Y-m-d H:i'),
+                    'published_at_human' => $publishedAt?->diffForHumans(),
+                    'replied_at' => $node['repliedAt'] ?? null,
+                    'dismissed_at' => $node['dismissedAt'] ?? null,
+                ];
+            }
+        }
+
+        // Enrich with linked local SocialPost & catalog product if published from SmartOra
+        $postIds = array_values(array_unique(array_filter(array_column($allComments, 'post_id'))));
+        $localPosts = !empty($postIds)
+            ? SocialPost::with('catalogItem:id,name,price,currency')
+                ->where('company_id', $company->id)
+                ->whereIn('buffer_post_id', $postIds)
+                ->get()
+                ->keyBy('buffer_post_id')
+            : collect();
+
+        foreach ($allComments as &$c) {
+            $lp = $c['post_id'] !== '' ? $localPosts->get($c['post_id']) : null;
+            $c['post_text'] = $lp?->text ? mb_substr((string) $lp->text, 0, 220) : null;
+            $c['post_media_url'] = is_array($lp?->media_urls) && !empty($lp->media_urls) ? $lp->media_urls[0] : null;
+            $c['catalog_item_id'] = $lp?->catalog_item_id;
+            $c['catalog_item_name'] = $lp?->catalogItem?->name;
+        }
+        unset($c);
+
+        // Sort newest first
+        usort($allComments, fn ($a, $b) => strcmp((string) ($b['published_at'] ?? ''), (string) ($a['published_at'] ?? '')));
+
+        $counts = [
+            'all' => count($allComments),
+            'unreplied' => count(array_filter($allComments, fn ($c) => $c['status'] === 'unreplied')),
+            'replied' => count(array_filter($allComments, fn ($c) => in_array($c['status'], ['replied', 'replying'], true))),
+            'dismissed' => count(array_filter($allComments, fn ($c) => $c['status'] === 'dismissed')),
+        ];
+
+        $filtered = $allComments;
+        if ($statusFilter !== '' && $statusFilter !== 'all') {
+            $filtered = array_values(array_filter($allComments, function ($c) use ($statusFilter) {
+                if ($statusFilter === 'replied') {
+                    return in_array($c['status'], ['replied', 'replying'], true);
+                }
+
+                return $c['status'] === $statusFilter;
+            }));
+        }
+
+        if (empty($allComments) && $lastError !== null) {
+            return [
+                'ok' => false,
+                'message' => $lastError,
+                'comments' => [],
+                'counts' => $counts,
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'comments' => $filtered,
+            'counts' => $counts,
+        ];
+    }
+
+    /**
+     * Send a public reply to a Buffer engagement comment.
+     *
+     * @return array<string, mixed>
+     */
+    public function replyToComment(Company $company, string $engagementId, string $text): array
+    {
+        $apiKey = $this->getApiKey($company);
+        if (!$apiKey) {
+            return ['ok' => false, 'message' => 'حساب Buffer غير مربوط حالياً.'];
+        }
+
+        $idLit = json_encode($engagementId, JSON_UNESCAPED_SLASHES);
+        $textLit = json_encode(trim($text), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        $mutation = <<<GQL
+mutation SmartoraReplyToComment {
+  replyToEngagement(
+    input: {
+      engagementId: {$idLit}
+      engagementType: comment
+      text: {$textLit}
+    }
+  ) {
+    ... on ReplyToEngagementSuccess {
+      engagement {
+        ... on Comment {
+          id
+          status
+          repliedAt
+        }
+      }
+    }
+    ... on LimitReachedError {
+      message
+    }
+    ... on VoidMutationError {
+      message
+    }
+  }
+}
+GQL;
+
+        $resp = $this->graphql($apiKey, $mutation);
+        if (!$resp['ok']) {
+            return $resp;
+        }
+
+        $payload = $resp['data']['replyToEngagement'] ?? null;
+        if (!is_array($payload)) {
+            return ['ok' => false, 'message' => 'استجابة غير متوقعة من Buffer عند إرسال الرد.'];
+        }
+
+        if (!empty($payload['message']) && empty($payload['engagement'])) {
+            return ['ok' => false, 'message' => (string) $payload['message']];
+        }
+
+        if (!empty($payload['engagement'])) {
+            return [
+                'ok' => true,
+                'message' => 'تم إرسال الرد على التعليق بنجاح',
+                'engagement' => $payload['engagement'],
+            ];
+        }
+
+        return ['ok' => false, 'message' => 'لم يؤكد Buffer إرسال الرد.'];
+    }
+
+    /**
+     * Dismiss or undismiss a comment in Buffer's engagement inbox.
+     *
+     * @return array<string, mixed>
+     */
+    public function dismissComment(Company $company, string $engagementId, bool $undismiss = false): array
+    {
+        $apiKey = $this->getApiKey($company);
+        if (!$apiKey) {
+            return ['ok' => false, 'message' => 'حساب Buffer غير مربوط حالياً.'];
+        }
+
+        $idLit = json_encode($engagementId, JSON_UNESCAPED_SLASHES);
+        $op = $undismiss ? 'undismissEngagement' : 'dismissEngagement';
+        $successType = $undismiss ? 'UndismissEngagementSuccess' : 'DismissEngagementSuccess';
+
+        $mutation = <<<GQL
+mutation SmartoraToggleDismissComment {
+  {$op}(
+    input: {
+      engagementId: {$idLit}
+      engagementType: comment
+    }
+  ) {
+    ... on {$successType} {
+      engagement {
+        ... on Comment {
+          id
+          status
+          dismissedAt
+        }
+      }
+    }
+    ... on VoidMutationError {
+      message
+    }
+  }
+}
+GQL;
+
+        $resp = $this->graphql($apiKey, $mutation);
+        if (!$resp['ok']) {
+            return $resp;
+        }
+
+        $payload = $resp['data'][$op] ?? null;
+        if (!is_array($payload)) {
+            return ['ok' => false, 'message' => 'استجابة غير متوقعة من Buffer.'];
+        }
+
+        if (!empty($payload['message']) && empty($payload['engagement'])) {
+            return ['ok' => false, 'message' => (string) $payload['message']];
+        }
+
+        return [
+            'ok' => true,
+            'message' => $undismiss ? 'تمت إعادة فتح التعليق بنجاح' : 'تم إغلاق التعليق بنجاح',
+            'engagement' => $payload['engagement'] ?? null,
+        ];
+    }
+
+    /**
+     * Generate a persuasive, concise Arabic public comment reply via Gemini using the store's catalog & links.
+     *
+     * @param  array<string, mixed>  $options
+     */
+    public function generateCommentAiReply(Company $company, string $commentText, ?CatalogItem $item = null, array $options = []): string
+    {
+        $platform = strtolower(trim((string) ($options['platform'] ?? 'instagram')));
+        $authorName = trim((string) ($options['author_name'] ?? ''));
+        $postText = trim((string) ($options['post_text'] ?? ''));
+        $includeStoreUrl = (bool) ($options['include_store_url'] ?? true);
+        $storeUrl = $includeStoreUrl ? $this->storefrontUrl($company) : null;
+
+        $cleanWa = preg_replace('/\D+/', '', (string) ($company->whatsapp_number ?? ''));
+        $waUrl = strlen($cleanWa) >= 8 ? "https://wa.me/{$cleanWa}" : null;
+
+        $currency = (string) ($company->settings['catalog_currency'] ?? 'ر.س');
+        $catalogBlock = '';
+        if ($item) {
+            $itemCurr = $item->currency ?: $currency;
+            $catalogBlock = "المنتج المحدد للرد عنه:\n- الاسم: {$item->name}\n- السعر: {$item->price} {$itemCurr}"
+                . (!empty($item->description) ? "\n- الوصف: " . mb_substr((string) $item->description, 0, 300) : '');
+        } else {
+            $topItems = CatalogItem::where('company_id', $company->id)
+                ->where('is_available', true)
+                ->latest('id')
+                ->take(20)
+                ->get(['name', 'price', 'currency', 'category']);
+
+            if ($topItems->isNotEmpty()) {
+                $lines = $topItems->map(fn ($i) => "- {$i->name}: {$i->price} " . ($i->currency ?: $currency))->all();
+                $catalogBlock = "قائمة منتجات المتجر المتوفرة وأسعارها:\n" . implode("\n", $lines);
+            }
+        }
+
+        $geminiKey = trim((string) ($company->settings['gemini_api_key'] ?? env('GEMINI_API_KEY', '')));
+        if ($geminiKey !== '' && strlen($geminiKey) >= 25) {
+            $prompt = "أنت موظف مبيعات وخدمة عملاء ودود ومحترف لمتجر «{$company->name}».\n"
+                . "المطلوب: اكتب رداً عاماً قصيراً ومباشراً ومقنعاً باللغة العربية على تعليق عميل على منصة {$platform} (بدون مقدمات مثل 'إليك الرد'، وبحد أقصى 3-4 أسطر).\n"
+                . ($authorName !== '' ? "- اسم المعلّق: {$authorName}\n" : '')
+                . "- نص تعليق العميل: \"{$commentText}\"\n"
+                . ($postText !== '' ? "- نص المنشور المرتبط: \"" . mb_substr($postText, 0, 300) . "\"\n" : '')
+                . ($catalogBlock !== '' ? "\n{$catalogBlock}\n" : '')
+                . ($storeUrl ? "\n- رابط المتجر للطلب المباشر: {$storeUrl}\n" : '')
+                . ($waUrl ? "- رابط واتساب المتجر للتواصل والطلب: {$waUrl}\n" : '')
+                . "\nتعليمات مهمة:\n"
+                . "1. إن سأل عن السعر وكان المنتج واضحاً من البيانات، اذكر السعر بدقة.\n"
+                . "2. إن لم يكن المنتج محدداً، رحّب به بلطف وادعه للطلب عبر رابط المتجر أو مراسلتنا على الخاص/واتساب.\n"
+                . "3. لا تطلب رقم جواله أو عنوانه في التعليق العام حفاظاً على خصوصيته، بل وجّهه للرابط أو الخاص.\n";
+
+            foreach (['models/gemini-flash-lite-latest', 'models/gemini-3.5-flash-lite', 'models/gemini-flash-latest'] as $model) {
+                try {
+                    $resp = Http::timeout(15)
+                        ->acceptJson()
+                        ->post("https://generativelanguage.googleapis.com/v1beta/{$model}:generateContent?key={$geminiKey}", [
+                            'contents' => [
+                                ['role' => 'user', 'parts' => [['text' => $prompt]]],
+                            ],
+                            'generationConfig' => [
+                                'temperature' => 0.6,
+                                'maxOutputTokens' => 300,
+                            ],
+                        ]);
+
+                    if ($resp->successful()) {
+                        $parts = data_get($resp->json(), 'candidates.0.content.parts', []);
+                        $text = '';
+                        foreach ($parts as $p) {
+                            if (!empty($p['thought'])) {
+                                continue;
+                            }
+                            if (!empty($p['text'])) {
+                                $text .= $p['text'];
+                            }
+                        }
+                        $text = trim($text);
+                        if ($text !== '') {
+                            return $text;
+                        }
+                    }
+                } catch (Throwable $e) {
+                    Log::warning("Buffer comment AI reply failed on {$model}: " . $e->getMessage());
+                }
+            }
+        }
+
+        // Clean Arabic fallback
+        $greeting = $authorName !== '' ? "أهلاً بك {$authorName} 🌿" : 'أهلاً بك 🌿';
+        if ($item) {
+            $itemCurr = $item->currency ?: $currency;
+            $reply = "{$greeting}\nسعر «{$item->name}» هو {$item->price} {$itemCurr} ✨";
+        } else {
+            $reply = "{$greeting}\nيسعدنا خدمتك في {$company->name}! تواصل معنا على الخاص أو اطلب مباشرة عبر متجرنا:";
+        }
+        if ($storeUrl) {
+            $reply .= "\n🛍️ للطلب المباشر: {$storeUrl}";
+        } elseif ($waUrl) {
+            $reply .= "\n📲 للطلب عبر واتساب: {$waUrl}";
+        }
+
+        return $reply;
+    }
+
+    /**
      * Convert 1-10 product/post images into a TikTok-ready vertical 1080x1920 H.264/AAC MP4 video.
      *
      * @param  array<int, string>  $imageUrls

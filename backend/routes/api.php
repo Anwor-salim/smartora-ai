@@ -286,6 +286,10 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/posts', [CompanyBufferController::class, 'createPost']);
             Route::post('/posts/{id}/retry', [CompanyBufferController::class, 'retryPost']);
             Route::delete('/posts/{id}', [CompanyBufferController::class, 'deletePost']);
+            Route::get('/comments', [CompanyBufferController::class, 'comments']);
+            Route::post('/comments/ai-reply', [CompanyBufferController::class, 'suggestCommentReply']);
+            Route::post('/comments/reply', [CompanyBufferController::class, 'replyComment']);
+            Route::post('/comments/dismiss', [CompanyBufferController::class, 'dismissComment']);
         });
 
         Route::prefix('channels')->group(function () {

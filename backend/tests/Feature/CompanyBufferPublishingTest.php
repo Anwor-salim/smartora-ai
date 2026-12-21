@@ -283,4 +283,126 @@ class CompanyBufferPublishingTest extends TestCase
             ->assertJsonPath('posts.0.status', 'failed')
             ->assertJsonPath('posts.0.error_message', 'TikTok is currently experiencing issues with publishing photo posts');
     }
+
+    public function test_store_can_fetch_comments_suggest_ai_reply_reply_and_dismiss(): void
+    {
+        [$company, $user] = $this->createCompanyAndUser('store', ['catalog', 'orders']);
+
+        $item = CatalogItem::create([
+            'company_id' => $company->id,
+            'name' => 'بوكس قهوة فاخر',
+            'category' => 'قهوة',
+            'price' => 165,
+            'currency' => 'ر.س',
+            'is_available' => true,
+        ]);
+
+        $company->update([
+            'settings' => [
+                'buffer' => [
+                    'connected' => true,
+                    'api_key_encrypted' => \Illuminate\Support\Facades\Crypt::encryptString('buf_comments_secret_123456'),
+                    'organizations' => [['id' => 'org_1', 'name' => 'Store Org']],
+                    'channels' => [
+                        ['id' => 'ch_ig', 'name' => 'store_ig', 'service' => 'instagram', 'organization_id' => 'org_1'],
+                    ],
+                ],
+            ],
+        ]);
+
+        Http::fake([
+            'https://api.buffer.com' => function ($request) {
+                $q = (string) ($request->data()['query'] ?? '');
+                if (str_contains($q, 'SmartoraCommentsInbox')) {
+                    return Http::response([
+                        'data' => [
+                            'engagementInboxByChannelIds' => [
+                                'edges' => [
+                                    [
+                                        'node' => [
+                                            'id' => 'eng_1',
+                                            'channelId' => 'ch_ig',
+                                            'postId' => 'p_1',
+                                            'text' => 'بكم السعر؟',
+                                            'status' => 'unreplied',
+                                            'serviceType' => 'instagram',
+                                            'publicUrl' => 'https://instagram.com/p/demo',
+                                            'publishedAt' => '2026-12-21T14:00:00.000Z',
+                                            'isDeleted' => false,
+                                            'isHidden' => false,
+                                            'isOwnEngagement' => false,
+                                            'author' => ['name' => 'سارة', 'username' => 'sara_shop', 'avatar' => ''],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ], 200);
+                }
+                if (str_contains($q, 'SmartoraReplyToComment')) {
+                    return Http::response([
+                        'data' => [
+                            'replyToEngagement' => [
+                                'engagement' => ['id' => 'eng_1', 'status' => 'replied', 'repliedAt' => '2026-12-21T15:00:00.000Z'],
+                            ],
+                        ],
+                    ], 200);
+                }
+                if (str_contains($q, 'SmartoraToggleDismissComment')) {
+                    return Http::response([
+                        'data' => [
+                            'dismissEngagement' => [
+                                'engagement' => ['id' => 'eng_1', 'status' => 'dismissed', 'dismissedAt' => '2026-12-21T15:05:00.000Z'],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                return Http::response(['data' => []], 200);
+            },
+        ]);
+
+        // 1. Fetch comments inbox
+        $this->actingAs($user)
+            ->getJson('/api/company/buffer/comments?status=unreplied')
+            ->assertStatus(200)
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('counts.unreplied', 1)
+            ->assertJsonPath('comments.0.id', 'eng_1')
+            ->assertJsonPath('comments.0.author_username', 'sara_shop');
+
+        // 2. Suggest AI reply (fallback includes price + storefront url)
+        $aiRes = $this->actingAs($user)
+            ->postJson('/api/company/buffer/comments/ai-reply', [
+                'comment_text' => 'بكم السعر؟',
+                'author_name' => 'سارة',
+                'platform' => 'instagram',
+                'catalog_item_id' => $item->id,
+                'include_store_url' => true,
+            ])
+            ->assertStatus(200);
+
+        $this->assertStringContainsString('165', (string) $aiRes->json('reply'));
+        $this->assertStringContainsString("/store/{$company->slug}", (string) $aiRes->json('reply'));
+
+        // 3. Send reply via Buffer
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/comments/reply', [
+                'engagement_id' => 'eng_1',
+                'text' => (string) $aiRes->json('reply'),
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('engagement.status', 'replied');
+
+        // 4. Dismiss comment
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/comments/dismiss', [
+                'engagement_id' => 'eng_1',
+                'undismiss' => false,
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('engagement.status', 'dismissed');
+    }
 }

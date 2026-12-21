@@ -511,11 +511,8 @@ GQL;
                 'reel' => 'reel',
                 default => 'post',
             };
-            $igMetaParts = ["type: {$igType}"];
-            if ($igType === 'reel') {
-                $igMetaParts[] = 'shouldShareToFeed: true';
-            }
-            $fields[] = 'metadata: { instagram: { ' . implode(', ', $igMetaParts) . ' } }';
+            $shareToFeed = $igType === 'story' ? 'false' : 'true';
+            $fields[] = "metadata: { instagram: { type: {$igType}, shouldShareToFeed: {$shareToFeed} } }";
         }
 
         if (!empty($mediaUrls)) {

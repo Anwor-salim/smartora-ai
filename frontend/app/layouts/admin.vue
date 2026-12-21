@@ -206,6 +206,7 @@ import {
   Users,
   Bell,
   Terminal,
+  Activity,
   Bot,
   Sparkles,
   Boxes,
@@ -245,6 +246,7 @@ const navItems = computed(() => [
   { to: '/admin/users', label: t('users'), icon: Users, exact: false },
   { to: '/admin/notifications', label: t('notifications'), icon: Bell, exact: false, badge: unreadNotificationsBadge.value },
   { to: '/admin/logs', label: t('systemLogs'), icon: Terminal, exact: false, badge: errorLogsBadge.value, badgeTone: 'danger' },
+  { to: '/admin/health', label: t('systemHealth'), icon: Activity, exact: false },
   { to: '/admin/simulator', label: t('globalSimulator'), icon: Bot, exact: false },
 ])
 

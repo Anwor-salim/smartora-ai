@@ -260,6 +260,69 @@ class WahaWhatsAppService
     }
 
     /**
+     * Delete a session completely from WAHA.
+     */
+    public function deleteSession(string $session): bool
+    {
+        try {
+            $response = $this->client()->delete("{$this->baseUrl}/api/sessions/" . rawurlencode($session));
+            return $response->successful() || $response->status() === 404;
+        } catch (\Throwable $e) {
+            Log::warning("WAHA deleteSession failed for {$session}: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Lightweight health probe for Super Admin System Health dashboard.
+     *
+     * @return array<string, mixed>
+     */
+    public function healthProbe(): array
+    {
+        $started = microtime(true);
+
+        try {
+            $response = Http::timeout(4)
+                ->withHeaders([
+                    'X-Api-Key' => $this->apiKey,
+                    'Accept' => 'application/json',
+                ])
+                ->get("{$this->baseUrl}/api/sessions?all=true");
+
+            $latencyMs = (int) round((microtime(true) - $started) * 1000);
+
+            if ($response->successful()) {
+                $sessions = $response->json();
+
+                return [
+                    'online' => true,
+                    'http_status' => $response->status(),
+                    'latency_ms' => $latencyMs,
+                    'sessions' => is_array($sessions) ? $sessions : [],
+                    'error' => null,
+                ];
+            }
+
+            return [
+                'online' => false,
+                'http_status' => $response->status(),
+                'latency_ms' => $latencyMs,
+                'sessions' => [],
+                'error' => "HTTP {$response->status()}",
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'online' => false,
+                'http_status' => null,
+                'latency_ms' => (int) round((microtime(true) - $started) * 1000),
+                'sessions' => [],
+                'error' => $e->getMessage(),
+            ];
+        }
+    }
+
+    /**
      * Send message via WAHA.
      */
     public function sendText(string $chatId, string $text, string $session = 'default'): bool

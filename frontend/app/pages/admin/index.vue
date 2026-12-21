@@ -19,6 +19,14 @@
         </NuxtLink>
 
         <NuxtLink
+          to="/admin/health"
+          class="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+        >
+          <Activity class="h-4 w-4 text-emerald-600" />
+          <span>صحة النظام</span>
+        </NuxtLink>
+
+        <NuxtLink
           to="/admin/logs"
           class="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
         >
@@ -378,7 +386,7 @@
 </template>
 
 <script setup lang="ts">
-import { Building2, Bell, MessageSquare, CalendarCheck, Wifi, Share2, Users, Terminal } from 'lucide-vue-next'
+import { Building2, Bell, MessageSquare, CalendarCheck, Wifi, Share2, Users, Terminal, Activity } from 'lucide-vue-next'
 
 definePageMeta({
   layout: 'admin',

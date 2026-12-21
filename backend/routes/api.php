@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\AdminLogFixController;
+use App\Http\Controllers\Api\AdminSystemHealthController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CompanyChannelsController;
 use App\Http\Controllers\Api\CompanyController;
@@ -132,6 +133,12 @@ Route::middleware('auth:sanctum')->group(function () {
 
         Route::get('/logs', [AdminController::class, 'logs']);
         Route::delete('/logs', [AdminController::class, 'clearLogs']);
+
+        Route::get('/system-health', [AdminSystemHealthController::class, 'index']);
+        Route::post('/system-health/test-gemini', [AdminSystemHealthController::class, 'testGemini']);
+        Route::post('/system-health/waha/cleanup-failed', [AdminSystemHealthController::class, 'cleanupFailedWahaSessions']);
+        Route::post('/system-health/waha/sessions/{session}/restart', [AdminSystemHealthController::class, 'restartWahaSession']);
+        Route::delete('/system-health/waha/sessions/{session}', [AdminSystemHealthController::class, 'deleteWahaSession']);
 
         Route::get('/logs/tickets', [AdminLogFixController::class, 'index']);
         Route::get('/logs/tickets/{id}', [AdminLogFixController::class, 'show']);

@@ -29,6 +29,19 @@ class BufferPublishingService
         $cfg = is_array($company->settings['buffer'] ?? null) ? $company->settings['buffer'] : [];
         $hasKey = !empty($cfg['api_key_encrypted']);
 
+        $rateLimitedUntil = $cfg['rate_limited_until'] ?? null;
+        if (is_string($rateLimitedUntil) && $rateLimitedUntil !== '') {
+            try {
+                if (Carbon::parse($rateLimitedUntil)->isPast()) {
+                    $rateLimitedUntil = null;
+                }
+            } catch (Throwable) {
+                $rateLimitedUntil = null;
+            }
+        } else {
+            $rateLimitedUntil = null;
+        }
+
         return [
             'connected' => $hasKey,
             'api_key_masked' => $cfg['api_key_masked'] ?? null,
@@ -37,12 +50,16 @@ class BufferPublishingService
             'channels' => $cfg['channels'] ?? [],
             'auto_include_store_url' => (bool) ($cfg['auto_include_store_url'] ?? true),
             'auto_reply_comments' => (bool) ($cfg['auto_reply_comments'] ?? false),
+            'auto_reply_interval_minutes' => (int) ($cfg['auto_reply_interval_minutes'] ?? 30),
             'auto_reply_keywords' => (string) ($cfg['auto_reply_keywords'] ?? ''),
             'auto_reply_channels' => is_array($cfg['auto_reply_channels'] ?? null) ? $cfg['auto_reply_channels'] : [],
             'auto_reply_n8n_webhook_url' => (string) ($cfg['auto_reply_n8n_webhook_url'] ?? ''),
             'auto_reply_enabled_at' => $cfg['auto_reply_enabled_at'] ?? null,
             'auto_reply_last_run_at' => $cfg['auto_reply_last_run_at'] ?? null,
             'auto_reply_count' => (int) ($cfg['auto_reply_count'] ?? 0),
+            'rate_limited_until' => $rateLimitedUntil,
+            'rate_limit_remaining' => $cfg['rate_limit_remaining'] ?? null,
+            'rate_limit_limit' => $cfg['rate_limit_limit'] ?? null,
             'connected_at' => $cfg['connected_at'] ?? null,
             'last_synced_at' => $cfg['last_synced_at'] ?? null,
             'storefront_url' => $this->storefrontUrl($company),
@@ -710,7 +727,7 @@ GQL;
      *
      * @return array{ok: bool, checked: int, replied: int, skipped: int, failed: int, message?: string}
      */
-    public function processAutoReplyComments(Company $company, AiChatService $ai, bool $ignoreCutoff = false): array
+    public function processAutoReplyComments(Company $company, AiChatService $ai, bool $ignoreCutoff = false, bool $force = false): array
     {
         $cfg = is_array($company->settings['buffer'] ?? null) ? $company->settings['buffer'] : [];
         if (empty($cfg['api_key_encrypted']) || empty($cfg['auto_reply_comments'])) {
@@ -733,6 +750,43 @@ GQL;
                 'failed' => 0,
                 'message' => 'اشتراك المنشأة غير نشط.',
             ];
+        }
+
+        // Respect active Buffer API 429 cooldown and configured polling interval on scheduled runs
+        if (!$force) {
+            if (!empty($cfg['rate_limited_until'])) {
+                try {
+                    if (Carbon::parse($cfg['rate_limited_until'])->isFuture()) {
+                        return [
+                            'ok' => true,
+                            'checked' => 0,
+                            'replied' => 0,
+                            'skipped' => 0,
+                            'failed' => 0,
+                            'deferred' => 'rate_limited',
+                        ];
+                    }
+                } catch (Throwable) {
+                }
+            }
+
+            $intervalMinutes = max(5, min(120, (int) ($cfg['auto_reply_interval_minutes'] ?? 30)));
+            if (!empty($cfg['auto_reply_last_run_at'])) {
+                try {
+                    $lastRun = Carbon::parse($cfg['auto_reply_last_run_at']);
+                    if ($lastRun->copy()->addMinutes($intervalMinutes)->subSeconds(30)->isFuture()) {
+                        return [
+                            'ok' => true,
+                            'checked' => 0,
+                            'replied' => 0,
+                            'skipped' => 0,
+                            'failed' => 0,
+                            'deferred' => 'interval',
+                        ];
+                    }
+                } catch (Throwable) {
+                }
+            }
         }
 
         $inbox = $this->fetchCommentsInbox($company, ['status' => 'unreplied']);
@@ -1032,7 +1086,21 @@ GQL;
             $resp = $this->graphql($apiKey, $query);
             if (!$resp['ok']) {
                 $lastError = $resp['message'] ?? 'تعذر جلب التعليقات من Buffer';
+                if (!empty($resp['rate_limited'])) {
+                    $retryAfter = max(900, min(86400, (int) ($resp['retry_after'] ?? 3600)));
+                    $until = Carbon::now()->addSeconds($retryAfter);
+                    $this->persistRateLimitState($company, $until->toIso8601String(), 0, $resp['rate_limit_limit'] ?? null);
+                    $hours = round($retryAfter / 3600, 1);
+                    $lastError = "تم بلوغ حد طلبات Buffer المجاني مؤقتاً — سيعاود الفحص تلقائياً بعد حوالي {$hours} ساعة لتجنب استهلاك الحصة.";
+                    break;
+                }
                 continue;
+            }
+
+            if (array_key_exists('rate_limit_remaining', $resp) && $resp['rate_limit_remaining'] !== null) {
+                $this->persistRateLimitState($company, null, $resp['rate_limit_remaining'], $resp['rate_limit_limit'] ?? null);
+            } elseif (!empty($buf['rate_limited_until'])) {
+                $this->persistRateLimitState($company, null, null, null);
             }
 
             $edges = $resp['data']['engagementInboxByChannelIds']['edges'] ?? [];
@@ -1530,46 +1598,88 @@ GQL;
                 ]);
 
             $json = $resp->json();
+            $rlRemaining = $resp->header('x-ratelimit-remaining');
+            $rlLimit = $resp->header('x-ratelimit-limit');
+            $meta = [
+                'rate_limit_remaining' => is_numeric($rlRemaining) ? (int) $rlRemaining : null,
+                'rate_limit_limit' => is_numeric($rlLimit) ? (int) $rlLimit : null,
+            ];
 
             if ($resp->status() === 401 || $resp->status() === 403) {
-                return [
+                return array_merge($meta, [
                     'ok' => false,
                     'message' => 'مفتاح Buffer API Key غير صالح أو منتهي الصلاحية (HTTP ' . $resp->status() . ').',
                     'raw' => $json,
-                ];
+                ]);
+            }
+
+            if ($resp->status() === 429) {
+                $retryAfterRaw = $resp->header('Retry-After');
+                $retryAfter = is_numeric($retryAfterRaw) ? (int) $retryAfterRaw : 3600;
+                $err = data_get($json, 'errors.0.message') ?? data_get($json, 'message') ?? 'Too many requests';
+
+                return array_merge($meta, [
+                    'ok' => false,
+                    'rate_limited' => true,
+                    'retry_after' => max(900, min(86400, $retryAfter)),
+                    'message' => 'خطأ من خادم Buffer: ' . mb_substr((string) $err, 0, 300),
+                    'raw' => $json,
+                ]);
             }
 
             if (!$resp->successful()) {
                 $err = data_get($json, 'errors.0.message') ?? data_get($json, 'message') ?? ('HTTP ' . $resp->status());
 
-                return [
+                return array_merge($meta, [
                     'ok' => false,
                     'message' => 'خطأ من خادم Buffer: ' . mb_substr((string) $err, 0, 300),
                     'raw' => $json,
-                ];
+                ]);
             }
 
             if (!empty($json['errors']) && is_array($json['errors'])) {
                 $firstErr = (string) ($json['errors'][0]['message'] ?? 'Buffer GraphQL error');
 
-                return [
+                return array_merge($meta, [
                     'ok' => false,
                     'message' => $firstErr,
                     'raw' => $json,
-                ];
+                ]);
             }
 
-            return [
+            return array_merge($meta, [
                 'ok' => true,
                 'message' => 'OK',
                 'data' => is_array($json['data'] ?? null) ? $json['data'] : [],
                 'raw' => $json,
-            ];
+            ]);
         } catch (Throwable $e) {
             return [
                 'ok' => false,
                 'message' => 'تعذر الاتصال بخادم Buffer: ' . mb_substr($e->getMessage(), 0, 220),
             ];
+        }
+    }
+
+    protected function persistRateLimitState(Company $company, ?string $untilIso, ?int $remaining, ?int $limit): void
+    {
+        try {
+            $freshSettings = is_array($company->fresh()->settings) ? $company->fresh()->settings : [];
+            $freshBuf = is_array($freshSettings['buffer'] ?? null) ? $freshSettings['buffer'] : [];
+            if ($untilIso !== null) {
+                $freshBuf['rate_limited_until'] = $untilIso;
+            } else {
+                unset($freshBuf['rate_limited_until']);
+            }
+            if ($remaining !== null) {
+                $freshBuf['rate_limit_remaining'] = $remaining;
+            }
+            if ($limit !== null) {
+                $freshBuf['rate_limit_limit'] = $limit;
+            }
+            $freshSettings['buffer'] = $freshBuf;
+            $company->update(['settings' => $freshSettings]);
+        } catch (Throwable) {
         }
     }
 

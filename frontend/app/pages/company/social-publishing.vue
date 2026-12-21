@@ -649,11 +649,11 @@
                   class="rounded-full px-2.5 py-0.5 text-[10px] font-black"
                   :class="autoReplyForm.auto_reply_comments ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'"
                 >
-                  {{ autoReplyForm.auto_reply_comments ? 'مفعّل · يعمل كل دقيقة' : 'متوقف' }}
+                  {{ autoReplyForm.auto_reply_comments ? `مفعّل · يفحص كل ${autoReplyForm.auto_reply_interval_minutes} دقيقة` : 'متوقف' }}
                 </span>
               </div>
               <p class="text-xs leading-relaxed text-slate-600">
-                بديل ربط Meta المباشر: يفحص التعليقات الجديدة تلقائياً كل دقيقة، يحللها عبر الـ AI باستخدام <strong>قاعدة المعرفة والكتالوج والأسعار</strong>، ويرد مباشرة على العميل مع حفظ المحادثة في «محادثات العملاء».
+                بديل ربط Meta المباشر: يفحص التعليقات الجديدة تلقائياً كل <strong>{{ autoReplyForm.auto_reply_interval_minutes }} دقيقة</strong> (مع حماية ذكية ضد تجاوز حد طلبات Buffer)، ويحللها عبر الـ AI باستخدام <strong>قاعدة المعرفة والكتالوج والأسعار</strong> ويرد مباشرة.
               </p>
             </div>
 
@@ -667,10 +667,32 @@
             </label>
           </div>
 
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div
+            v-if="buffer.rate_limited_until"
+            class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-800"
+          >
+            ⚠️ وصل حساب Buffer مؤقتاً للحد اليومي لطلبات الـ API (600 طلب/24 ساعة) — تم إيقاف الفحص تلقائياً حتى يتجدد العداد (<span dir="ltr">{{ formatDateTime(buffer.rate_limited_until) }}</span>) وسيعاود العمل تلقائياً بعدها.
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label class="mb-1 block text-[11px] font-extrabold text-slate-600">
-                كلمات مفتاحية للتصفية (اختياري — اتركه فارغاً للرد على كل التعليقات)
+                فترة الفحص التلقائي (لحماية حصة Buffer المجانية)
+              </label>
+              <select
+                v-model.number="autoReplyForm.auto_reply_interval_minutes"
+                class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-[#181A1F] focus:border-[#10B981] focus:outline-none"
+              >
+                <option :value="30">كل 30 دقيقة (موصى به للمجاني · ~48 طلب/يوم)</option>
+                <option :value="60">كل 60 دقيقة (توفير أقصى · ~24 طلب/يوم)</option>
+                <option :value="15">كل 15 دقيقة (~96 طلب/يوم)</option>
+                <option :value="5">كل 5 دقائق (~288 طلب/يوم · للخطة المدفوعة)</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="mb-1 block text-[11px] font-extrabold text-slate-600">
+                كلمات مفتاحية للتصفية (اختياري)
               </label>
               <input
                 v-model="autoReplyForm.auto_reply_keywords"
@@ -682,7 +704,7 @@
 
             <div>
               <label class="mb-1 block text-[11px] font-extrabold text-slate-600">
-                رابط Webhook لـ n8n (اختياري — لإرسال نسخة من التعليقات والردود لـ n8n)
+                رابط Webhook لـ n8n (اختياري)
               </label>
               <input
                 v-model="autoReplyForm.auto_reply_n8n_webhook_url"
@@ -1114,6 +1136,7 @@ const runningAutoReply = ref(false)
 
 const autoReplyForm = reactive({
   auto_reply_comments: false,
+  auto_reply_interval_minutes: 30,
   auto_reply_keywords: '',
   auto_reply_n8n_webhook_url: '',
 })
@@ -1305,6 +1328,7 @@ const loadData = async (silent = false) => {
     connectForm.auto_include_store_url = Boolean(buffer.value.auto_include_store_url ?? true)
     aiOptions.include_store_url = connectForm.auto_include_store_url
     autoReplyForm.auto_reply_comments = Boolean(buffer.value.auto_reply_comments ?? false)
+    autoReplyForm.auto_reply_interval_minutes = Number(buffer.value.auto_reply_interval_minutes ?? 30)
     autoReplyForm.auto_reply_keywords = String(buffer.value.auto_reply_keywords ?? '')
     autoReplyForm.auto_reply_n8n_webhook_url = String(buffer.value.auto_reply_n8n_webhook_url ?? '')
 
@@ -1637,6 +1661,7 @@ const saveAutoReplySettings = async () => {
       method: 'PUT',
       body: {
         auto_reply_comments: autoReplyForm.auto_reply_comments,
+        auto_reply_interval_minutes: autoReplyForm.auto_reply_interval_minutes,
         auto_reply_keywords: autoReplyForm.auto_reply_keywords,
         auto_reply_n8n_webhook_url: autoReplyForm.auto_reply_n8n_webhook_url.trim() || null,
       },
@@ -1645,6 +1670,7 @@ const saveAutoReplySettings = async () => {
     if (res.buffer) {
       buffer.value = res.buffer
       autoReplyForm.auto_reply_comments = Boolean(res.buffer.auto_reply_comments ?? false)
+      autoReplyForm.auto_reply_interval_minutes = Number(res.buffer.auto_reply_interval_minutes ?? 30)
       autoReplyForm.auto_reply_keywords = String(res.buffer.auto_reply_keywords ?? '')
       autoReplyForm.auto_reply_n8n_webhook_url = String(res.buffer.auto_reply_n8n_webhook_url ?? '')
     }

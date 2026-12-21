@@ -199,6 +199,7 @@ class CompanyBufferController extends Controller
         $validated = $request->validate([
             'auto_include_store_url' => 'nullable|boolean',
             'auto_reply_comments' => 'nullable|boolean',
+            'auto_reply_interval_minutes' => 'nullable|integer|in:5,15,30,60',
             'auto_reply_keywords' => 'nullable|string|max:1000',
             'auto_reply_channels' => 'nullable|array|max:20',
             'auto_reply_channels.*' => 'string|max:160',
@@ -221,6 +222,10 @@ class CompanyBufferController extends Controller
             if ($nowEnabled && (!$wasEnabled || empty($buf['auto_reply_enabled_at']))) {
                 $buf['auto_reply_enabled_at'] = Carbon::now()->subMinutes(15)->toIso8601String();
             }
+        }
+
+        if (array_key_exists('auto_reply_interval_minutes', $validated) && $validated['auto_reply_interval_minutes'] !== null) {
+            $buf['auto_reply_interval_minutes'] = (int) $validated['auto_reply_interval_minutes'];
         }
 
         if (array_key_exists('auto_reply_keywords', $validated)) {
@@ -678,7 +683,7 @@ class CompanyBufferController extends Controller
             return $resp;
         }
 
-        $res = $buffer->processAutoReplyComments($company, $ai);
+        $res = $buffer->processAutoReplyComments($company, $ai, false, true);
         $replied = (int) ($res['replied'] ?? 0);
         $checked = (int) ($res['checked'] ?? 0);
 

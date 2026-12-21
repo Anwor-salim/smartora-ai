@@ -332,6 +332,25 @@ GQL;
         }
 
         $created = $attempt['post'] ?? [];
+        $bufferStatus = strtolower((string) ($created['status'] ?? ''));
+        $bufferError = trim((string) ($created['error']['message'] ?? $created['error']['rawError'] ?? ''));
+
+        if ($bufferStatus === 'error' || $bufferError !== '') {
+            $errMsg = $bufferError !== ''
+                ? $bufferError
+                : 'رفضت المنصة نشر هذا المنشور داخل Buffer (status: error).';
+            Log::warning("Buffer post {$post->id} returned status=error for company {$company->id}: {$errMsg}");
+            $post->update([
+                'status' => SocialPost::STATUS_FAILED,
+                'buffer_post_id' => $created['id'] ?? $post->buffer_post_id,
+                'buffer_due_at' => $created['dueAt'] ?? $dueAtIso,
+                'error_message' => mb_substr($errMsg, 0, 1000),
+                'raw_response' => $created,
+            ]);
+
+            return $post->fresh();
+        }
+
         $newStatus = match ($mode) {
             'shareNow' => SocialPost::STATUS_PUBLISHED,
             'customScheduled' => SocialPost::STATUS_SCHEDULED,
@@ -595,6 +614,10 @@ mutation SmartoraCreatePost {
         id
         status
         dueAt
+        error {
+          message
+          rawError
+        }
       }
     }
     ... on MutationError {

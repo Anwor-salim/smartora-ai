@@ -250,5 +250,35 @@ class CompanyBufferPublishingTest extends TestCase
         $this->assertStringContainsString('p1.jpg', $capturedQueries[1]);
         $this->assertStringContainsString('p2.jpg', $capturedQueries[1]);
         $this->assertStringNotContainsString('isBrandOrganic', $capturedQueries[1]);
+
+        // 4. Buffer returning post.status=error must be saved as failed with real error message
+        Http::fake([
+            'https://api.buffer.com' => Http::response([
+                'data' => [
+                    'createPost' => [
+                        'post' => [
+                            'id' => 'buf_tt_err',
+                            'status' => 'error',
+                            'dueAt' => '2026-12-21T14:47:06.815Z',
+                            'error' => [
+                                'message' => 'TikTok is currently experiencing issues with publishing photo posts',
+                                'rawError' => 'Failed to post tiktok photos',
+                            ],
+                        ],
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/posts', [
+                'channel_ids' => ['ch_tt'],
+                'text' => 'صورة تيك توك',
+                'media_urls' => ['https://smartora.orderssoft.com/api/public-media/social_posts/p1.jpg'],
+                'scheduling_mode' => 'shareNow',
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('posts.0.status', 'failed')
+            ->assertJsonPath('posts.0.error_message', 'TikTok is currently experiencing issues with publishing photo posts');
     }
 }

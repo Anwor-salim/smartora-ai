@@ -162,6 +162,28 @@
                 </span>
               </button>
             </div>
+
+            <!-- Instagram Post Type Selector (Feed / Carousel / Story / Reel) -->
+            <div v-if="hasSelectedInstagram" class="space-y-2 border-t border-gray-100 pt-3">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-extrabold text-slate-700">نوع النشر على إنستقرام</label>
+                <span class="text-[11px] text-slate-400">{{ instagramPostTypeHint }}</span>
+              </div>
+              <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <button
+                  v-for="pt in instagramPostTypes"
+                  :key="pt.key"
+                  type="button"
+                  class="rounded-xl border px-3 py-2.5 text-xs font-black transition"
+                  :class="composeForm.post_type === pt.key
+                    ? 'border-[#10B981] bg-emerald-50 text-emerald-800 shadow-2xs'
+                    : 'border-gray-200 bg-white text-slate-600 hover:border-gray-300'"
+                  @click="composeForm.post_type = pt.key"
+                >
+                  {{ pt.label }}
+                </button>
+              </div>
+            </div>
           </div>
 
           <!-- 2. Content & AI Caption -->
@@ -238,19 +260,22 @@
               class="w-full rounded-xl border border-gray-200 px-3.5 py-3 text-sm leading-relaxed text-[#181A1F] focus:border-[#10B981] focus:outline-none"
             ></textarea>
 
-            <!-- Media Images -->
+            <!-- Media Images / Videos -->
             <div class="space-y-2.5 border-t border-gray-100 pt-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <label class="text-xs font-extrabold text-slate-700">صور المنشور (اختياري)</label>
+                <label class="text-xs font-extrabold text-slate-700">
+                  {{ composeForm.post_type === 'reel' ? 'فيديو الريلز (MP4 / MOV)' : 'صور / فيديو المنشور' }}
+                </label>
                 <label
                   class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-black text-slate-700 transition hover:bg-slate-200"
                   :class="{ 'opacity-60 pointer-events-none': uploadingMedia }"
                 >
                   <ImagePlus class="h-4 w-4 text-emerald-600" />
-                  <span>{{ uploadingMedia ? 'جاري الرفع...' : 'رفع صورة من جهازك' }}</span>
+                  <span>{{ uploadingMedia ? 'جاري الرفع...' : 'رفع صورة أو فيديو' }}</span>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime"
+                    multiple
                     class="hidden"
                     @change="onUploadMedia"
                   />
@@ -263,11 +288,17 @@
                   :key="idx"
                   class="group relative h-20 w-20 overflow-hidden rounded-xl border border-gray-200 bg-slate-50"
                 >
-                  <img :src="url" alt="صورة المنشور" class="h-full w-full object-cover" />
+                  <div
+                    v-if="/\.(mp4|mov|webm)(\?.*)?$/i.test(url)"
+                    class="flex h-full w-full items-center justify-center bg-slate-900 text-[10px] font-black text-white"
+                  >
+                    VIDEO
+                  </div>
+                  <img v-else :src="url" alt="صورة المنشور" class="h-full w-full object-cover" />
                   <button
                     type="button"
                     class="absolute top-1 left-1 rounded-full bg-rose-600 p-1 text-white opacity-90 hover:bg-rose-700"
-                    title="إزالة الصورة"
+                    title="إزالة الملف"
                     @click="composeForm.media_urls.splice(idx, 1)"
                   >
                     <X class="h-3 w-3" />
@@ -416,6 +447,12 @@
                   <span class="text-xs font-black text-[#181A1F]">{{ p.channel_name }}</span>
                   <span class="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                     {{ serviceArabicName(p.channel_service) }}
+                  </span>
+                  <span
+                    v-if="p.channel_service === 'instagram' && p.post_type"
+                    class="rounded-md bg-pink-50 px-2 py-0.5 text-[10px] font-black text-pink-700"
+                  >
+                    {{ postTypeLabel(p.post_type) }}
                   </span>
                   <span v-if="p.catalog_item_name" class="rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                     منتج: {{ p.catalog_item_name }}
@@ -651,12 +688,40 @@ const connectForm = reactive({
 
 const composeForm = reactive({
   channel_ids: [] as string[],
+  post_type: 'post' as 'post' | 'carousel' | 'story' | 'reel',
   catalog_item_id: null as number | null,
   text: '',
   media_urls: [] as string[],
   scheduling_mode: 'addToQueue' as 'addToQueue' | 'shareNow' | 'customScheduled' | 'saveToDraft',
   scheduled_at: '',
 })
+
+const instagramPostTypes = [
+  { key: 'post' as const, label: 'بوست صورة' },
+  { key: 'carousel' as const, label: 'ألبوم صور' },
+  { key: 'story' as const, label: 'ستوري (Story)' },
+  { key: 'reel' as const, label: 'ريلز (Reel)' },
+]
+
+const hasSelectedInstagram = computed(() =>
+  (buffer.value.channels || []).some(
+    (c: any) => composeForm.channel_ids.includes(c.id) && String(c.service || '').toLowerCase() === 'instagram'
+  )
+)
+
+const instagramPostTypeHint = computed(() => ({
+  post: 'صورة واحدة في الخلاصة (Feed)',
+  carousel: 'أرفق صورتين أو أكثر للنشر كألبوم',
+  story: 'يظهر في الستوري لمدة 24 ساعة',
+  reel: 'أرفق فيديو MP4/MOV للنشر كريلز',
+}[composeForm.post_type] || ''))
+
+const postTypeLabel = (pt: string) => ({
+  post: 'بوست صورة',
+  carousel: 'ألبوم صور',
+  story: 'ستوري (Story)',
+  reel: 'ريلز (Reel)',
+}[pt] || pt)
 
 const aiOptions = reactive({
   tone: 'engaging',
@@ -815,19 +880,21 @@ const addMediaUrl = () => {
 
 const onUploadMedia = async (e: Event) => {
   const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
+  const selectedFiles = Array.from(input.files || [])
+  if (!selectedFiles.length) return
   uploadingMedia.value = true
   try {
-    const fd = new FormData()
-    fd.append('file', file)
-    const res = await request<any>('/company/buffer/upload-media', { method: 'POST', body: fd })
-    if (res.url) {
-      composeForm.media_urls.push(res.url)
-      toast.success('تم رفع الصورة وإرفاقها بالمنشور')
+    for (const file of selectedFiles) {
+      const fd = new FormData()
+      fd.append('file', file)
+      const res = await request<any>('/company/buffer/upload-media', { method: 'POST', body: fd })
+      if (res.url) {
+        composeForm.media_urls.push(res.url)
+      }
     }
+    toast.success(selectedFiles.length > 1 ? `تم رفع ${selectedFiles.length} ملفات بنجاح` : 'تم رفع الملف وإرفاقه بالمنشور')
   } catch (err: any) {
-    toast.error('تعذر رفع الصورة', extractErrorMessage(err))
+    toast.error('تعذر رفع الملف', extractErrorMessage(err))
   } finally {
     uploadingMedia.value = false
     input.value = ''
@@ -866,6 +933,7 @@ const submitPost = async () => {
       method: 'POST',
       body: {
         channel_ids: composeForm.channel_ids,
+        post_type: composeForm.post_type,
         catalog_item_id: composeForm.catalog_item_id,
         text: composeForm.text,
         media_urls: composeForm.media_urls,

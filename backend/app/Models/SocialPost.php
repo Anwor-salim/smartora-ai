@@ -25,8 +25,10 @@ class SocialPost extends Model
         'channel_id',
         'channel_name',
         'channel_service',
+        'post_type',
         'text',
         'media_urls',
+        'metadata',
         'scheduling_mode',
         'scheduled_at',
         'status',
@@ -39,6 +41,7 @@ class SocialPost extends Model
 
     protected $casts = [
         'media_urls' => 'array',
+        'metadata' => 'array',
         'raw_response' => 'array',
         'scheduled_at' => 'datetime',
         'published_at' => 'datetime',

@@ -279,12 +279,42 @@ GQL;
             $dueAtIso = $post->scheduled_at->copy()->utc()->toIso8601String();
         }
 
-        // Attempt 1: send with assets.images if media is present
-        $attempt = $this->executeCreatePost($apiKey, $post->channel_id, $post->text, $graphqlMode, $saveToDraft, $dueAtIso, $mediaUrls, 'images_object');
+        $postType = strtolower((string) ($post->post_type ?: 'post'));
+        $service = strtolower((string) ($post->channel_service ?: ''));
+
+        // For single feed post or story, keep primary media item; carousel keeps up to 10
+        if (in_array($postType, ['post', 'story', 'reel'], true) && count($mediaUrls) > 1) {
+            $mediaUrls = [$mediaUrls[0]];
+        }
+
+        // Attempt 1: send with assets.images/videos object + channel metadata
+        $attempt = $this->executeCreatePost(
+            $apiKey,
+            $post->channel_id,
+            $post->text,
+            $graphqlMode,
+            $saveToDraft,
+            $dueAtIso,
+            $mediaUrls,
+            'images_object',
+            $service,
+            $postType
+        );
 
         // Fallback shape if Buffer schema expects array-style assets
         if (!$attempt['ok'] && !empty($mediaUrls) && str_contains(strtolower($attempt['message']), 'asset')) {
-            $attempt = $this->executeCreatePost($apiKey, $post->channel_id, $post->text, $graphqlMode, $saveToDraft, $dueAtIso, $mediaUrls, 'assets_list');
+            $attempt = $this->executeCreatePost(
+                $apiKey,
+                $post->channel_id,
+                $post->text,
+                $graphqlMode,
+                $saveToDraft,
+                $dueAtIso,
+                $mediaUrls,
+                'assets_list',
+                $service,
+                $postType
+            );
         }
 
         if (!$attempt['ok']) {
@@ -456,7 +486,9 @@ GQL;
         bool $saveToDraft,
         ?string $dueAtIso,
         array $mediaUrls,
-        string $assetShape
+        string $assetShape,
+        string $channelService = '',
+        string $postType = 'post'
     ): array {
         $fields = [
             'text: ' . json_encode($text, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
@@ -473,19 +505,54 @@ GQL;
             $fields[] = 'dueAt: ' . json_encode($dueAtIso, JSON_UNESCAPED_SLASHES);
         }
 
+        if ($channelService === 'instagram') {
+            $igType = match ($postType) {
+                'story' => 'story',
+                'reel' => 'reel',
+                default => 'post',
+            };
+            $igMetaParts = ["type: {$igType}"];
+            if ($igType === 'reel') {
+                $igMetaParts[] = 'shouldShareToFeed: true';
+            }
+            $fields[] = 'metadata: { instagram: { ' . implode(', ', $igMetaParts) . ' } }';
+        }
+
         if (!empty($mediaUrls)) {
+            $videoUrls = [];
+            $imageUrls = [];
+            foreach (array_slice($mediaUrls, 0, 10) as $u) {
+                if (preg_match('/\.(mp4|mov|webm)(\?.*)?$/i', $u) === 1 || $postType === 'reel') {
+                    $videoUrls[] = $u;
+                } else {
+                    $imageUrls[] = $u;
+                }
+            }
+
             if ($assetShape === 'images_object') {
-                $imgs = array_map(
-                    fn (string $u) => '{ url: ' . json_encode($u, JSON_UNESCAPED_SLASHES) . ' }',
-                    array_slice($mediaUrls, 0, 10)
-                );
-                $fields[] = 'assets: { images: [' . implode(', ', $imgs) . '] }';
+                $assetSections = [];
+                if (!empty($imageUrls)) {
+                    $imgs = array_map(fn (string $u) => '{ url: ' . json_encode($u, JSON_UNESCAPED_SLASHES) . ' }', $imageUrls);
+                    $assetSections[] = 'images: [' . implode(', ', $imgs) . ']';
+                }
+                if (!empty($videoUrls)) {
+                    $vids = array_map(fn (string $u) => '{ url: ' . json_encode($u, JSON_UNESCAPED_SLASHES) . ' }', $videoUrls);
+                    $assetSections[] = 'videos: [' . implode(', ', $vids) . ']';
+                }
+                if (!empty($assetSections)) {
+                    $fields[] = 'assets: { ' . implode(', ', $assetSections) . ' }';
+                }
             } else {
-                $imgs = array_map(
-                    fn (string $u) => '{ image: { url: ' . json_encode($u, JSON_UNESCAPED_SLASHES) . ' } }',
-                    array_slice($mediaUrls, 0, 10)
-                );
-                $fields[] = 'assets: [' . implode(', ', $imgs) . ']';
+                $items = [];
+                foreach ($imageUrls as $u) {
+                    $items[] = '{ image: { url: ' . json_encode($u, JSON_UNESCAPED_SLASHES) . ' } }';
+                }
+                foreach ($videoUrls as $u) {
+                    $items[] = '{ video: { url: ' . json_encode($u, JSON_UNESCAPED_SLASHES) . ' } }';
+                }
+                if (!empty($items)) {
+                    $fields[] = 'assets: [' . implode(', ', $items) . ']';
+                }
             }
         }
 

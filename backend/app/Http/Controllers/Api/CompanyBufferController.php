@@ -57,6 +57,7 @@ class CompanyBufferController extends Controller
             'channel_id' => $p->channel_id,
             'channel_name' => $p->channel_name,
             'channel_service' => $p->channel_service,
+            'post_type' => $p->post_type ?: 'post',
             'text' => $p->text,
             'media_urls' => $p->media_urls ?? [],
             'scheduling_mode' => $p->scheduling_mode,
@@ -283,7 +284,7 @@ class CompanyBufferController extends Controller
         }
 
         $request->validate([
-            'file' => 'required|file|mimes:jpg,jpeg,png,webp|max:10240',
+            'file' => 'required|file|mimes:jpg,jpeg,png,webp,mp4,mov|max:30720',
         ]);
 
         $file = $request->file('file');
@@ -322,6 +323,7 @@ class CompanyBufferController extends Controller
         $validated = $request->validate([
             'channel_ids' => 'required|array|min:1|max:20',
             'channel_ids.*' => 'required|string|max:160',
+            'post_type' => 'nullable|in:post,carousel,story,reel',
             'text' => 'required|string|min:1|max:5000',
             'media_urls' => 'nullable|array|max:10',
             'media_urls.*' => 'nullable|string|max:1000',
@@ -329,6 +331,8 @@ class CompanyBufferController extends Controller
             'scheduling_mode' => 'required|in:shareNow,addToQueue,customScheduled,saveToDraft',
             'scheduled_at' => 'nullable|date',
         ]);
+
+        $postType = (string) ($validated['post_type'] ?? 'post');
 
         if ($validated['scheduling_mode'] === 'customScheduled' && empty($validated['scheduled_at'])) {
             return response()->json([
@@ -348,10 +352,30 @@ class CompanyBufferController extends Controller
         ));
 
         $cachedChannels = collect($company->settings['buffer']['channels'] ?? [])->keyBy('id');
+        $channelIds = array_values(array_unique($validated['channel_ids']));
+
+        $hasInstagram = collect($channelIds)->contains(function ($cid) use ($cachedChannels) {
+            $meta = $cachedChannels->get($cid);
+
+            return strtolower((string) ($meta['service'] ?? '')) === 'instagram';
+        });
+
+        if ($hasInstagram) {
+            if ($postType === 'carousel' && count($mediaUrls) < 2) {
+                return response()->json([
+                    'message' => 'نشر «ألبوم صور» على إنستقرام يتطلب إرفاق صورتين على الأقل.',
+                ], 422);
+            }
+            if (in_array($postType, ['story', 'reel'], true) && empty($mediaUrls)) {
+                return response()->json([
+                    'message' => 'النشر كـ «ستوري» أو «ريلز» على إنستقرام يتطلب إرفاق صورة أو فيديو.',
+                ], 422);
+            }
+        }
+
         $scheduledAt = !empty($validated['scheduled_at']) ? Carbon::parse($validated['scheduled_at']) : null;
 
         $createdPosts = [];
-        $channelIds = array_values(array_unique($validated['channel_ids']));
 
         foreach ($channelIds as $channelId) {
             $meta = $cachedChannels->get($channelId);
@@ -364,6 +388,7 @@ class CompanyBufferController extends Controller
                 'channel_id' => $channelId,
                 'channel_name' => $meta['name'] ?? $channelId,
                 'channel_service' => $meta['service'] ?? 'social',
+                'post_type' => $postType,
                 'text' => trim($validated['text']),
                 'media_urls' => $mediaUrls,
                 'scheduling_mode' => $validated['scheduling_mode'],

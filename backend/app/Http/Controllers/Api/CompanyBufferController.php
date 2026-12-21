@@ -7,6 +7,7 @@ use App\Jobs\PublishBufferPostJob;
 use App\Models\CatalogItem;
 use App\Models\Company;
 use App\Models\SocialPost;
+use App\Services\AiChatService;
 use App\Services\BufferPublishingService;
 use App\Support\FeatureCatalog;
 use Carbon\Carbon;
@@ -196,17 +197,49 @@ class CompanyBufferController extends Controller
         }
 
         $validated = $request->validate([
-            'auto_include_store_url' => 'required|boolean',
+            'auto_include_store_url' => 'nullable|boolean',
+            'auto_reply_comments' => 'nullable|boolean',
+            'auto_reply_keywords' => 'nullable|string|max:1000',
+            'auto_reply_channels' => 'nullable|array|max:20',
+            'auto_reply_channels.*' => 'string|max:160',
+            'auto_reply_n8n_webhook_url' => 'nullable|url|max:500',
         ]);
 
         $settings = is_array($company->settings) ? $company->settings : [];
         $buf = is_array($settings['buffer'] ?? null) ? $settings['buffer'] : [];
-        $buf['auto_include_store_url'] = (bool) $validated['auto_include_store_url'];
+
+        if (array_key_exists('auto_include_store_url', $validated) && $validated['auto_include_store_url'] !== null) {
+            $buf['auto_include_store_url'] = (bool) $validated['auto_include_store_url'];
+        }
+
+        if (array_key_exists('auto_reply_comments', $validated) && $validated['auto_reply_comments'] !== null) {
+            $wasEnabled = (bool) ($buf['auto_reply_comments'] ?? false);
+            $nowEnabled = (bool) $validated['auto_reply_comments'];
+            $buf['auto_reply_comments'] = $nowEnabled;
+
+            // On fresh enable, start from 15 minutes ago so recent test comments get answered while old history is skipped
+            if ($nowEnabled && (!$wasEnabled || empty($buf['auto_reply_enabled_at']))) {
+                $buf['auto_reply_enabled_at'] = Carbon::now()->subMinutes(15)->toIso8601String();
+            }
+        }
+
+        if (array_key_exists('auto_reply_keywords', $validated)) {
+            $buf['auto_reply_keywords'] = trim((string) ($validated['auto_reply_keywords'] ?? ''));
+        }
+
+        if (array_key_exists('auto_reply_channels', $validated)) {
+            $buf['auto_reply_channels'] = array_values(array_unique(array_filter($validated['auto_reply_channels'] ?? [])));
+        }
+
+        if (array_key_exists('auto_reply_n8n_webhook_url', $validated)) {
+            $buf['auto_reply_n8n_webhook_url'] = trim((string) ($validated['auto_reply_n8n_webhook_url'] ?? ''));
+        }
+
         $settings['buffer'] = $buf;
         $company->update(['settings' => $settings]);
 
         return response()->json([
-            'message' => 'تم حفظ إعدادات النشر بنجاح',
+            'message' => 'تم حفظ إعدادات Buffer والرد الآلي بنجاح',
             'buffer' => $buffer->getSafeConfig($company->fresh()),
         ]);
     }
@@ -630,5 +663,36 @@ class CompanyBufferController extends Controller
         $res = $buffer->dismissComment($company, trim($validated['engagement_id']), (bool) ($validated['undismiss'] ?? false));
 
         return response()->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /**
+     * Trigger immediate AI auto-reply check on unreplied Buffer comments for this store.
+     */
+    public function runAutoReplyNow(Request $request, BufferPublishingService $buffer, AiChatService $ai): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureBufferAccess($company)) {
+            return $resp;
+        }
+
+        $res = $buffer->processAutoReplyComments($company, $ai);
+        $replied = (int) ($res['replied'] ?? 0);
+        $checked = (int) ($res['checked'] ?? 0);
+
+        $msg = !$res['ok']
+            ? ($res['message'] ?? 'تعذر تشغيل الرد الآلي')
+            : ($replied > 0
+                ? "تم الرد تلقائياً بالذكاء الاصطناعي على {$replied} تعليق جديد بنجاح"
+                : "تم فحص {$checked} تعليق ولا توجد تعليقات جديدة مطابقة للرد حالياً");
+
+        return response()->json([
+            'ok' => $res['ok'],
+            'message' => $msg,
+            'result' => $res,
+            'buffer' => $buffer->getSafeConfig($company->fresh()),
+        ], $res['ok'] ? 200 : 422);
     }
 }

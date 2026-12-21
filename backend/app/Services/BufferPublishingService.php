@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\BufferCommentLog;
 use App\Models\CatalogItem;
 use App\Models\Company;
 use App\Models\SocialPost;
@@ -35,6 +36,13 @@ class BufferPublishingService
             'organizations' => $cfg['organizations'] ?? [],
             'channels' => $cfg['channels'] ?? [],
             'auto_include_store_url' => (bool) ($cfg['auto_include_store_url'] ?? true),
+            'auto_reply_comments' => (bool) ($cfg['auto_reply_comments'] ?? false),
+            'auto_reply_keywords' => (string) ($cfg['auto_reply_keywords'] ?? ''),
+            'auto_reply_channels' => is_array($cfg['auto_reply_channels'] ?? null) ? $cfg['auto_reply_channels'] : [],
+            'auto_reply_n8n_webhook_url' => (string) ($cfg['auto_reply_n8n_webhook_url'] ?? ''),
+            'auto_reply_enabled_at' => $cfg['auto_reply_enabled_at'] ?? null,
+            'auto_reply_last_run_at' => $cfg['auto_reply_last_run_at'] ?? null,
+            'auto_reply_count' => (int) ($cfg['auto_reply_count'] ?? 0),
             'connected_at' => $cfg['connected_at'] ?? null,
             'last_synced_at' => $cfg['last_synced_at'] ?? null,
             'storefront_url' => $this->storefrontUrl($company),
@@ -694,6 +702,235 @@ GQL;
             'ok' => false,
             'message' => 'لم يرجع Buffer بيانات المنشور المنشأ.',
             'raw' => $result,
+        ];
+    }
+
+    /**
+     * Poll unreplied Buffer comments for a company and automatically reply via SmartOra AiChatService.
+     *
+     * @return array{ok: bool, checked: int, replied: int, skipped: int, failed: int, message?: string}
+     */
+    public function processAutoReplyComments(Company $company, AiChatService $ai, bool $ignoreCutoff = false): array
+    {
+        $cfg = is_array($company->settings['buffer'] ?? null) ? $company->settings['buffer'] : [];
+        if (empty($cfg['api_key_encrypted']) || empty($cfg['auto_reply_comments'])) {
+            return [
+                'ok' => false,
+                'checked' => 0,
+                'replied' => 0,
+                'skipped' => 0,
+                'failed' => 0,
+                'message' => 'الرد الآلي على تعليقات Buffer غير مفعّل لهذا المتجر.',
+            ];
+        }
+
+        if (!$company->isSubscriptionActive()) {
+            return [
+                'ok' => false,
+                'checked' => 0,
+                'replied' => 0,
+                'skipped' => 0,
+                'failed' => 0,
+                'message' => 'اشتراك المنشأة غير نشط.',
+            ];
+        }
+
+        $inbox = $this->fetchCommentsInbox($company, ['status' => 'unreplied']);
+        if (!$inbox['ok']) {
+            return [
+                'ok' => false,
+                'checked' => 0,
+                'replied' => 0,
+                'skipped' => 0,
+                'failed' => 0,
+                'message' => $inbox['message'] ?? 'تعذر جلب التعليقات من Buffer.',
+            ];
+        }
+
+        $unreplied = is_array($inbox['comments'] ?? null) ? $inbox['comments'] : [];
+        $allowedChannels = is_array($cfg['auto_reply_channels'] ?? null) ? array_filter($cfg['auto_reply_channels']) : [];
+        $keywordsRaw = trim((string) ($cfg['auto_reply_keywords'] ?? ''));
+        $keywords = $keywordsRaw !== ''
+            ? array_values(array_filter(array_map(fn ($k) => mb_strtolower(trim($k)), preg_split('/[,،\n]+/u', $keywordsRaw) ?: [])))
+            : [];
+        $enabledAt = !empty($cfg['auto_reply_enabled_at']) ? Carbon::parse($cfg['auto_reply_enabled_at']) : null;
+        $n8nWebhook = trim((string) ($cfg['auto_reply_n8n_webhook_url'] ?? ''));
+
+        $checked = 0;
+        $replied = 0;
+        $skipped = 0;
+        $failed = 0;
+
+        // Process oldest unreplied first (chronological order)
+        $ordered = array_reverse($unreplied);
+
+        foreach ($ordered as $c) {
+            $checked++;
+            $engagementId = (string) ($c['id'] ?? '');
+            $commentText = trim((string) ($c['text'] ?? ''));
+
+            if ($engagementId === '' || $commentText === '' || !empty($c['is_own'])) {
+                $skipped++;
+                continue;
+            }
+
+            // Deduplication guard: never process the same Buffer engagement twice
+            if (BufferCommentLog::where('company_id', $company->id)->where('engagement_id', $engagementId)->exists()) {
+                $skipped++;
+                continue;
+            }
+
+            // Skip historical comments published before auto-reply was enabled
+            if (!$ignoreCutoff && $enabledAt && !empty($c['published_at'])) {
+                try {
+                    if (Carbon::parse($c['published_at'])->lt($enabledAt)) {
+                        $skipped++;
+                        continue;
+                    }
+                } catch (Throwable) {
+                }
+            }
+
+            // Optional channel filter
+            if (!empty($allowedChannels) && !in_array((string) ($c['channel_id'] ?? ''), $allowedChannels, true)) {
+                $skipped++;
+                continue;
+            }
+
+            // Optional keywords filter
+            if (!empty($keywords)) {
+                $lower = mb_strtolower($commentText);
+                $matched = false;
+                foreach ($keywords as $kw) {
+                    if ($kw !== '' && mb_strpos($lower, $kw) !== false) {
+                        $matched = true;
+                        break;
+                    }
+                }
+                if (!$matched) {
+                    $skipped++;
+                    continue;
+                }
+            }
+
+            $service = strtolower((string) ($c['channel_service'] ?? 'instagram'));
+            $username = ltrim((string) ($c['author_username'] ?? ''), '@');
+            $authorName = trim((string) ($c['author_name'] ?? ''));
+            $customerKey = "buf_{$service}:" . ($username !== '' ? $username : $engagementId);
+            $senderLabel = $username !== '' ? "@{$username}" : ($authorName !== '' ? $authorName : null);
+
+            $channelContext = [
+                'source' => 'buffer_comment',
+                'catalog_item_id' => $c['catalog_item_id'] ?? null,
+                'buffer_post_id' => $c['post_id'] ?? null,
+                'buffer_post_text' => $c['post_text'] ?? null,
+            ];
+
+            try {
+                $aiResult = $ai->handleCustomerMessage(
+                    $company,
+                    $customerKey,
+                    $commentText,
+                    in_array($service, ['instagram', 'tiktok', 'facebook', 'messenger'], true) ? $service : 'instagram',
+                    $senderLabel,
+                    null,
+                    $channelContext
+                );
+
+                $replyText = trim((string) ($aiResult['reply'] ?? ''));
+                if (($aiResult['status'] ?? '') === 'paused' || $replyText === '') {
+                    BufferCommentLog::create([
+                        'company_id' => $company->id,
+                        'engagement_id' => $engagementId,
+                        'channel_id' => (string) ($c['channel_id'] ?? ''),
+                        'channel_service' => $service,
+                        'post_id' => $c['post_id'] ?? null,
+                        'author_username' => $username ?: $authorName,
+                        'comment_text' => $commentText,
+                        'status' => BufferCommentLog::STATUS_SKIPPED,
+                        'conversation_id' => $aiResult['conversation_id'] ?? null,
+                    ]);
+                    $skipped++;
+                    continue;
+                }
+
+                // Clean Markdown bold formatting for social comments
+                $cleanReply = str_replace('**', '', $replyText);
+                $cleanReply = mb_substr(trim($cleanReply), 0, 1500);
+
+                $sendRes = $this->replyToComment($company, $engagementId, $cleanReply);
+
+                if ($sendRes['ok']) {
+                    BufferCommentLog::create([
+                        'company_id' => $company->id,
+                        'engagement_id' => $engagementId,
+                        'channel_id' => (string) ($c['channel_id'] ?? ''),
+                        'channel_service' => $service,
+                        'post_id' => $c['post_id'] ?? null,
+                        'author_username' => $username ?: $authorName,
+                        'comment_text' => $commentText,
+                        'reply_text' => $cleanReply,
+                        'status' => BufferCommentLog::STATUS_REPLIED,
+                        'conversation_id' => $aiResult['conversation_id'] ?? null,
+                        'replied_at' => Carbon::now(),
+                    ]);
+                    $replied++;
+
+                    // Optional n8n webhook forward (best-effort)
+                    if ($n8nWebhook !== '' && filter_var($n8nWebhook, FILTER_VALIDATE_URL)) {
+                        try {
+                            Http::timeout(5)->post($n8nWebhook, [
+                                'event' => 'buffer_comment_replied',
+                                'company_id' => $company->id,
+                                'company_name' => $company->name,
+                                'channel_service' => $service,
+                                'channel_name' => $c['channel_name'] ?? '',
+                                'engagement_id' => $engagementId,
+                                'author' => $senderLabel,
+                                'comment' => $commentText,
+                                'reply' => $cleanReply,
+                                'conversation_id' => $aiResult['conversation_id'] ?? null,
+                            ]);
+                        } catch (Throwable $we) {
+                            Log::warning("Buffer n8n webhook notify failed for company {$company->id}: " . $we->getMessage());
+                        }
+                    }
+                } else {
+                    BufferCommentLog::create([
+                        'company_id' => $company->id,
+                        'engagement_id' => $engagementId,
+                        'channel_id' => (string) ($c['channel_id'] ?? ''),
+                        'channel_service' => $service,
+                        'post_id' => $c['post_id'] ?? null,
+                        'author_username' => $username ?: $authorName,
+                        'comment_text' => $commentText,
+                        'reply_text' => $cleanReply,
+                        'status' => BufferCommentLog::STATUS_FAILED,
+                        'error_message' => mb_substr((string) ($sendRes['message'] ?? 'فشل الإرسال'), 0, 500),
+                        'conversation_id' => $aiResult['conversation_id'] ?? null,
+                    ]);
+                    $failed++;
+                }
+            } catch (Throwable $e) {
+                Log::warning("Buffer auto-reply exception for company {$company->id}, comment {$engagementId}: " . $e->getMessage());
+                $failed++;
+            }
+        }
+
+        // Persist last run timestamp and total counter
+        $freshSettings = is_array($company->fresh()->settings) ? $company->fresh()->settings : [];
+        $freshBuf = is_array($freshSettings['buffer'] ?? null) ? $freshSettings['buffer'] : [];
+        $freshBuf['auto_reply_last_run_at'] = Carbon::now()->format('Y-m-d H:i:s');
+        $freshBuf['auto_reply_count'] = (int) ($freshBuf['auto_reply_count'] ?? 0) + $replied;
+        $freshSettings['buffer'] = $freshBuf;
+        $company->update(['settings' => $freshSettings]);
+
+        return [
+            'ok' => true,
+            'checked' => $checked,
+            'replied' => $replied,
+            'skipped' => $skipped,
+            'failed' => $failed,
         ];
     }
 

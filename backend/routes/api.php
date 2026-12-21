@@ -290,6 +290,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/comments/ai-reply', [CompanyBufferController::class, 'suggestCommentReply']);
             Route::post('/comments/reply', [CompanyBufferController::class, 'replyComment']);
             Route::post('/comments/dismiss', [CompanyBufferController::class, 'dismissComment']);
+            Route::post('/comments/run-auto-reply', [CompanyBufferController::class, 'runAutoReplyNow']);
         });
 
         Route::prefix('channels')->group(function () {

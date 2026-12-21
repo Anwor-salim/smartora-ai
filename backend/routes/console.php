@@ -11,4 +11,5 @@ Artisan::command('inspire', function () {
 Schedule::command('appointments:sync-sheets')->everyMinute()->withoutOverlapping(5);
 Schedule::command('smartora:send-reminders')->everyFiveMinutes()->withoutOverlapping(5);
 Schedule::command('smartora:publish-instagram-posts')->everyMinute()->withoutOverlapping(5);
+Schedule::command('smartora:buffer-auto-reply-comments')->everyMinute()->withoutOverlapping(3);
 Schedule::command('smartora:sync-instagram-insights')->hourly()->withoutOverlapping();

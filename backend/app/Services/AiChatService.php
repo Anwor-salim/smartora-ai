@@ -50,6 +50,8 @@ class AiChatService
         $isNewCustomer = false;
         $defaultCustomerName = $customerName ?: match ($channel) {
             'instagram' => 'عميل انستقرام',
+            'tiktok' => 'عميل تيك توك',
+            'facebook' => 'عميل فيسبوك',
             'messenger' => 'عميل ماسنجر',
             default => 'عميل واتساب (' . substr($customerPhone, -4) . ')',
         };
@@ -85,6 +87,8 @@ class AiChatService
             $isNewCustomer = true;
             $channelLabel = match ($channel) {
                 'instagram' => 'انستقرام',
+                'tiktok' => 'تيك توك',
+                'facebook' => 'فيسبوك',
                 'messenger' => 'ماسنجر فيسبوك',
                 default => 'واتساب',
             };
@@ -162,6 +166,8 @@ class AiChatService
         if ($this->detectHumanHandoffRequest($incomingMessage)) {
             $channelLabel = match ($channel) {
                 'instagram' => 'انستقرام',
+                'tiktok' => 'تيك توك',
+                'facebook' => 'فيسبوك',
                 'messenger' => 'ماسنجر فيسبوك',
                 default => 'واتساب',
             };
@@ -276,8 +282,10 @@ class AiChatService
             }
         }
 
-        // 4c. Orders Coordinator (when orders module is enabled for company)
-        if ($company->hasModule('orders')) {
+        $isPublicBufferComment = ($channelContext['source'] ?? '') === 'buffer_comment';
+
+        // 4c. Orders Coordinator (when orders module is enabled for company; skipped on public social comments to protect PII)
+        if (!$isPublicBufferComment && $company->hasModule('orders')) {
             $orderResult = $this->handleOrderFlowIfActive($company, $conversation, $incomingMessage, $channel, $channelContext);
             if ($orderResult !== null) {
                 return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $orderResult, $channel, 'orders_engine', $isNewCustomer);
@@ -285,7 +293,7 @@ class AiChatService
         }
 
         // 4d. Complaints & Support Tickets Coordinator (when complaints module is enabled)
-        if ($company->hasModule('complaints')) {
+        if (!$isPublicBufferComment && $company->hasModule('complaints')) {
             $complaintResult = $this->handleComplaintFlowIfActive($company, $conversation, $incomingMessage, $channel);
             if ($complaintResult !== null) {
                 return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $complaintResult, $channel, 'complaints_engine', $isNewCustomer);
@@ -293,7 +301,7 @@ class AiChatService
         }
 
         // 4e. Leads / Sales Quotes Coordinator (when leads module is enabled)
-        if ($company->hasModule('leads')) {
+        if (!$isPublicBufferComment && $company->hasModule('leads')) {
             $leadResult = $this->handleLeadFlowIfActive($company, $conversation, $incomingMessage, $channel);
             if ($leadResult !== null) {
                 return $this->persistModuleFlowReply($company, $conversation, $incomingMessage, $leadResult, $channel, 'leads_engine', $isNewCustomer);
@@ -311,6 +319,23 @@ class AiChatService
 
         // 6. Assemble Dynamic Knowledge Context
         $knowledgeContext = $this->buildKnowledgeContext($company, $incomingMessage, $conversation, $history);
+
+        if ($isPublicBufferComment) {
+            $baseAppUrl = rtrim((string) config('app.url', 'https://smartora.orderssoft.com'), '/');
+            $storeUrl = !empty($company->slug) ? "{$baseAppUrl}/store/{$company->slug}" : null;
+            $cleanWa = preg_replace('/\D+/', '', (string) ($company->whatsapp_number ?? ''));
+            $waUrl = strlen($cleanWa) >= 8 ? "https://wa.me/{$cleanWa}" : null;
+            $postSnippet = trim((string) ($channelContext['buffer_post_text'] ?? ''));
+
+            $knowledgeContext .= "\n\n[تعليمات القناة — تعليق عام عبر Buffer]\n"
+                . "- هذا تعليق عام على منصة التواصل الاجتماعي يراه الجميع.\n"
+                . "- اجعل ردك ودوداً ومختصراً وواضحاً (2 إلى 4 أسطر فقط) وبدون رموز تنسيق **.\n"
+                . "- أجب بدقة من قاعدة المعرفة وكتالوج المنتجات (بما في ذلك الأسعار والتفاصيل).\n"
+                . "- لا تطلب أبداً رقم الجوال أو العنوان الشخصي في التعليق العام حفاظاً على خصوصية العميل.\n"
+                . ($postSnippet !== '' ? "- نص المنشور الذي علّق عليه العميل: \"{$postSnippet}\"\n" : '')
+                . ($storeUrl ? "- إن رغب العميل بالطلب أو الاستفسار أكثر، ادعه للطلب المباشر عبر رابط المتجر: {$storeUrl}\n" : '')
+                . ($waUrl ? "- أو التواصل عبر واتساب المتجر: {$waUrl}\n" : '');
+        }
 
         // 7. Generate Context-Aware AI Response
         $generated = $this->generateResponse(
@@ -3019,7 +3044,7 @@ class AiChatService
 
         // 4. Linked Post Comment, Story Reply, Share, or follow-up inquiry referencing active catalog item
         $activeItemId = $channelContext['catalog_item_id'] ?? $contextData['active_catalog_item_id'] ?? null;
-        $isDirectSource = in_array(($channelContext['source'] ?? ''), ['instagram_comment', 'instagram_story_reply', 'instagram_share'], true);
+        $isDirectSource = in_array(($channelContext['source'] ?? ''), ['instagram_comment', 'instagram_story_reply', 'instagram_share', 'buffer_comment'], true);
         $isPriceOrStockQuery = (bool) preg_match('/(بكم|كم\s*(?:ال)?سعر|السعر|سعر|تفاصيل|متوفر|باقي|كم\s*باقي|الوان|ألوان|مقاس|مقاسات|عرض|معلومات|هذا\s*المنتج|هذا\s*الصنف)/u', $normMsg);
 
         if ($activeItemId && ($isDirectSource || ($isPriceOrStockQuery && !$this->isOrderTriggerMessage($normMsg)))) {

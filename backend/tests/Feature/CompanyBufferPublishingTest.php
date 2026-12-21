@@ -405,4 +405,120 @@ class CompanyBufferPublishingTest extends TestCase
             ->assertJsonPath('ok', true)
             ->assertJsonPath('engagement.status', 'dismissed');
     }
+
+    public function test_buffer_auto_reply_engine_replies_once_via_ai_and_skips_old_comments(): void
+    {
+        [$company, $user] = $this->createCompanyAndUser('store', ['catalog', 'orders']);
+
+        CatalogItem::create([
+            'company_id' => $company->id,
+            'name' => 'كوب سيراميك يدوي',
+            'category' => 'أكواب',
+            'price' => 45,
+            'currency' => 'ر.س',
+            'is_available' => true,
+        ]);
+
+        $company->update([
+            'settings' => [
+                'buffer' => [
+                    'connected' => true,
+                    'api_key_encrypted' => \Illuminate\Support\Facades\Crypt::encryptString('buf_auto_secret_123456'),
+                    'organizations' => [['id' => 'org_1', 'name' => 'Store Org']],
+                    'channels' => [
+                        ['id' => 'ch_ig', 'name' => 'store_ig', 'service' => 'instagram', 'organization_id' => 'org_1'],
+                    ],
+                ],
+            ],
+        ]);
+
+        // 1. Enable auto-reply via settings endpoint
+        $this->actingAs($user)
+            ->putJson('/api/company/buffer/settings', [
+                'auto_reply_comments' => true,
+                'auto_reply_keywords' => '',
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('buffer.auto_reply_comments', true);
+
+        $repliedIds = [];
+        Http::fake([
+            'https://api.buffer.com' => function ($request) use (&$repliedIds) {
+                $q = (string) ($request->data()['query'] ?? '');
+                if (str_contains($q, 'SmartoraCommentsInbox')) {
+                    return Http::response([
+                        'data' => [
+                            'engagementInboxByChannelIds' => [
+                                'edges' => [
+                                    [
+                                        'node' => [
+                                            'id' => 'eng_new',
+                                            'channelId' => 'ch_ig',
+                                            'postId' => 'p_1',
+                                            'text' => 'بكم سعر كوب سيراميك يدوي؟',
+                                            'status' => 'unreplied',
+                                            'serviceType' => 'instagram',
+                                            'publishedAt' => Carbon::now()->subMinute()->toIso8601String(),
+                                            'isDeleted' => false,
+                                            'isHidden' => false,
+                                            'isOwnEngagement' => false,
+                                            'author' => ['name' => 'أحمد', 'username' => 'ahmed99', 'avatar' => ''],
+                                        ],
+                                    ],
+                                    [
+                                        'node' => [
+                                            'id' => 'eng_old',
+                                            'channelId' => 'ch_ig',
+                                            'postId' => 'p_1',
+                                            'text' => 'تعليق قديم جداً',
+                                            'status' => 'unreplied',
+                                            'serviceType' => 'instagram',
+                                            'publishedAt' => Carbon::now()->subDays(10)->toIso8601String(),
+                                            'isDeleted' => false,
+                                            'isHidden' => false,
+                                            'isOwnEngagement' => false,
+                                            'author' => ['name' => 'قديم', 'username' => 'old_user', 'avatar' => ''],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ], 200);
+                }
+                if (str_contains($q, 'SmartoraReplyToComment')) {
+                    if (preg_match('/engagementId:\s*"([^"]+)"/', $q, $m)) {
+                        $repliedIds[] = $m[1];
+                    }
+
+                    return Http::response([
+                        'data' => [
+                            'replyToEngagement' => [
+                                'engagement' => ['id' => 'eng_new', 'status' => 'replied', 'repliedAt' => Carbon::now()->toIso8601String()],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                return Http::response(['data' => []], 200);
+            },
+        ]);
+
+        // 2. First run replies ONLY to eng_new (skips eng_old)
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/comments/run-auto-reply')
+            ->assertStatus(200)
+            ->assertJsonPath('result.replied', 1)
+            ->assertJsonPath('result.skipped', 1);
+
+        $this->assertSame(['eng_new'], $repliedIds);
+        $this->assertEquals(1, \App\Models\BufferCommentLog::where('company_id', $company->id)->where('status', 'replied')->count());
+
+        // 3. Second run must NOT duplicate reply to eng_new
+        $this->actingAs($user)
+            ->postJson('/api/company/buffer/comments/run-auto-reply')
+            ->assertStatus(200)
+            ->assertJsonPath('result.replied', 0);
+
+        $this->assertCount(1, $repliedIds);
+    }
 }

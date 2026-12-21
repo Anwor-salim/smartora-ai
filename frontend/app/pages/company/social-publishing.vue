@@ -638,6 +638,98 @@
       </div>
 
       <template v-else>
+        <!-- Auto-Reply AI Engine Control Card -->
+        <div class="rounded-2xl border border-emerald-200 bg-gradient-to-l from-emerald-50/80 via-white to-white p-5 space-y-4">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <Bot class="h-5 w-5 text-emerald-600" />
+                <h2 class="text-sm font-black text-[#181A1F]">الرد الآلي التلقائي بالذكاء الاصطناعي على تعليقات Buffer</h2>
+                <span
+                  class="rounded-full px-2.5 py-0.5 text-[10px] font-black"
+                  :class="autoReplyForm.auto_reply_comments ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'"
+                >
+                  {{ autoReplyForm.auto_reply_comments ? 'مفعّل · يعمل كل دقيقة' : 'متوقف' }}
+                </span>
+              </div>
+              <p class="text-xs leading-relaxed text-slate-600">
+                بديل ربط Meta المباشر: يفحص التعليقات الجديدة تلقائياً كل دقيقة، يحللها عبر الـ AI باستخدام <strong>قاعدة المعرفة والكتالوج والأسعار</strong>، ويرد مباشرة على العميل مع حفظ المحادثة في «محادثات العملاء».
+              </p>
+            </div>
+
+            <label class="inline-flex shrink-0 cursor-pointer items-center gap-2.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-black text-[#181A1F] shadow-2xs">
+              <input
+                v-model="autoReplyForm.auto_reply_comments"
+                type="checkbox"
+                class="h-4 w-4 accent-[#10B981]"
+              />
+              <span>{{ autoReplyForm.auto_reply_comments ? 'تفعيل الرد التلقائي' : 'تشغيل الرد التلقائي' }}</span>
+            </label>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-[11px] font-extrabold text-slate-600">
+                كلمات مفتاحية للتصفية (اختياري — اتركه فارغاً للرد على كل التعليقات)
+              </label>
+              <input
+                v-model="autoReplyForm.auto_reply_keywords"
+                type="text"
+                placeholder="مثال: السعر، بكم، تفاصيل، طلب (أو فارغ للكل)"
+                class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs focus:border-[#10B981] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label class="mb-1 block text-[11px] font-extrabold text-slate-600">
+                رابط Webhook لـ n8n (اختياري — لإرسال نسخة من التعليقات والردود لـ n8n)
+              </label>
+              <input
+                v-model="autoReplyForm.auto_reply_n8n_webhook_url"
+                type="url"
+                dir="ltr"
+                placeholder="https://n8n.../webhook/buffer-comments"
+                class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-mono focus:border-[#10B981] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-500">
+              <span v-if="buffer.auto_reply_count > 0" class="text-emerald-700">
+                إجمالي الردود التلقائية: {{ buffer.auto_reply_count }}
+              </span>
+              <span v-if="buffer.auto_reply_last_run_at">
+                آخر فحص: {{ buffer.auto_reply_last_run_at }}
+              </span>
+              <span>لا يرد على التعليقات القديمة قبل التفعيل، ولا يكرر الرد أبداً.</span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                :disabled="savingAutoReply"
+                class="inline-flex items-center gap-1.5 rounded-xl bg-[#10B981] px-4 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#059669] disabled:opacity-60"
+                @click="saveAutoReplySettings"
+              >
+                <Check class="h-3.5 w-3.5" />
+                <span>{{ savingAutoReply ? 'جاري الحفظ...' : 'حفظ إعدادات الرد التلقائي' }}</span>
+              </button>
+
+              <button
+                v-if="buffer.auto_reply_comments"
+                type="button"
+                :disabled="runningAutoReply"
+                class="inline-flex items-center gap-1.5 rounded-xl bg-[#1F2227] px-4 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#2A2E35] disabled:opacity-60"
+                @click="runAutoReplyNow"
+              >
+                <Sparkles class="h-3.5 w-3.5 text-emerald-400" :class="runningAutoReply ? 'animate-spin' : ''" />
+                <span>{{ runningAutoReply ? 'جاري الفحص والرد...' : 'تشغيل الفحص والرد الآن' }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- Filter Bar -->
         <div class="flex flex-col gap-3 rounded-2xl border border-gray-100 bg-white px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div class="flex items-center gap-5 overflow-x-auto text-xs font-bold sm:text-sm">
@@ -993,6 +1085,7 @@ import {
   Trash2,
   MessageSquare,
   ExternalLink,
+  Bot,
 } from 'lucide-vue-next'
 
 definePageMeta({
@@ -1016,6 +1109,14 @@ const retryingId = ref<number | null>(null)
 const aiReplyingCommentId = ref<string | null>(null)
 const sendingCommentReplyId = ref<string | null>(null)
 const dismissingCommentId = ref<string | null>(null)
+const savingAutoReply = ref(false)
+const runningAutoReply = ref(false)
+
+const autoReplyForm = reactive({
+  auto_reply_comments: false,
+  auto_reply_keywords: '',
+  auto_reply_n8n_webhook_url: '',
+})
 
 const buffer = ref<any>({
   connected: false,
@@ -1203,6 +1304,9 @@ const loadData = async (silent = false) => {
     catalogItems.value = res.catalog_items || []
     connectForm.auto_include_store_url = Boolean(buffer.value.auto_include_store_url ?? true)
     aiOptions.include_store_url = connectForm.auto_include_store_url
+    autoReplyForm.auto_reply_comments = Boolean(buffer.value.auto_reply_comments ?? false)
+    autoReplyForm.auto_reply_keywords = String(buffer.value.auto_reply_keywords ?? '')
+    autoReplyForm.auto_reply_n8n_webhook_url = String(buffer.value.auto_reply_n8n_webhook_url ?? '')
 
     // Pre-select product from ?product= query param when coming from Catalog page
     const qProduct = Number(route.query.product || 0)
@@ -1523,6 +1627,45 @@ const toggleDismissComment = async (c: any, undismiss: boolean) => {
     toast.error('تعذر تحديث حالة التعليق', extractErrorMessage(err))
   } finally {
     dismissingCommentId.value = null
+  }
+}
+
+const saveAutoReplySettings = async () => {
+  savingAutoReply.value = true
+  try {
+    const res = await request<any>('/company/buffer/settings', {
+      method: 'PUT',
+      body: {
+        auto_reply_comments: autoReplyForm.auto_reply_comments,
+        auto_reply_keywords: autoReplyForm.auto_reply_keywords,
+        auto_reply_n8n_webhook_url: autoReplyForm.auto_reply_n8n_webhook_url.trim() || null,
+      },
+    })
+    toast.success(res.message)
+    if (res.buffer) {
+      buffer.value = res.buffer
+      autoReplyForm.auto_reply_comments = Boolean(res.buffer.auto_reply_comments ?? false)
+      autoReplyForm.auto_reply_keywords = String(res.buffer.auto_reply_keywords ?? '')
+      autoReplyForm.auto_reply_n8n_webhook_url = String(res.buffer.auto_reply_n8n_webhook_url ?? '')
+    }
+  } catch (err: any) {
+    toast.error('تعذر حفظ الإعدادات', extractErrorMessage(err))
+  } finally {
+    savingAutoReply.value = false
+  }
+}
+
+const runAutoReplyNow = async () => {
+  runningAutoReply.value = true
+  try {
+    const res = await request<any>('/company/buffer/comments/run-auto-reply', { method: 'POST' })
+    toast.success(res.message)
+    if (res.buffer) buffer.value = res.buffer
+    await loadComments(true)
+  } catch (err: any) {
+    toast.error('تعذر تشغيل الرد التلقائي', extractErrorMessage(err))
+  } finally {
+    runningAutoReply.value = false
   }
 }
 

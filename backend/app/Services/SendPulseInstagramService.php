@@ -382,7 +382,7 @@ class SendPulseInstagramService
             return ['ok' => false, 'message' => $auth['message'] ?? 'تعذر الحصول على توكن SendPulse'];
         }
 
-        $cleanText = trim(str_replace('**', '', $text));
+        $cleanText = trim(str_replace(['**', '`'], '', $text));
         if ($cleanText === '') {
             return ['ok' => false, 'message' => 'نص الرسالة فارغ.'];
         }
@@ -511,7 +511,7 @@ class SendPulseInstagramService
         string $channel = 'instagram'
     ): array {
         $normalized = strtolower(trim($channel)) === 'messenger' ? 'messenger' : 'instagram';
-        $replyText = trim(str_replace('**', '', (string) ($aiResult['reply'] ?? '')));
+        $replyText = trim(str_replace(['**', '`'], '', (string) ($aiResult['reply'] ?? '')));
 
         if ($replyText === '') {
             return ['ok' => false, 'message' => 'نص الرسالة فارغ.'];
@@ -592,7 +592,6 @@ class SendPulseInstagramService
                     'type' => 'generic_template',
                     'message' => [
                         'attachment' => [
-                            'type' => 'template',
                             'payload' => [
                                 'elements' => $elements,
                             ],
@@ -632,6 +631,7 @@ class SendPulseInstagramService
                     'content_type' => 'text',
                     'title' => $title,
                     'payload' => mb_substr(trim((string) ($qr['payload'] ?? $title)), 0, 80),
+                    'data' => new \stdClass(),
                 ];
                 if (count($quickReplies) >= 13) {
                     break;

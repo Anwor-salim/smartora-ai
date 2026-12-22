@@ -540,12 +540,15 @@ class SendPulseInstagramService
 
         $processedIds = is_array($cfg['processed_message_ids'] ?? null) ? $cfg['processed_message_ids'] : [];
         $processedSet = array_flip($processedIds);
+        $processedComments = is_array($cfg['processed_comment_keys'] ?? null) ? $cfg['processed_comment_keys'] : [];
+        $processedCommentSet = array_flip($processedComments);
         $cutoff = Carbon::now()->subMinutes(15);
 
         $checked = 0;
         $replied = 0;
         $skipped = 0;
         $newIds = [];
+        $newCommentKeys = [];
 
         foreach ($chats as $chat) {
             if (!is_array($chat)) {
@@ -555,6 +558,60 @@ class SendPulseInstagramService
 
             $lastMsg = is_array($chat['inbox_last_message'] ?? null) ? $chat['inbox_last_message'] : null;
             $contact = is_array($chat['contact'] ?? null) ? $chat['contact'] : [];
+
+            $chData = is_array($contact['channel_data'] ?? null) ? $contact['channel_data'] : [];
+            $username = ltrim(trim((string) ($chData['user_name'] ?? $chData['username'] ?? '')), '@');
+            $name = trim((string) ($chData['name'] ?? $chData['first_name'] ?? ''));
+            $senderLabel = $username !== '' ? '@' . $username : ($name !== '' ? $name : null);
+            $contactId = trim((string) (($lastMsg['contact_id'] ?? '') ?: ($contact['id'] ?? $contact['_id'] ?? '')));
+
+            // Branch A: Fresh Instagram post comment (detected via SendPulse contact.last_comment_at)
+            $lastCommentAt = trim((string) ($contact['last_comment_at'] ?? ''));
+            if ($normalized === 'instagram' && $contactId !== '' && $lastCommentAt !== '') {
+                $commentKey = "{$contactId}:{$lastCommentAt}";
+                if (!isset($processedCommentSet[$commentKey])) {
+                    try {
+                        $commentTime = Carbon::parse($lastCommentAt);
+                        $hasNewerInboundDm = $lastMsg
+                            && (int) ($lastMsg['direction'] ?? 0) === 1
+                            && !empty($lastMsg['created_at'])
+                            && Carbon::parse($lastMsg['created_at'])->gt($commentTime);
+
+                        if ($commentTime->gte($cutoff) && !$hasNewerInboundDm) {
+                            $cLock = "sp_poll_comment:{$company->id}:{$commentKey}";
+                            if (Cache::add($cLock, 1, now()->addDays(7))) {
+                                $aiResult = $ai->handleCustomerMessage(
+                                    $company,
+                                    'sp:' . $contactId,
+                                    'بكم السعر',
+                                    'instagram',
+                                    $senderLabel,
+                                    null,
+                                    [
+                                        'source' => 'instagram_comment',
+                                        'sendpulse_channel' => 'instagram',
+                                        'sendpulse_bot_id' => $botId,
+                                        'sendpulse_contact_id' => $contactId,
+                                        'via' => 'rest_comment_poll',
+                                    ]
+                                );
+                                $reply = trim(str_replace('**', '', (string) ($aiResult['reply'] ?? '')));
+                                $newCommentKeys[] = $commentKey;
+                                if ($reply !== '') {
+                                    $sendRes = $this->sendTextMessage($company, $contactId, $reply, $botId, 'instagram');
+                                    if (!empty($sendRes['ok'])) {
+                                        $replied++;
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                    } catch (Throwable $ce) {
+                        Log::warning("SendPulse comment poll error for company {$company->id}, contact {$contactId}: " . $ce->getMessage());
+                    }
+                }
+            }
+
             if (!$lastMsg) {
                 $skipped++;
                 continue;
@@ -573,7 +630,6 @@ class SendPulseInstagramService
             }
 
             $messageId = trim((string) ($lastMsg['id'] ?? $msgData['message_id'] ?? ''));
-            $contactId = trim((string) ($lastMsg['contact_id'] ?? $contact['id'] ?? $contact['_id'] ?? ''));
             $text = trim((string) ($msgData['text'] ?? data_get($msgData, 'message.text') ?? ''));
 
             if ($messageId === '' || $contactId === '' || $text === '') {
@@ -603,11 +659,6 @@ class SendPulseInstagramService
                 $skipped++;
                 continue;
             }
-
-            $chData = is_array($contact['channel_data'] ?? null) ? $contact['channel_data'] : [];
-            $username = ltrim(trim((string) ($chData['user_name'] ?? $chData['username'] ?? '')), '@');
-            $name = trim((string) ($chData['name'] ?? $chData['first_name'] ?? ''));
-            $senderLabel = $username !== '' ? '@' . $username : ($name !== '' ? $name : null);
 
             $isMessenger = $normalized === 'messenger';
             $customerKey = ($isMessenger ? 'sp_fb:' : 'sp:') . $contactId;
@@ -645,14 +696,23 @@ class SendPulseInstagramService
         }
 
         // Persist processed IDs & timestamps if anything changed (avoid unnecessary DB writes on idle polls)
-        if (!empty($newIds)) {
+        if (!empty($newIds) || !empty($newCommentKeys)) {
             $freshSettings = is_array($company->fresh()->settings) ? $company->fresh()->settings : [];
             $freshCfg = is_array($freshSettings[$key] ?? null) ? $freshSettings[$key] : [];
-            $mergedIds = array_values(array_unique(array_merge($processedIds, $newIds)));
-            if (count($mergedIds) > 150) {
-                $mergedIds = array_slice($mergedIds, -150);
+            if (!empty($newIds)) {
+                $mergedIds = array_values(array_unique(array_merge($processedIds, $newIds)));
+                if (count($mergedIds) > 150) {
+                    $mergedIds = array_slice($mergedIds, -150);
+                }
+                $freshCfg['processed_message_ids'] = $mergedIds;
             }
-            $freshCfg['processed_message_ids'] = $mergedIds;
+            if (!empty($newCommentKeys)) {
+                $mergedComments = array_values(array_unique(array_merge($processedComments, $newCommentKeys)));
+                if (count($mergedComments) > 150) {
+                    $mergedComments = array_slice($mergedComments, -150);
+                }
+                $freshCfg['processed_comment_keys'] = $mergedComments;
+            }
             $freshCfg['last_polled_at'] = Carbon::now()->format('Y-m-d H:i:s');
             if ($replied > 0) {
                 $freshCfg['last_message_at'] = Carbon::now()->format('Y-m-d H:i:s');

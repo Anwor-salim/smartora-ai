@@ -3045,32 +3045,37 @@ class AiChatService
         // 4. Linked Post Comment, Story Reply, Share, or follow-up inquiry referencing active catalog item
         $activeItemId = $channelContext['catalog_item_id'] ?? $contextData['active_catalog_item_id'] ?? null;
         $isDirectSource = in_array(($channelContext['source'] ?? ''), ['instagram_comment', 'instagram_story_reply', 'instagram_share', 'buffer_comment'], true);
-        $isPriceOrStockQuery = (bool) preg_match('/(بكم|كم\s*(?:ال)?سعر|السعر|سعر|تفاصيل|متوفر|باقي|كم\s*باقي|الوان|ألوان|مقاس|مقاسات|عرض|معلومات|هذا\s*المنتج|هذا\s*الصنف)/u', $normMsg);
+        $isPriceOrStockQuery = (bool) preg_match('/(بكم|كم\s*(?:ال)?سعر|السعر|الاسعار|الأسعار|سعر|تفاصيل|متوفر|باقي|كم\s*باقي|الوان|ألوان|مقاس|مقاسات|عرض|معلومات|هذا\s*المنتج|هذا\s*الصنف)/u', $normMsg);
+        $isGeneralCatalogPriceQuery = (bool) preg_match('/^(?:السلام\s*عليكم\s*)?(?:بكم(?:\s*السعر)?|كم\s*(?:ال)?سعر|السعر|الاسعار|الأسعار|تفاصيل|التفاصيل|كم|بكم\s*الاكواب|بكم\s*المنتجات|اسعاركم|أسعاركم)[\s؟?؟!]*$/u', $normMsg);
 
-        if ($activeItemId && ($isDirectSource || ($isPriceOrStockQuery && !$this->isOrderTriggerMessage($normMsg)))) {
+        if ($activeItemId && ($isDirectSource || ($isPriceOrStockQuery && !$isGeneralCatalogPriceQuery && !$this->isOrderTriggerMessage($normMsg)))) {
             $item = CatalogItem::where('company_id', $company->id)->find((int) $activeItemId);
             if ($item) {
                 return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, $channel === 'instagram');
             }
         }
 
-        // 5. Explicit product name mention + price/availability/variants question without order intent
-        if ($isPriceOrStockQuery && !$this->isOrderTriggerMessage($normMsg)) {
-            $items = CatalogItem::where('company_id', $company->id)->get();
-            foreach ($items->sortByDesc(fn (CatalogItem $it) => mb_strlen($this->normalizeArabic($it->name))) as $item) {
-                $normName = $this->normalizeArabic($item->name);
-                if ($normName !== '' && mb_strpos($normMsg, $normName) !== false) {
-                    $contextData['active_catalog_item_id'] = $item->id;
+        // 5. Specific product mention (exact, partial/fuzzy, or catalog number) + price/availability/details OR browsing selection
+        $listedIds = is_array($contextData['last_catalog_list_ids'] ?? null) ? $contextData['last_catalog_list_ids'] : null;
+        if (empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
+            $parsedBrowse = $this->parseCatalogCartItemsFromText($company, trim($incomingMessage), null, null, $listedIds);
+            if (!empty($parsedBrowse['items']) && count($parsedBrowse['items']) === 1) {
+                $matchedItem = CatalogItem::where('company_id', $company->id)->find((int) $parsedBrowse['items'][0]['catalog_item_id']);
+                if ($matchedItem) {
+                    $contextData['active_catalog_item_id'] = $matchedItem->id;
                     $conversation->update(['context_data' => $contextData]);
-                    return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, $channel === 'instagram');
+                    return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $matchedItem, $channel === 'instagram');
                 }
+            } elseif (!empty($parsedBrowse['out_of_stock']) && empty($parsedBrowse['items'])) {
+                return $this->buildOutOfStockAlternativesReply($company, $parsedBrowse['out_of_stock'][0]);
             }
         }
 
-        // 6. Storefront link or full-catalog Carousel browsing (when no active order draft, or explicit browse)
-        $wantsStoreLinkOrCatalog = (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم)$)/ui', $normMsg);
-        if ($wantsStoreLinkOrCatalog && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
-            return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false);
+        // 6. Storefront link, full-catalog browsing, OR general price/comment inquiry without a specific product
+        $wantsStoreLinkOrCatalog = (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم|اسعار|الاسعار)$)/ui', $normMsg);
+        $isCommentWithoutLinkedProduct = $isDirectSource && !$activeItemId && ($channelContext['source'] ?? '') !== 'buffer_comment';
+        if (($wantsStoreLinkOrCatalog || $isGeneralCatalogPriceQuery || $isCommentWithoutLinkedProduct) && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
+            return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false, $conversation, $contextData, $isCommentWithoutLinkedProduct ? 'أهلاً بك! 🌷 وصلنا تعليقك على منشورنا — إليك كامل منتجاتنا وأسعارنا الحالية:' : null);
         }
 
         return null;
@@ -3248,10 +3253,16 @@ class AiChatService
     protected function makeFreshOrderDraft(Conversation $conversation, ?array $channelContext = null, string $channel = 'whatsapp'): array
     {
         $ctx = is_array($conversation->context_data) ? $conversation->context_data : [];
+        $knownName = $this->resolveKnownCustomerName($conversation);
+        // On Instagram/Messenger, do NOT auto-fill @username handles as customer's real full name
+        if (is_string($knownName) && (str_starts_with(trim($knownName), '@') || in_array(mb_strtolower(trim($knownName)), ['عميل', 'عميل تجريبي', 'عميل إنستقرام', 'عميل ماسنجر تجريبي'], true))) {
+            $knownName = null;
+        }
+
         return [
             'values' => [],
             'cart' => [],
-            'name' => $this->resolveKnownCustomerName($conversation),
+            'name' => $knownName,
             'items' => null,
             'address' => null,
             'last_asked' => null,
@@ -3360,13 +3371,17 @@ class AiChatService
         Company $company,
         string $text,
         ?int $postId = null,
-        ?string $mediaId = null
+        ?string $mediaId = null,
+        ?array $listedItemIds = null
     ): array {
         if (!$company->hasModule('catalog') || trim($text) === '') {
             return ['items' => [], 'out_of_stock' => [], 'matched_any' => false];
         }
 
-        $allItems = CatalogItem::where('company_id', $company->id)->get();
+        $allItems = CatalogItem::where('company_id', $company->id)
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
         if ($allItems->isEmpty()) {
             return ['items' => [], 'out_of_stock' => [], 'matched_any' => false];
         }
@@ -3418,7 +3433,7 @@ class AiChatService
             $chosenParts = [];
             foreach (array_merge((array) ($variants['colors'] ?? []), (array) ($variants['sizes'] ?? [])) as $opt) {
                 $optStr = trim((string) $opt);
-                if ($optStr !== '' && mb_strpos($normMsgCheck = $normText, $this->normalizeArabic($optStr)) !== false) {
+                if ($optStr !== '' && mb_strpos($normText, $this->normalizeArabic($optStr)) !== false) {
                     $chosenParts[] = $optStr;
                 }
             }
@@ -3427,6 +3442,129 @@ class AiChatService
             }
 
             $matchedEntries[] = $this->buildCartItemEntry($item, $qty, $variantChoice, $postId, $mediaId);
+        }
+
+        // Fallback 1: Numbered catalog selection ("1", "١", "رقم 2", "ابغى رقم 3", "2 حبة من رقم 1", "الاول", "الثاني")
+        if (empty($matchedEntries) && empty($outOfStock)) {
+            $orderedList = collect();
+            if (is_array($listedItemIds) && !empty($listedItemIds)) {
+                $byId = $allItems->keyBy('id');
+                foreach ($listedItemIds as $lid) {
+                    if ($byId->has((int) $lid)) {
+                        $orderedList->push($byId->get((int) $lid));
+                    }
+                }
+            }
+            if ($orderedList->isEmpty()) {
+                $orderedList = $allItems->filter(fn (CatalogItem $it) => $it->is_available && ($it->stock_quantity === null || $it->stock_quantity > 0))->values();
+            }
+
+            $pickedIndex = null;
+            $pickedQty = 1;
+            $ordinals = [
+                'الاول' => 1, 'اول' => 1, 'الأول' => 1,
+                'الثاني' => 2, 'ثاني' => 2,
+                'الثالث' => 3, 'ثالث' => 3,
+                'الرابع' => 4, 'رابع' => 4,
+                'الخامس' => 5, 'خامس' => 5,
+            ];
+
+            if (preg_match('/^(?:رقم\s*)?(\d{1,2})$/u', trim($normText), $nm)) {
+                $pickedIndex = (int) $nm[1];
+            } elseif (preg_match('/(\d{1,2})\s*(?:حبه|حبات|قطعه|قطع|عدد|x|×)\s*(?:من\s*)?(?:رقم|صنف|منتج)\s*(\d{1,2})/u', $normText, $nm)) {
+                $pickedQty = max(1, (int) $nm[1]);
+                $pickedIndex = (int) $nm[2];
+            } elseif (preg_match('/(?:ابغي|ابغا|ابي|اريد|اختار|اخترت|اضف|اضافه|باخذ|بغيت|اطلب|عطني|اعطني|رقم|صنف|منتج)\s*(?:رقم\s*)?(\d{1,2})(?:\s*(?:حبه|حبات|قطعه|قطع|عدد)\s*(\d{1,2}))?$/u', $normText, $nm)) {
+                $pickedIndex = (int) $nm[1];
+                if (!empty($nm[2])) {
+                    $pickedQty = max(1, (int) $nm[2]);
+                }
+            } else {
+                foreach ($ordinals as $word => $ordIdx) {
+                    if (preg_match('/(?:^|\s)(?:المنتج\s+|الصنف\s+|ابغي\s+|ابغا\s+|ابي\s+|اريد\s+|اختار\s+)?' . preg_quote($this->normalizeArabic($word), '/') . '(?:\s|$)/u', $normText)) {
+                        $pickedIndex = $ordIdx;
+                        break;
+                    }
+                }
+            }
+
+            if ($pickedIndex !== null && $pickedIndex >= 1 && $pickedIndex <= $orderedList->count()) {
+                /** @var CatalogItem $numItem */
+                $numItem = $orderedList->get($pickedIndex - 1);
+                if (!$numItem->isInStock()) {
+                    $outOfStock[] = $numItem;
+                } else {
+                    $matchedEntries[] = $this->buildCartItemEntry($numItem, $pickedQty, null, $postId, $mediaId);
+                }
+            }
+        }
+
+        // Fallback 2: Smart partial Arabic token matching (e.g. "كوب زجاجي" -> "كوب زجاجي دبل جلاس عازل للحرارة")
+        if (empty($matchedEntries) && empty($outOfStock)) {
+            $stopWords = [
+                'ابغي', 'ابغا', 'ابي', 'اريد', 'بغيت', 'باخذ', 'اطلب', 'اشتري', 'ممكن', 'لو', 'سمحت',
+                'بكم', 'كم', 'سعر', 'السعر', 'الاسعار', 'اسعار', 'تفاصيل', 'التفاصيل', 'متوفر', 'عندكم',
+                'حبه', 'حبات', 'قطعه', 'قطع', 'عدد', 'من', 'في', 'علي', 'على', 'هذا', 'هذه', 'توصيل',
+                'استلام', 'المتجر', 'الفرع', 'عرض', 'اضف', 'اضافه', 'اضيف', 'ارسل', 'لي', 'مع', 'او',
+                'طلب', 'طلبيه', 'منتج', 'صنف', 'المنتج', 'الصنف', 'وش', 'ايش', 'هل', 'ما', 'عن', 'في',
+            ];
+            $rawTokens = preg_split('/[\s،,.\-!؟?()\[\]\/]+/u', $normText) ?: [];
+            $queryTokens = [];
+            foreach ($rawTokens as $tk) {
+                $tk = trim($tk);
+                if ($tk === '' || is_numeric($tk) || mb_strlen($tk) < 3) {
+                    continue;
+                }
+                if (in_array($tk, $stopWords, true)) {
+                    continue;
+                }
+                $stem = str_starts_with($tk, 'ال') && mb_strlen($tk) >= 5 ? mb_substr($tk, 2) : $tk;
+                if (!in_array($stem, $stopWords, true)) {
+                    $queryTokens[] = $stem;
+                }
+            }
+            $queryTokens = array_values(array_unique($queryTokens));
+
+            if (!empty($queryTokens)) {
+                $scores = [];
+                foreach ($allItems as $item) {
+                    $itemNorm = $this->normalizeArabic((string) $item->name . ' ' . (string) ($item->category ?? ''));
+                    $itemNameOnly = $this->normalizeArabic((string) $item->name);
+                    $score = 0;
+                    foreach ($queryTokens as $qt) {
+                        if (mb_strpos($itemNameOnly, $qt) !== false) {
+                            $score += 2;
+                        } elseif (mb_strpos($itemNorm, $qt) !== false) {
+                            $score += 1;
+                        }
+                    }
+                    if ($score > 0) {
+                        $scores[] = ['item' => $item, 'score' => $score];
+                    }
+                }
+
+                usort($scores, fn ($a, $b) => $b['score'] <=> $a['score']);
+                if (!empty($scores)) {
+                    $top = $scores[0];
+                    $secondScore = $scores[1]['score'] ?? 0;
+                    $isClearWinner = ($top['score'] >= 4 && $top['score'] > $secondScore)
+                        || ($top['score'] >= 2 && $secondScore === 0);
+
+                    if ($isClearWinner) {
+                        /** @var CatalogItem $bestItem */
+                        $bestItem = $top['item'];
+                        $fuzzyQty = 1;
+                        if (preg_match('/(?:^|\s)(\d{1,2})\s*(?:حبه|حبات|قطعه|قطع|كوب|اكواب|مج|بوكس|شمعه|فازه|صينيه)?/u', $normText, $qm)) {
+                            $fuzzyQty = max(1, (int) $qm[1]);
+                        }
+                        if (!$bestItem->isInStock()) {
+                            $outOfStock[] = $bestItem;
+                        } else {
+                            $matchedEntries[] = $this->buildCartItemEntry($bestItem, $fuzzyQty, null, $postId, $mediaId);
+                        }
+                    }
+                }
+            }
         }
 
         return [
@@ -3482,8 +3620,15 @@ class AiChatService
         return $complementary->concat($rest)->take($limit)->values();
     }
 
-    protected function buildCatalogBrowseResponse(Company $company, string $normMsg, string $channel, bool $inCart): array
-    {
+    protected function buildCatalogBrowseResponse(
+        Company $company,
+        string $normMsg,
+        string $channel,
+        bool $inCart,
+        ?Conversation $conversation = null,
+        ?array $contextData = null,
+        ?string $leadIn = null
+    ): array {
         $all = CatalogItem::where('company_id', $company->id)
             ->where('is_available', true)
             ->where(function ($q) {
@@ -3512,7 +3657,18 @@ class AiChatService
         });
         $list = ($filtered->isNotEmpty() ? $filtered : $all)->take(10)->values();
 
-        $lines = [$inCart ? "🛍️ **أضف منتجاً آخر لسلتك من منتجات {$company->name}:**" : "🛍️ **منتجات {$company->name} المتوفرة حالياً:**"];
+        if ($conversation !== null) {
+            $ctx = is_array($contextData) ? $contextData : (is_array($conversation->context_data) ? $conversation->context_data : []);
+            $ctx['last_catalog_list_ids'] = $list->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+            $conversation->update(['context_data' => $ctx]);
+        }
+
+        $lines = [];
+        if ($leadIn) {
+            $lines[] = $leadIn;
+            $lines[] = '';
+        }
+        $lines[] = $inCart ? "🛍️ **أضف منتجاً آخر لسلتك من منتجات {$company->name}:**" : "🛍️ **منتجات {$company->name} المتوفرة حالياً:**";
         foreach ($list as $idx => $it) {
             $p = $this->formatPriceNumber((float) $it->price);
             $skuTag = $it->sku ? " (`{$it->sku}`)" : '';
@@ -3523,8 +3679,8 @@ class AiChatService
             $lines[] = "\n🌐 **لتصفح جميع الصور وإضافة عدة منتجات للسلة بسهولة:**\n{$storeUrl}";
         }
         $lines[] = $inCart
-            ? "\nأرسل **«أضف [اسم المنتج]»** لإضافته للسلة، أو **«إتمام الطلب»** للمتابعة."
-            : "\nلطلب منتج أو أكثر أرسل مثلاً: **أبغى 2 {$list->first()->name}** (أو افتح رابط المتجر أعلاه).";
+            ? "\nأرسل **رقم المنتج** أو **«أضف [اسم المنتج]»** لإضافته للسلة، أو **«إتمام الطلب»** للمتابعة."
+            : "\nلطلب منتج أرسل **رقمه (مثلاً: 1 أو 2)** أو اسمه (مثلاً: **أبغى 2 {$list->first()->name}**)، أو افتح رابط المتجر أعلاه.";
 
         $quickReplies = $inCart
             ? [
@@ -3609,7 +3765,8 @@ class AiChatService
         // Pre-parse any catalog items mentioned in this message
         $postIdCtx = $channelContext['instagram_post_id'] ?? ($contextData['active_instagram_post_id'] ?? null);
         $mediaIdCtx = $channelContext['instagram_media_id'] ?? ($contextData['active_instagram_media_id'] ?? null);
-        $parsedCart = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx);
+        $listedIdsCtx = is_array($contextData['last_catalog_list_ids'] ?? null) ? $contextData['last_catalog_list_ids'] : null;
+        $parsedCart = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx, $listedIdsCtx);
 
         $isExplicitOrderPhrase = (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|ممكن اطلب|ابغا هذا|ابغي هذا|ابي هذا|باخذ هذا|بغيت هذا|اخترت هذا|ابغا اطلبه|ابغي اطلبه|ابي اطلبه|place order|i want to order|order this|buy this)/ui', $normMsg);
         $isOrderVerb = (bool) preg_match('/(ابغي|ابغا|ابي|اريد|بغيت|باخذ|اخذ|اختار|اخترت|اطلب|اشتري|احجز|سجل|توصيل|استلام|اضف|اضافه|order|buy|purchase)/ui', $normMsg);
@@ -3948,7 +4105,7 @@ class AiChatService
                 if (preg_match($genericOrderWordsPattern, $normMsg)) {
                     $fieldValidationError = 'يرجى تحديد **اسم المنتج أو رقمه** من الكتالوج (أو إرسال «عرض الكتالوج» لمشاهدة المنتجات).';
                 } elseif ($hasCatalogProducts) {
-                    $singleParsed = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx);
+                    $singleParsed = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx, $listedIdsCtx);
                     if (!empty($singleParsed['out_of_stock']) && empty($singleParsed['items'])) {
                         return $this->buildOutOfStockAlternativesReply($company, $singleParsed['out_of_stock'][0]);
                     }
@@ -3957,8 +4114,8 @@ class AiChatService
                         $this->syncCartDraftState($draft, $company);
                         $captured = true;
                     } else {
-                        $browseRes = $this->buildCatalogBrowseResponse($company, $normMsg, $channel, !empty($draft['cart']));
-                        $browseRes['reply'] = "⚠️ لم أجد منتجاً بهذا الاسم في الكتالوج. يرجى اختيار منتج من القائمة المتوفرة أدناه:\n\n" . $browseRes['reply'];
+                        $browseRes = $this->buildCatalogBrowseResponse($company, $normMsg, $channel, !empty($draft['cart']), $conversation, $contextData);
+                        $browseRes['reply'] = "⚠️ لم أجد منتجاً بهذا الاسم في الكتالوج. يرجى اختيار منتج برقمه أو اسمه من القائمة أدناه:\n\n" . $browseRes['reply'];
                         $browseRes['conversation_state'] = 'ordering';
                         return $browseRes;
                     }
@@ -3966,6 +4123,16 @@ class AiChatService
                     $draft['values']['items'] = $rawTrim;
                     $captured = true;
                 }
+            } elseif ($target === 'customer_phone') {
+                $phoneDigits = preg_replace('/\D/', '', strtr($rawTrim, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9'])) ?? '';
+                if (strlen($phoneDigits) < 7) {
+                    $fieldValidationError = 'يرجى كتابة **رقم جوال صحيح** للتواصل وتأكيد الطلب (مثال: 05xxxxxxxx أو 77xxxxxxx).';
+                } else {
+                    $draft['values']['customer_phone'] = $phoneDigits;
+                    $captured = true;
+                }
+            } elseif ($target === 'customer_name' && (preg_match('/^\d+$/', strtr($rawTrim, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9'])) || mb_strlen($normMsg) < 2)) {
+                $fieldValidationError = 'يرجى كتابة **اسمك الكامل** (بالحروف) لإتمام تسجيل الطلب.';
             } elseif ($target === 'delivery_type' && !preg_match('/(توصيل|توصل|شحن|ديليفري|استلام|اتسلام|تسليم|متجر|فرع|بنفسي|حضوري|delivery|pickup|store)/ui', $normMsg)) {
                 $fieldValidationError = 'يرجى تحديد طريقة الاستلام بوضوح: اكتب **توصيل** أو **استلام من المتجر**.';
             } elseif ($target === 'address' && (mb_strlen($normMsg) < 3 || preg_match('/^(.)\1{1,}$/u', preg_replace('/\s+/u', '', $normMsg)))) {
@@ -4246,13 +4413,17 @@ class AiChatService
         $totalLine = $catalogEstimate['total'] !== null
             ? "\n• الإجمالي التقديري حسب الكتالوج: **{$catalogEstimate['total']} {$catalogEstimate['currency']}**"
             : '';
+        $phoneVal = trim((string) ($draft['values']['customer_phone'] ?? ''));
+        $phoneLine = $phoneVal !== '' ? "\n• رقم الجوال: {$phoneVal}" : '';
         $addressLine = $order->delivery_address ? "\n• الاستلام / العنوان: {$order->delivery_address}" : '';
+        $paymentLine = $order->payment_method ? "\n• طريقة الدفع: {$order->payment_method}" : '';
+        $notesLine = $order->notes ? "\n• ملاحظات: {$order->notes}" : '';
 
         return [
             'reply' => "✅ **تم استلام وتسجيل طلبك بنجاح في {$company->name}!**\n\n"
                 . "• رقم الطلب: **{$order->order_code}**\n"
-                . "• الاسم: **{$order->customer_name}**\n"
-                . "• الطلب: {$order->items_summary}{$totalLine}{$addressLine}\n\n"
+                . "• الاسم: **{$order->customer_name}**{$phoneLine}\n"
+                . "• الطلب: {$order->items_summary}{$totalLine}{$addressLine}{$paymentLine}{$notesLine}\n\n"
                 . '📦 سيصلك إشعار فوري هنا عند تجهيز أو شحن طلبك.',
             'conversation_state' => 'browsing',
             'intent' => 'order_created',

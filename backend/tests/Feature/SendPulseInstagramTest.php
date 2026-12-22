@@ -108,7 +108,7 @@ class SendPulseInstagramTest extends TestCase
 
         $this->assertCount(1, $sentMessages);
         $this->assertSame('contact_999', $sentMessages[0]['contact_id']);
-        $this->assertStringContainsString('45', (string) $sentMessages[0]['message']['text']);
+        $this->assertStringContainsString('45', (string) ($sentMessages[0]['messages'][0]['message']['text'] ?? ''));
 
         // Conversation must be persisted under sp:contact_999
         $this->assertNotNull(

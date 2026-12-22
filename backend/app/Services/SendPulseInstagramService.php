@@ -172,6 +172,7 @@ class SendPulseInstagramService
             'bots' => is_array($cfg['bots'] ?? null) ? $cfg['bots'] : [],
             'auto_reply_dm' => (bool) ($cfg['auto_reply_dm'] ?? true),
             'last_synced_at' => $cfg['last_synced_at'] ?? null,
+            'last_polled_at' => $cfg['last_polled_at'] ?? null,
             'last_message_at' => $cfg['last_message_at'] ?? null,
             'webhook_token' => $webhookToken,
             'global_webhook_url' => "{$base}/api/webhook/sendpulse",
@@ -401,14 +402,15 @@ class SendPulseInstagramService
                 $endpoint = self::API_BASE . '/instagram/contacts/send';
                 $payload = [
                     'contact_id' => $contactId,
-                    'message' => [
-                        'type' => 'text',
-                        'text' => $chunk,
+                    'messages' => [
+                        [
+                            'type' => 'text',
+                            'message' => [
+                                'text' => $chunk,
+                            ],
+                        ],
                     ],
                 ];
-                if ($botId) {
-                    $payload['bot_id'] = $botId;
-                }
             }
 
             try {
@@ -465,6 +467,206 @@ class SendPulseInstagramService
         }
 
         return ['ok' => true, 'raw' => $lastRaw];
+    }
+
+    /**
+     * Poll recent chats via SendPulse FREE REST API (GET /{channel}/chats) and auto-reply to new inbound customer DMs.
+     * Works on SendPulse's $0 Free plan without requiring paid Webhooks!
+     *
+     * @return array{ok: bool, checked: int, replied: int, skipped: int, message?: string}
+     */
+    public function pollAndAutoReply(Company $company, AiChatService $ai, string $channel = 'instagram'): array
+    {
+        $normalized = strtolower(trim($channel)) === 'messenger' ? 'messenger' : 'instagram';
+        $key = $this->settingsKeyForChannel($normalized);
+        $cfg = is_array($company->settings[$key] ?? null) ? $company->settings[$key] : [];
+
+        if (empty($cfg['enabled']) || empty($cfg['bot_id']) || !($cfg['auto_reply_dm'] ?? true)) {
+            return ['ok' => false, 'checked' => 0, 'replied' => 0, 'skipped' => 0, 'message' => 'القناة غير مفعلة.'];
+        }
+
+        if (!$company->isSubscriptionActive()) {
+            return ['ok' => false, 'checked' => 0, 'replied' => 0, 'skipped' => 0, 'message' => 'الاشتراك غير نشط.'];
+        }
+
+        $creds = $this->resolveCredentials($company, $normalized);
+        if (!$creds) {
+            return ['ok' => false, 'checked' => 0, 'replied' => 0, 'skipped' => 0, 'message' => 'لا توجد مفاتيح SendPulse.'];
+        }
+
+        $auth = $this->requestAccessToken($creds['client_id'], $creds['client_secret']);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'checked' => 0, 'replied' => 0, 'skipped' => 0, 'message' => $auth['message'] ?? 'فشل التوكن.'];
+        }
+
+        $botId = (string) $cfg['bot_id'];
+        $endpoint = self::API_BASE . ($normalized === 'messenger' ? '/messenger/chats' : '/instagram/chats');
+
+        try {
+            $resp = Http::timeout(12)
+                ->acceptJson()
+                ->withToken($auth['token'])
+                ->get($endpoint, ['bot_id' => $botId, 'size' => 25]);
+
+            if ($resp->status() === 401) {
+                $auth = $this->requestAccessToken($creds['client_id'], $creds['client_secret'], true);
+                if ($auth['ok']) {
+                    $resp = Http::timeout(12)
+                        ->acceptJson()
+                        ->withToken($auth['token'])
+                        ->get($endpoint, ['bot_id' => $botId, 'size' => 25]);
+                }
+            }
+
+            if (!$resp->successful()) {
+                return [
+                    'ok' => false,
+                    'checked' => 0,
+                    'replied' => 0,
+                    'skipped' => 0,
+                    'message' => 'HTTP ' . $resp->status(),
+                ];
+            }
+
+            $chats = $resp->json('data') ?? [];
+            if (!is_array($chats)) {
+                $chats = [];
+            }
+        } catch (Throwable $e) {
+            Log::warning("SendPulse {$normalized} poll exception for company {$company->id}: " . $e->getMessage());
+
+            return ['ok' => false, 'checked' => 0, 'replied' => 0, 'skipped' => 0, 'message' => $e->getMessage()];
+        }
+
+        $processedIds = is_array($cfg['processed_message_ids'] ?? null) ? $cfg['processed_message_ids'] : [];
+        $processedSet = array_flip($processedIds);
+        $cutoff = Carbon::now()->subMinutes(15);
+
+        $checked = 0;
+        $replied = 0;
+        $skipped = 0;
+        $newIds = [];
+
+        foreach ($chats as $chat) {
+            if (!is_array($chat)) {
+                continue;
+            }
+            $checked++;
+
+            $lastMsg = is_array($chat['inbox_last_message'] ?? null) ? $chat['inbox_last_message'] : null;
+            $contact = is_array($chat['contact'] ?? null) ? $chat['contact'] : [];
+            if (!$lastMsg) {
+                $skipped++;
+                continue;
+            }
+
+            // direction: 1 = incoming from customer, 2 = outgoing from bot/agent
+            if ((int) ($lastMsg['direction'] ?? 0) !== 1) {
+                $skipped++;
+                continue;
+            }
+
+            $msgData = is_array($lastMsg['data'] ?? null) ? $lastMsg['data'] : [];
+            if (!empty($msgData['is_echo']) || !empty($msgData['is_deleted'])) {
+                $skipped++;
+                continue;
+            }
+
+            $messageId = trim((string) ($lastMsg['id'] ?? $msgData['message_id'] ?? ''));
+            $contactId = trim((string) ($lastMsg['contact_id'] ?? $contact['id'] ?? $contact['_id'] ?? ''));
+            $text = trim((string) ($msgData['text'] ?? data_get($msgData, 'message.text') ?? ''));
+
+            if ($messageId === '' || $contactId === '' || $text === '') {
+                $skipped++;
+                continue;
+            }
+
+            // Skip already-processed messages (persisted ring buffer + atomic cache lock)
+            if (isset($processedSet[$messageId])) {
+                $skipped++;
+                continue;
+            }
+
+            // Skip historical messages older than 15 minutes
+            if (!empty($lastMsg['created_at'])) {
+                try {
+                    if (Carbon::parse($lastMsg['created_at'])->lt($cutoff)) {
+                        $skipped++;
+                        continue;
+                    }
+                } catch (Throwable) {
+                }
+            }
+
+            $lockKey = "sp_poll_msg:{$company->id}:{$normalized}:{$messageId}";
+            if (!Cache::add($lockKey, 1, now()->addDays(7))) {
+                $skipped++;
+                continue;
+            }
+
+            $chData = is_array($contact['channel_data'] ?? null) ? $contact['channel_data'] : [];
+            $username = ltrim(trim((string) ($chData['user_name'] ?? $chData['username'] ?? '')), '@');
+            $name = trim((string) ($chData['name'] ?? $chData['first_name'] ?? ''));
+            $senderLabel = $username !== '' ? '@' . $username : ($name !== '' ? $name : null);
+
+            $isMessenger = $normalized === 'messenger';
+            $customerKey = ($isMessenger ? 'sp_fb:' : 'sp:') . $contactId;
+            $channelContext = [
+                'source' => $isMessenger ? 'sendpulse_messenger_dm' : 'sendpulse_instagram_dm',
+                'sendpulse_channel' => $normalized,
+                'sendpulse_bot_id' => $botId,
+                'sendpulse_contact_id' => $contactId,
+                'via' => 'rest_poll',
+            ];
+
+            try {
+                $aiResult = $ai->handleCustomerMessage(
+                    $company,
+                    $customerKey,
+                    $text,
+                    $normalized,
+                    $senderLabel,
+                    null,
+                    $channelContext
+                );
+
+                $reply = trim(str_replace('**', '', (string) ($aiResult['reply'] ?? '')));
+                $newIds[] = $messageId;
+
+                if ($reply !== '') {
+                    $sendRes = $this->sendTextMessage($company, $contactId, $reply, $botId, $normalized);
+                    if (!empty($sendRes['ok'])) {
+                        $replied++;
+                    }
+                }
+            } catch (Throwable $e) {
+                Log::warning("SendPulse {$normalized} poll AI/send error for company {$company->id}, contact {$contactId}: " . $e->getMessage());
+            }
+        }
+
+        // Persist processed IDs & timestamps if anything changed (avoid unnecessary DB writes on idle polls)
+        if (!empty($newIds)) {
+            $freshSettings = is_array($company->fresh()->settings) ? $company->fresh()->settings : [];
+            $freshCfg = is_array($freshSettings[$key] ?? null) ? $freshSettings[$key] : [];
+            $mergedIds = array_values(array_unique(array_merge($processedIds, $newIds)));
+            if (count($mergedIds) > 150) {
+                $mergedIds = array_slice($mergedIds, -150);
+            }
+            $freshCfg['processed_message_ids'] = $mergedIds;
+            $freshCfg['last_polled_at'] = Carbon::now()->format('Y-m-d H:i:s');
+            if ($replied > 0) {
+                $freshCfg['last_message_at'] = Carbon::now()->format('Y-m-d H:i:s');
+            }
+            $freshSettings[$key] = $freshCfg;
+            $company->update(['settings' => $freshSettings]);
+        }
+
+        return [
+            'ok' => true,
+            'checked' => $checked,
+            'replied' => $replied,
+            'skipped' => $skipped,
+        ];
     }
 
     /**

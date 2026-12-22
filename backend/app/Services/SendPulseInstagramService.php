@@ -487,7 +487,8 @@ class SendPulseInstagramService
 
         $endpoint = self::API_BASE . ($normalized === 'messenger' ? '/messenger/contacts/sendTyping' : '/instagram/contacts/sendTyping');
         try {
-            Http::timeout(4)
+            Http::timeout(2.0)
+                ->connectTimeout(1.5)
                 ->acceptJson()
                 ->asJson()
                 ->withToken($auth['token'])

@@ -23,6 +23,14 @@ fi
 php artisan schedule:clear-cache || true
 php artisan schedule:work >> storage/logs/scheduler.log 2>&1 &
 
+# Start continuous real-time SendPulse DM poller (2s interval, ~2-4s reply latency on $0 Free plan)
+(
+    while true; do
+        php artisan smartora:sendpulse-poll-messages --daemon --interval=2 --max-time=1800 >> storage/logs/sendpulse-poller.log 2>&1 || true
+        sleep 2
+    done
+) &
+
 # Start background Queue Workers when QUEUE_CONNECTION is not sync (for async Meta/WAHA/IG/FB webhooks)
 if [ "${QUEUE_CONNECTION:-sync}" != "sync" ]; then
     WORKER_COUNT="${QUEUE_WORKERS:-3}"

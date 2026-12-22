@@ -3077,7 +3077,7 @@ class AiChatService
 
         // 4. Full-catalog / storefront browsing takes priority over any previously viewed single product!
         $wantsStoreLinkOrCatalog = trim($incomingMessage) === 'BROWSE_CATALOG'
-            || (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|عرض\s*(?:كل\s*)?(?:ال)?منتجات|كل\s*(?:ال)?منتجات|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم|اسعار|الاسعار)[\s📋🛍️!]*$)/ui', $normMsg);
+            || (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|عرض\s*(?:كل\s*)?(?:ال)?منتجات|كل\s*(?:ال)?منتجات|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?(?:منتجات|خدمات|منتجاتكم|خدماتكم)|ماهي\s*(?:ال)?(?:منتجات|خدمات|منتجاتكم|خدماتكم)|وش\s*(?:ال)?(?:خدمات|منتجات)(?:كم)?|ايش\s*(?:ال)?(?:خدمات|منتجات)(?:كم)?|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم|خدمات|خدماتكم|اسعار|الاسعار)[\s📋🛍️!؟?]*$)/ui', $normMsg);
         if ($wantsStoreLinkOrCatalog && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
             unset($contextData['active_catalog_item_id']);
             return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false, $conversation, $contextData);
@@ -3226,7 +3226,7 @@ class AiChatService
             return null;
         }
 
-        $geminiKey = trim((string) ($company->settings['gemini_api_key'] ?? env('GEMINI_API_KEY', '')));
+        $geminiKey = trim((string) ($this->resolveApiKey('GEMINI_API_KEY', $company->settings['gemini_api_key'] ?? null) ?? ''));
         if ($geminiKey === '') {
             return null;
         }
@@ -3245,9 +3245,14 @@ class AiChatService
             . "أجب بـ JSON فقط بالشكل: {\"catalog_item_id\": <number|null>}\n\n"
             . $catalogList;
 
+        $visionModel = $company->settings['gemini_model'] ?? 'models/gemini-flash-lite-latest';
+        if (!str_starts_with($visionModel, 'models/')) {
+            $visionModel = 'models/' . $visionModel;
+        }
+
         try {
-            $resp = Http::timeout(15)->post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={$geminiKey}",
+            $resp = Http::timeout(10)->connectTimeout(3.0)->post(
+                "https://generativelanguage.googleapis.com/v1beta/{$visionModel}:generateContent?key={$geminiKey}",
                 [
                     'contents' => [[
                         'parts' => [
@@ -6052,7 +6057,6 @@ class AiChatService
                 $configuredModel,
                 'models/gemini-flash-lite-latest',
                 'models/gemini-3.5-flash-lite',
-                'models/gemini-3.8-flash',
                 'models/gemini-flash-latest',
             ]));
 
@@ -6060,8 +6064,8 @@ class AiChatService
 
             foreach ($modelsToTry as $currentModel) {
                 try {
-                    $response = Http::timeout(10.0)
-                        ->connectTimeout(3.5)
+                    $response = Http::timeout(6.5)
+                        ->connectTimeout(2.5)
                         ->post("https://generativelanguage.googleapis.com/v1beta/{$currentModel}:generateContent?key={$geminiKey}", [
                             'systemInstruction' => [
                                 'parts' => [

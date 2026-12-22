@@ -4164,10 +4164,17 @@ class AiChatService
             }
         }
 
-        // 1b. Natural free-form multi-field extraction (e.g., "اسمي خالد وجوالي 0551234567 وتوصيل لحي العليا بالرياض")
-        if ($this->extractInlineOrderFieldsFromNaturalText($rawTrim, $normMsg, $fields, $draft)) {
+        // 1b. Natural free-form multi-field extraction & mid-review field edits
+        // (e.g., "اسمي انور سالم", "عدلي الاسم انور سالم", "غير العنوان لحي العليا", "اسمي خالد وجوالي 055...")
+        $wasAwaitingConfirm = !empty($draft['awaiting_confirmation']);
+        $updatedFieldDuringReview = false;
+        if ($this->extractInlineOrderFieldsFromNaturalText($rawTrim, $normMsg, $fields, $draft, $wasAwaitingConfirm)) {
             $captured = true;
             $draft['cart_stage'] = 'collecting_info';
+            if ($wasAwaitingConfirm) {
+                $updatedFieldDuringReview = true;
+                $isOrderConfirmTap = false;
+            }
         }
 
         $hasCatalogProducts = $company->hasModule('catalog')
@@ -4224,8 +4231,12 @@ class AiChatService
                     $draft['values']['customer_phone'] = $phoneDigits;
                     $captured = true;
                 }
-            } elseif ($target === 'customer_name' && (preg_match('/^\d+$/', strtr($rawTrim, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9'])) || mb_strlen($normMsg) < 2)) {
-                $fieldValidationError = 'يرجى كتابة **اسمك الكامل** (بالحروف) لإتمام تسجيل الطلب.';
+            } elseif ($target === 'customer_name' && (
+                preg_match('/^\d+$/', strtr($rawTrim, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9']))
+                || mb_strlen($normMsg) < 2
+                || preg_match('/^(?:لا(?:\s*هذا)?(?:\s*فقط)?|بس(?:\s*هذا|\s*كذا)?|فقط|خلاص|نعم|ايوه|ايوا|ايه|تمام|موافق|اكيد|يكفي|كفايه|توصيل|استلام|كاش|تحويل|بكم|السعر)[\s!؟?]*$/ui', $normMsg)
+            )) {
+                $fieldValidationError = 'يرجى كتابة **اسمك الكامل** (مثلاً: أنور سالم) لإتمام تسجيل الطلب.';
             } elseif ($target === 'delivery_type' && !preg_match('/(توصيل|توصل|شحن|ديليفري|استلام|اتسلام|تسليم|متجر|فرع|بنفسي|حضوري|delivery|pickup|store)/ui', $normMsg)) {
                 $fieldValidationError = 'يرجى تحديد طريقة الاستلام بوضوح: اكتب **توصيل** أو **استلام من المتجر**.';
             } elseif ($target === 'address' && (mb_strlen($normMsg) < 3 || preg_match('/^(.)\1{1,}$/u', preg_replace('/\s+/u', '', $normMsg)))) {
@@ -4320,7 +4331,10 @@ class AiChatService
             $contextData['order_draft'] = $draft;
             $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
 
-            $reviewLines = ["🧾 **مراجعة تفاصيل طلبك قبل التأكيد:**", ''];
+            $reviewHeader = !empty($updatedFieldDuringReview)
+                ? "✅ **تم تحديث بياناتك! إليك مراجعة تفاصيل طلبك قبل التأكيد:**"
+                : "🧾 **مراجعة تفاصيل طلبك قبل التأكيد:**";
+            $reviewLines = [$reviewHeader, ''];
             if (!empty($draft['cart'])) {
                 $reviewLines[] = $this->formatCartSummaryBlock($draft['cart']);
             } else {
@@ -4614,20 +4628,23 @@ class AiChatService
     }
 
     /**
-     * Extract multiple order fields naturally from a free-form Arabic sentence (without requiring "label: value" format).
+     * Extract (or update) order fields naturally from a free-form Arabic sentence (without requiring "label: value" format).
      */
     protected function extractInlineOrderFieldsFromNaturalText(
         string $rawTrim,
         string $normMsg,
         array $fields,
-        array &$draft
+        array &$draft,
+        bool $allowOverwrite = false
     ): bool {
         $fieldKeys = array_column($fields, 'key');
         $ascii = strtr($rawTrim, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9']);
+        $hasEditVerb = (bool) preg_match('/(?:عدل|عدلي|تعديل|غير|غيري|تغيير|صحح|بدل|خلي|خليه|اسمي|الاسم|جوالي|رقمي|عنواني|العنوان)/u', $normMsg);
+        $canOverwrite = $allowOverwrite || $hasEditVerb;
         $extracted = false;
 
-        // 1. Inline phone number (e.g. "جوالي 0551234567" or standalone 8-15 digit phone inside a sentence)
-        if (in_array('customer_phone', $fieldKeys, true) && empty($draft['values']['customer_phone'])) {
+        // 1. Inline phone number (e.g. "جوالي 0551234567" or "غير الرقم 055...")
+        if (in_array('customer_phone', $fieldKeys, true) && (empty($draft['values']['customer_phone']) || $canOverwrite)) {
             if (preg_match('/(?<!\d)(?:\+?\d[\d\s\-]{7,15}\d)(?!\d)/', $ascii, $pm)) {
                 $digits = preg_replace('/\D/', '', $pm[0]) ?? '';
                 if (strlen($digits) >= 8 && strlen($digits) <= 15) {
@@ -4637,41 +4654,49 @@ class AiChatService
             }
         }
 
-        // 2. Inline customer name (e.g. "اسمي خالد العتيبي وجوالي...")
-        if (in_array('customer_name', $fieldKeys, true) && empty($draft['values']['customer_name'])) {
-            if (preg_match('/(?:اسمي|الاسم(?:\s*الكامل)?)\s+([\p{Arabic}A-Za-z\s]{2,40}?)(?=\s+(?:و?جوال|و?رقم|و?هاتف|و?توصيل|و?استلام|و?عنوان|و?في|و?حي|و?الرياض|و?جده|و?الدمام|\d{7,})|$|[،,\n])/u', $rawTrim, $nm)) {
-                $cleanName = trim($nm[1]);
+        // 2. Inline customer name (e.g. "اسمي انور سالم", "الاسم انور سالم", "عدلي الاسم انور سالم", "غير الاسم الى انور سالم")
+        if (in_array('customer_name', $fieldKeys, true) && (empty($draft['values']['customer_name']) || $canOverwrite)) {
+            if (preg_match('/(?:(?:عدل|عدلي|غير|غيري|صحح|خلي|خليه)\s+)?(?:اسمي|الاسم(?:\s*الكامل)?|اسم\s*العميل)\s*(?:هو|الى|إلى|لـ|:)?\s*([\p{Arabic}A-Za-z\s]{2,50}?)(?=\s+(?:و?جوال|و?رقم|و?هاتف|و?توصيل|و?استلام|و?عنوان|و?في|و?حي|و?الرياض|و?جده|و?الدمام|\d{7,})|$|[،,\n])/u', $rawTrim, $nm)) {
+                $cleanName = trim((string) preg_replace('/^(?:هو|الى|إلى|لـ)\s+/u', '', trim($nm[1])));
                 if (mb_strlen($cleanName) >= 2) {
                     $draft['values']['customer_name'] = $cleanName;
+                    $draft['name'] = $cleanName;
                     $extracted = true;
                 }
             }
         }
 
         // 3. Inline delivery_type + address together (e.g. "توصيل لحي العليا بالرياض" or "استلام من المتجر")
-        if (in_array('delivery_type', $fieldKeys, true) && empty($draft['values']['delivery_type'])) {
+        if (in_array('delivery_type', $fieldKeys, true) && (empty($draft['values']['delivery_type']) || $canOverwrite)) {
             if (preg_match('/(استلام\s*(?:من\s*)?(?:المتجر|الفرع)|استلمها?\s*بنفسي|حضوري|pickup)/ui', $normMsg)) {
                 $draft['values']['delivery_type'] = 'استلام من المتجر';
+                $draft['values']['address'] = 'استلام من المتجر';
+                $draft['address'] = 'استلام من المتجر';
                 $extracted = true;
             } elseif (preg_match('/(توصيل|توصل|وصلها|شحن|ديليفري|delivery)/ui', $normMsg)) {
                 $draft['values']['delivery_type'] = 'توصيل';
+                if (($draft['values']['address'] ?? '') === 'استلام من المتجر') {
+                    $draft['values']['address'] = '';
+                    $draft['address'] = null;
+                }
                 $extracted = true;
             }
         }
 
-        if (in_array('address', $fieldKeys, true) && empty($draft['values']['address'])) {
-            if (preg_match('/(?:توصيل|توصل|وصلها|شحن|عنواني|العنوان)\s*(?:الى|إلى|لـ|ل|في|على)?\s*([\p{Arabic}A-Za-z0-9\s،,\-]{4,120})/u', $rawTrim, $am)) {
-                $addrCandidate = trim((string) preg_replace('/^(?:لو\s*سمحت|من\s*فضلك|الرجاء|ابي|ابغى|ابغا)\s*/u', '', trim($am[1])));
+        if (in_array('address', $fieldKeys, true) && (empty($draft['values']['address']) || $canOverwrite)) {
+            if (preg_match('/(?:توصيل|توصل|وصلها|شحن|عنواني|العنوان)\s*(?:الى|إلى|لـ|ل|في|على|:)?\s*([\p{Arabic}A-Za-z0-9\s،,\-]{4,120})/u', $rawTrim, $am)) {
+                $addrCandidate = trim((string) preg_replace('/^(?:لو\s*سمحت|من\s*فضلك|الرجاء|ابي|ابغى|ابغا|هو)\s*/u', '', trim($am[1])));
                 $addrCandidate = trim((string) preg_replace('/(?:\s+(?:و?جوال|و?رقم|و?هاتف|و?دفع|و?الدفع|و?تحويل|و?كاش).*)$/u', '', $addrCandidate));
                 if (mb_strlen($addrCandidate) >= 4 && !preg_match('/^(?:توصيل|شحن|من\s*المتجر|الطلب|المتجر)$/ui', $this->normalizeArabic($addrCandidate))) {
                     $draft['values']['address'] = $addrCandidate;
+                    $draft['address'] = $addrCandidate;
                     $extracted = true;
                 }
             }
         }
 
         // 4. Inline payment method (e.g. "الدفع عند الاستلام" / "تحويل بنكي" / "كاش")
-        if (in_array('payment_method', $fieldKeys, true) && empty($draft['values']['payment_method'])) {
+        if (in_array('payment_method', $fieldKeys, true) && (empty($draft['values']['payment_method']) || $canOverwrite)) {
             if (preg_match('/(عند\s*الاستلام|كاش|نقد|cod)/ui', $normMsg)) {
                 $draft['values']['payment_method'] = 'الدفع عند الاستلام';
                 $extracted = true;

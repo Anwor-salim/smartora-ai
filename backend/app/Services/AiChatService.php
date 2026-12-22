@@ -4730,10 +4730,13 @@ class AiChatService
         }
 
         // 2. Inline customer name (e.g. "اسمي انور سالم", "الاسم انور سالم", "عدلي الاسم انور سالم", "غير الاسم الى انور سالم")
+        // Avoid false match on customization phrases like "تكتب اسمي علا كوب سيراميك"
         if (in_array('customer_name', $fieldKeys, true) && (empty($draft['values']['customer_name']) || $canOverwrite)) {
-            if (preg_match('/(?:(?:عدل|عدلي|غير|غيري|صحح|خلي|خليه)\s+)?(?:اسمي|الاسم(?:\s*الكامل)?|اسم\s*العميل)\s*(?:هو|الى|إلى|لـ|:)?\s*([\p{Arabic}A-Za-z\s]{2,50}?)(?=\s+(?:و?جوال|و?رقم|و?هاتف|و?توصيل|و?استلام|و?عنوان|و?في|و?حي|و?الرياض|و?جده|و?الدمام|\d{7,})|$|[،,\n])/u', $rawTrim, $nm)) {
+            if (preg_match('/(?<!تكتب\s)(?<!يكتب\s)(?<!اكتب\s)(?<!تطبع\s)(?<!يطبع\s)(?<!اطبع\s)(?:(?:عدل|عدلي|غير|غيري|صحح|خلي|خليه)\s+)?(?:اسمي|الاسم(?:\s*الكامل)?|اسم\s*العميل)\s*(?:هو|الى|إلى|لـ|:)?\s*([\p{Arabic}A-Za-z\s]{2,50}?)(?=\s+(?:و?جوال|و?رقم|و?هاتف|و?توصيل|و?استلام|و?عنوان|و?في|و?حي|و?الرياض|و?جده|و?الدمام|\d{7,})|$|[،,\n])/u', $rawTrim, $nm)) {
                 $cleanName = trim((string) preg_replace('/^(?:هو|الى|إلى|لـ)\s+/u', '', trim($nm[1])));
-                if (mb_strlen($cleanName) >= 2) {
+                $cleanNameNorm = $this->normalizeArabic($cleanName);
+                $isCustomizationTarget = (bool) preg_match('/^(?:علا|علي|على|فوق)\b|\b(?:كوب|مج|سيراميك|زجاجي|فازه|صينيه|شمعه|بوكس|هديه|منتج)\b/u', $cleanNameNorm);
+                if (mb_strlen($cleanName) >= 2 && !$isCustomizationTarget) {
                     $draft['values']['customer_name'] = $cleanName;
                     $draft['name'] = $cleanName;
                     $extracted = true;

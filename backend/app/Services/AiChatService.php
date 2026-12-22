@@ -3075,10 +3075,18 @@ class AiChatService
             }
         }
 
-        // 4. Linked Post Comment, Story Reply, Share, or follow-up inquiry referencing active catalog item
+        // 4. Full-catalog / storefront browsing takes priority over any previously viewed single product!
+        $wantsStoreLinkOrCatalog = trim($incomingMessage) === 'BROWSE_CATALOG'
+            || (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|عرض\s*(?:كل\s*)?(?:ال)?منتجات|كل\s*(?:ال)?منتجات|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم|اسعار|الاسعار)[\s📋🛍️!]*$)/ui', $normMsg);
+        if ($wantsStoreLinkOrCatalog && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
+            unset($contextData['active_catalog_item_id']);
+            return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false, $conversation, $contextData);
+        }
+
+        // 5. Linked Post Comment, Story Reply, Share, or follow-up inquiry referencing active catalog item
         $activeItemId = $channelContext['catalog_item_id'] ?? $contextData['active_catalog_item_id'] ?? null;
         $isDirectSource = in_array(($channelContext['source'] ?? ''), ['instagram_comment', 'instagram_story_reply', 'instagram_share', 'buffer_comment'], true);
-        $isPriceOrStockQuery = (bool) preg_match('/(بكم|كم\s*(?:ال)?سعر|السعر|الاسعار|الأسعار|سعر|تفاصيل|متوفر|باقي|كم\s*باقي|الوان|ألوان|مقاس|مقاسات|عرض|معلومات|هذا\s*المنتج|هذا\s*الصنف)/u', $normMsg);
+        $isPriceOrStockQuery = (bool) preg_match('/(بكم|كم\s*(?:ال)?سعر|السعر|الاسعار|الأسعار|سعر|تفاصيل|متوفر|باقي|كم\s*باقي|الوان|ألوان|مقاس|مقاسات|عروض|خصم|تخفيض|معلومات|هذا\s*المنتج|هذا\s*الصنف)/u', $normMsg);
         $isGeneralCatalogPriceQuery = (bool) preg_match('/^(?:السلام\s*عليكم\s*)?(?:بكم(?:\s*السعر)?|كم\s*(?:ال)?سعر|السعر|الاسعار|الأسعار|تفاصيل|التفاصيل|كم|بكم\s*الاكواب|بكم\s*المنتجات|اسعاركم|أسعاركم)[\s؟?؟!]*$/u', $normMsg);
 
         if ($activeItemId && ($isDirectSource || ($isPriceOrStockQuery && !$isGeneralCatalogPriceQuery && !$this->isOrderTriggerMessage($normMsg)))) {
@@ -3088,7 +3096,7 @@ class AiChatService
             }
         }
 
-        // 5. Specific product mention (exact, partial/fuzzy, or catalog number) + price/availability/details OR browsing selection
+        // 6. Specific product mention (exact, partial/fuzzy, or catalog number) + price/availability/details OR browsing selection
         $listedIds = is_array($contextData['last_catalog_list_ids'] ?? null) ? $contextData['last_catalog_list_ids'] : null;
         if (empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
             $parsedBrowse = $this->parseCatalogCartItemsFromText($company, trim($incomingMessage), null, null, $listedIds);
@@ -3104,11 +3112,9 @@ class AiChatService
             }
         }
 
-        // 6. Storefront link, full-catalog browsing, OR general price/comment inquiry without a specific product
-        $wantsStoreLinkOrCatalog = trim($incomingMessage) === 'BROWSE_CATALOG'
-            || (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم|اسعار|الاسعار)[\s📋🛍️!]*$)/ui', $normMsg);
+        // 7. General price/comment inquiry without a specific product -> show FULL catalog
         $isCommentWithoutLinkedProduct = $isDirectSource && !$activeItemId && ($channelContext['source'] ?? '') !== 'buffer_comment';
-        if (($wantsStoreLinkOrCatalog || $isGeneralCatalogPriceQuery || $isCommentWithoutLinkedProduct) && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
+        if (($isGeneralCatalogPriceQuery || $isCommentWithoutLinkedProduct) && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
             return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false, $conversation, $contextData, $isCommentWithoutLinkedProduct ? 'أهلاً بك! 🌷 وصلنا تعليقك على منشورنا — إليك كامل منتجاتنا وأسعارنا الحالية:' : null);
         }
 

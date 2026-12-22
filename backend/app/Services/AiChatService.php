@@ -3593,6 +3593,18 @@ class AiChatService
                             $score += 1;
                         }
                     }
+                    // Contiguous 2-word phrase bonus (e.g. "كوب سيراميك" matches "كوب سيراميك يدوي" over "طقم كوب إسبريسو سيراميك")
+                    $qCount = count($queryTokens);
+                    for ($qi = 0; $qi < $qCount - 1; $qi++) {
+                        $bigram = $queryTokens[$qi] . ' ' . $queryTokens[$qi + 1];
+                        if (mb_strpos($itemNameOnly, $bigram) !== false) {
+                            $score += 4;
+                            if (str_starts_with($itemNameOnly, $bigram)) {
+                                $score += 2;
+                            }
+                            break;
+                        }
+                    }
                     if ($score > 0) {
                         $scores[] = ['item' => $item, 'score' => $score];
                     }

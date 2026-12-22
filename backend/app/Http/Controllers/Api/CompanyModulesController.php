@@ -16,6 +16,7 @@ use App\Services\AutomationService;
 use App\Services\CatalogImportService;
 use App\Services\ChannelMessageService;
 use App\Services\InstagramPublishingService;
+use App\Support\CatalogCustomization;
 use App\Support\CatalogSettings;
 use App\Support\ComplaintSettings;
 use App\Support\OrderSettings;
@@ -887,9 +888,13 @@ class CompanyModulesController extends Controller
         $tz = trim((string) ($company->settings['booking_timezone'] ?? 'Asia/Riyadh')) ?: 'Asia/Riyadh';
 
         return response()->json([
-            'items' => $filtered->map(function (CatalogItem $item) use ($postsByItem, $tz) {
+            'items' => $filtered->map(function (CatalogItem $item) use ($company, $postsByItem, $tz) {
                 $arr = $item->toArray();
                 $arr['in_stock'] = $item->isInStock();
+                $resolvedCust = CatalogCustomization::resolveForItem($company, $item);
+                $arr['effective_customization_options'] = $resolvedCust['options'];
+                $arr['customization_source'] = $resolvedCust['source'];
+                $arr['matched_customization_rules'] = $resolvedCust['matched_rules'];
 
                 $itemPosts = $postsByItem->get($item->id, collect());
                 $publishedPost = $itemPosts->firstWhere('status', 'published');
@@ -919,6 +924,8 @@ class CompanyModulesController extends Controller
             'counts' => $counts,
             'categories' => $categories,
             'settings' => CatalogSettings::forCompany($company),
+            'customization_rules' => CatalogCustomization::rulesForCompany($company),
+            'customization_presets' => CatalogCustomization::industryPresets(),
         ]);
     }
 
@@ -969,6 +976,73 @@ class CompanyModulesController extends Controller
         return response()->json([
             'message' => 'تم حفظ إعدادات حقول الكتالوج بنجاح!',
             ...CatalogSettings::forCompany($company->fresh()),
+        ]);
+    }
+
+    public function catalogCustomizations(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $categories = CatalogItem::where('company_id', $company->id)
+            ->whereNotNull('category')
+            ->where('category', '!=', '')
+            ->distinct()
+            ->pluck('category')
+            ->values()
+            ->all();
+
+        return response()->json([
+            'rules' => CatalogCustomization::rulesForCompany($company),
+            'presets' => CatalogCustomization::industryPresets(),
+            'categories' => $categories,
+        ]);
+    }
+
+    public function updateCatalogCustomizations(Request $request): JsonResponse
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['message' => 'لا توجد منشأة مرتبطة بهذا الحساب'], 404);
+        }
+        if ($resp = $this->ensureModule($company, 'catalog')) {
+            return $resp;
+        }
+
+        $validated = $request->validate([
+            'rules' => 'present|array|max:25',
+            'rules.*.id' => 'nullable|string|max:80',
+            'rules.*.name' => 'nullable|string|max:120',
+            'rules.*.scope' => 'nullable|in:all,category',
+            'rules.*.category' => 'nullable|string|max:100',
+            'rules.*.enabled' => 'nullable|boolean',
+            'rules.*.options' => 'required|array|min:1|max:12',
+            'rules.*.options.*.key' => 'nullable|string|max:80',
+            'rules.*.options.*.label' => 'required|string|max:120',
+            'rules.*.options.*.type' => 'nullable|in:choice,text,boolean,image',
+            'rules.*.options.*.required' => 'nullable|boolean',
+            'rules.*.options.*.prompt' => 'nullable|string|max:240',
+            'rules.*.options.*.placeholder' => 'nullable|string|max:160',
+            'rules.*.options.*.price_delta' => 'nullable|numeric|min:0|max:100000',
+            'rules.*.options.*.choices' => 'nullable|array|max:20',
+            'rules.*.options.*.choices.*.label' => 'nullable|string|max:80',
+            'rules.*.options.*.choices.*.price_delta' => 'nullable|numeric|min:0|max:100000',
+        ]);
+
+        $sanitizedRules = CatalogCustomization::sanitizeRules($validated['rules']);
+        $settings = is_array($company->settings) ? $company->settings : [];
+        $settings['catalog_customization_rules'] = $sanitizedRules;
+        $company->update(['settings' => $settings]);
+
+        return response()->json([
+            'message' => 'تم حفظ قواعد وخيارات التخصيص بنجاح!',
+            'rules' => $sanitizedRules,
+            'presets' => CatalogCustomization::industryPresets(),
         ]);
     }
 
@@ -1117,6 +1191,7 @@ class CompanyModulesController extends Controller
             'gallery_urls.*' => 'nullable|string|max:1000',
             'stock_quantity' => 'nullable|integer|min:0|max:1000000',
             'variants' => 'nullable|array',
+            'customization_options' => 'nullable|array|max:12',
             'extra_fields' => 'nullable|array',
             'is_available' => 'nullable|boolean',
             'sort_order' => 'nullable|integer|min:0',
@@ -1157,6 +1232,7 @@ class CompanyModulesController extends Controller
             'gallery_urls' => !empty($gallery) ? $gallery : null,
             'stock_quantity' => $stockQty,
             'variants' => $this->sanitizeCatalogVariants($validated['variants'] ?? null),
+            'customization_options' => ($cleanCust = CatalogCustomization::sanitizeOptions($validated['customization_options'] ?? [])) ? $cleanCust : null,
             'extra_fields' => !empty($extraClean) ? $extraClean : null,
             'is_available' => $isAvail,
             'sort_order' => (int) ($validated['sort_order'] ?? 0),
@@ -1192,6 +1268,7 @@ class CompanyModulesController extends Controller
             'gallery_urls.*' => 'nullable|string|max:1000',
             'stock_quantity' => 'nullable|integer|min:0|max:1000000',
             'variants' => 'nullable|array',
+            'customization_options' => 'nullable|array|max:12',
             'extra_fields' => 'nullable|array',
             'is_available' => 'nullable|boolean',
             'sort_order' => 'nullable|integer|min:0',
@@ -1232,6 +1309,9 @@ class CompanyModulesController extends Controller
             'gallery_urls' => !empty($gallery) ? $gallery : null,
             'stock_quantity' => $stockQty,
             'variants' => array_key_exists('variants', $validated) ? $this->sanitizeCatalogVariants($validated['variants']) : $item->variants,
+            'customization_options' => array_key_exists('customization_options', $validated)
+                ? (($cleanCust = CatalogCustomization::sanitizeOptions($validated['customization_options'])) ? $cleanCust : null)
+                : $item->customization_options,
             'extra_fields' => !empty($extraClean) ? $extraClean : null,
             'is_available' => $isAvail,
             'sort_order' => array_key_exists('sort_order', $validated) ? (int) $validated['sort_order'] : $item->sort_order,

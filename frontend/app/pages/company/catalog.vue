@@ -60,6 +60,15 @@
       <button
         type="button"
         class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-black transition sm:text-sm"
+        :class="activeTab === 'customizations' ? 'bg-[#10B981] text-white' : 'bg-white text-slate-600 hover:bg-slate-100'"
+        @click="activeTab = 'customizations'"
+      >
+        <Sparkles class="h-4 w-4" />
+        <span>خيارات التخصيص حسب المجال ({{ customizationRules.length }})</span>
+      </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-black transition sm:text-sm"
         :class="activeTab === 'settings' ? 'bg-[#10B981] text-white' : 'bg-white text-slate-600 hover:bg-slate-100'"
         @click="activeTab = 'settings'"
       >
@@ -166,6 +175,13 @@
                         <span v-if="it.variants?.sizes?.length" class="text-sky-700 font-bold">
                           مقاسات: {{ it.variants.sizes.join('، ') }}
                         </span>
+                        <span
+                          v-if="it.effective_customization_options?.length"
+                          class="inline-flex items-center gap-1 rounded-md bg-violet-50 px-1.5 py-0.5 font-extrabold text-violet-700"
+                          :title="it.effective_customization_options.map((o: any) => o.label).join(' • ')"
+                        >
+                          ✨ {{ it.effective_customization_options.length }} خيارات تخصيص
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -270,7 +286,144 @@
       </div>
     </template>
 
-    <!-- TAB 2: FIELD SETTINGS -->
+    <!-- TAB 2: CUSTOMIZATION RULES & INDUSTRY PRESETS -->
+    <template v-else-if="activeTab === 'customizations'">
+      <div class="space-y-5">
+        <!-- Intro + Industry Presets -->
+        <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-4">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 class="text-base font-black text-[#181A1F]">خيارات التخصيص حسب مجال المتجر</h2>
+              <p class="mt-0.5 text-xs text-slate-500">
+                حدّد خطوات التخصيص التي يختارها العميل عند طلب المنتج (مثل اللون، النقش والعبارة، المقاس، التغليف أو رفع صورة) وطبّقها على قسم كامل أو كل المنتجات بضغطة زر.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-black text-emerald-700 hover:bg-emerald-100"
+              @click="addBlankCustomizationRule"
+            >
+              <Plus class="h-4 w-4" />
+              <span>إنشاء قاعدة تخصيص جديدة</span>
+            </button>
+          </div>
+
+          <div>
+            <p class="mb-2.5 text-xs font-extrabold text-slate-500">قوالب جاهزة حسب مجالك (اضغط على مجالك لإضافة قاعدة جاهزة قابلة للتعديل):</p>
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              <button
+                v-for="preset in customizationPresets"
+                :key="preset.id"
+                type="button"
+                class="flex items-start gap-3 rounded-2xl border border-gray-200 bg-slate-50/60 p-3.5 text-start transition hover:border-[#10B981] hover:bg-emerald-50/50"
+                @click="applyIndustryPresetToRules(preset)"
+              >
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-xl shadow-2xs">
+                  {{ preset.icon }}
+                </span>
+                <div class="min-w-0">
+                  <p class="text-xs font-black text-[#181A1F]">{{ preset.name }}</p>
+                  <p class="mt-0.5 text-[11px] leading-relaxed text-slate-500">{{ preset.description }}</p>
+                  <span class="mt-1.5 inline-block rounded-md bg-emerald-100/80 px-2 py-0.5 text-[10px] font-black text-emerald-800">
+                    + تطبيق القالب ({{ preset.options?.length || 0 }} خطوات)
+                  </span>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Active Rules Builder -->
+        <div v-if="!customizationRules.length" class="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center space-y-2">
+          <p class="text-sm font-black text-slate-600">لا توجد قواعد تخصيص مفعّلة بعد</p>
+          <p class="text-xs text-slate-400">
+            اختر أحد القوالب الجاهزة بالأعلى (مثل «أكواب وهدايا بالنقش») أو اضغط «إنشاء قاعدة تخصيص جديدة» للبدء.
+          </p>
+        </div>
+
+        <div
+          v-for="(rule, rIdx) in customizationRules"
+          :key="rule.id + '_' + rIdx"
+          class="rounded-2xl border bg-white p-5 space-y-4 transition"
+          :class="rule.enabled ? 'border-gray-200' : 'border-gray-100 opacity-70'"
+        >
+          <div class="grid grid-cols-1 gap-3 border-b border-gray-100 pb-4 md:grid-cols-12 md:items-end">
+            <div class="md:col-span-4">
+              <label class="mb-1 block text-[11px] font-extrabold text-slate-500">اسم القاعدة</label>
+              <input
+                v-model="rule.name"
+                type="text"
+                placeholder="مثال: تخصيص الأكواب بالنقش"
+                class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none"
+              />
+            </div>
+
+            <div class="md:col-span-3">
+              <label class="mb-1 block text-[11px] font-extrabold text-slate-500">نطاق التطبيق</label>
+              <select
+                v-model="rule.scope"
+                class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none"
+              >
+                <option value="all">جميع المنتجات في المتجر</option>
+                <option value="category">تصنيف / قسم محدد فقط</option>
+              </select>
+            </div>
+
+            <div v-if="rule.scope === 'category'" class="md:col-span-3">
+              <label class="mb-1 block text-[11px] font-extrabold text-slate-500">التصنيف المستهدف</label>
+              <input
+                v-model="rule.category"
+                list="catalog-categories-datalist"
+                type="text"
+                placeholder="اختر أو اكتب اسم التصنيف..."
+                class="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold focus:border-[#10B981] focus:outline-none"
+              />
+            </div>
+
+            <div :class="rule.scope === 'category' ? 'md:col-span-2' : 'md:col-span-5'" class="flex items-center justify-end gap-3 pb-1">
+              <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-extrabold text-slate-700">
+                <input v-model="rule.enabled" type="checkbox" class="h-4 w-4 accent-[#10B981]" />
+                <span>مفعّلة</span>
+              </label>
+              <button
+                type="button"
+                class="rounded-lg bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100"
+                title="حذف القاعدة"
+                @click="customizationRules.splice(rIdx, 1)"
+              >
+                <Trash2 class="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <CatalogCustomizationEditor
+            v-model="rule.options"
+            :currency="settingsForm.default_currency || 'ر.س'"
+          />
+        </div>
+
+        <datalist id="catalog-categories-datalist">
+          <option v-for="cat in categories" :key="cat" :value="cat" />
+        </datalist>
+
+        <div class="flex items-center justify-between rounded-2xl border border-emerald-100 bg-emerald-50/50 p-4">
+          <p class="text-xs font-bold text-emerald-900">
+            💡 يمكنك أيضاً إضافة أو تخصيص خطوات مخصصة لمنتج واحد فقط من داخل نافذة تعديل المنتج.
+          </p>
+          <button
+            type="button"
+            :disabled="savingCustomizations"
+            class="inline-flex shrink-0 items-center gap-2 rounded-xl bg-[#10B981] px-5 py-2.5 text-xs font-black text-white hover:bg-[#059669] disabled:opacity-60 sm:text-sm"
+            @click="saveCustomizationRules"
+          >
+            <Save class="h-4 w-4" />
+            <span>{{ savingCustomizations ? 'جاري الحفظ...' : 'حفظ قواعد التخصيص' }}</span>
+          </button>
+        </div>
+      </div>
+    </template>
+
+    <!-- TAB 3: FIELD SETTINGS -->
     <template v-else-if="activeTab === 'settings'">
       <div class="rounded-2xl border border-gray-100 bg-white p-5 space-y-5">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -419,6 +572,7 @@
     <UiModalDialog
       :open="modalOpen"
       :title="editingId ? 'تعديل الصنف' : 'إضافة منتج أو خدمة للكتالوج'"
+      max-width="max-w-3xl"
       @close="modalOpen = false"
     >
       <div class="space-y-4">
@@ -527,6 +681,41 @@
                 />
               </div>
             </div>
+          </div>
+
+          <!-- Product-Specific Customization Options -->
+          <div class="sm:col-span-2 rounded-2xl border border-violet-200/80 bg-violet-50/30 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-black text-[#181A1F]">✨ خيارات تخصيص هذا المنتج (لون، نقش، عبارة، تغليف...)</p>
+                <p class="text-[11px] text-slate-500">
+                  تُضاف فوق قواعد التصنيف العامة أو تستبدلها لهذا المنتج فقط.
+                </p>
+              </div>
+              <select
+                class="rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] font-black text-violet-700 focus:border-violet-400 focus:outline-none"
+                @change="onPickItemPreset($event)"
+              >
+                <option value="">+ تحميل قالب جاهز...</option>
+                <option v-for="p in customizationPresets" :key="p.id" :value="p.id">
+                  {{ p.icon }} {{ p.name }}
+                </option>
+              </select>
+            </div>
+
+            <div
+              v-if="inheritedRuleOptionsForForm.length"
+              class="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-bold text-emerald-800"
+            >
+              يرث هذا المنتج تلقائياً {{ inheritedRuleOptionsForForm.length }} خيار(ات) من قواعد المتجر/التصنيف:
+              <span class="font-black">{{ inheritedRuleOptionsForForm.map((o: any) => o.label).join(' • ') }}</span>
+            </div>
+
+            <CatalogCustomizationEditor
+              v-model="form.customization_options"
+              :currency="form.currency || settingsForm.default_currency || 'ر.س'"
+              empty-text="لا توجد خيارات تخصيص خاصة بهذا المنتج وحده (سيعتمد على قواعد التصنيف إن وُجدت)."
+            />
           </div>
 
           <div class="sm:col-span-2">
@@ -808,13 +997,16 @@ const copyStorefrontUrl = async () => {
   }
 }
 
-const activeTab = ref<'items' | 'settings'>('items')
+const activeTab = ref<'items' | 'customizations' | 'settings'>('items')
 const loading = ref(true)
 const saving = ref(false)
 const savingSettings = ref(false)
+const savingCustomizations = ref(false)
 const items = ref<any[]>([])
 const counts = ref<any>({ all: 0, available: 0, unavailable: 0 })
 const categories = ref<string[]>([])
+const customizationRules = ref<any[]>([])
+const customizationPresets = ref<any[]>([])
 const search = ref('')
 const categoryFilter = ref('')
 const availFilter = ref('all')
@@ -851,8 +1043,27 @@ const form = ref<any>({
   stock_quantity: '',
   colors_text: '',
   sizes_text: '',
+  customization_options: [],
   extra_fields: {},
   is_available: true,
+})
+
+const inheritedRuleOptionsForForm = computed(() => {
+  const cat = String(form.value.category || '').trim().toLowerCase()
+  const out: any[] = []
+  const seen = new Set<string>()
+  for (const r of customizationRules.value) {
+    if (!r?.enabled) continue
+    const matches = r.scope === 'all' || (r.scope === 'category' && cat !== '' && String(r.category || '').trim().toLowerCase() === cat)
+    if (!matches) continue
+    for (const opt of (r.options || [])) {
+      if (opt?.label && !seen.has(opt.key || opt.label)) {
+        seen.add(opt.key || opt.label)
+        out.push(opt)
+      }
+    }
+  }
+  return out
 })
 
 const publishModalOpen = ref(false)
@@ -923,6 +1134,12 @@ const loadCatalog = async () => {
     items.value = res.items || []
     counts.value = res.counts || {}
     categories.value = res.categories || []
+    if (Array.isArray(res.customization_rules)) {
+      customizationRules.value = JSON.parse(JSON.stringify(res.customization_rules))
+    }
+    if (Array.isArray(res.customization_presets)) {
+      customizationPresets.value = res.customization_presets
+    }
     if (res.settings) {
       applySettingsPayload(res.settings)
     }
@@ -985,6 +1202,98 @@ const saveSettings = async () => {
   }
 }
 
+const addBlankCustomizationRule = () => {
+  customizationRules.value.push({
+    id: `rule_${Date.now()}`,
+    name: '',
+    scope: categories.value.length ? 'category' : 'all',
+    category: categories.value[0] || '',
+    enabled: true,
+    options: [
+      {
+        key: `opt_${Date.now()}`,
+        label: '',
+        type: 'choice',
+        required: true,
+        prompt: '',
+        placeholder: '',
+        price_delta: 0,
+        choices: [
+          { label: '', price_delta: 0 },
+          { label: '', price_delta: 0 },
+        ],
+      },
+    ],
+  })
+}
+
+const applyIndustryPresetToRules = (preset: any) => {
+  const matchedCategory = categories.value.find(
+    (c) => preset.default_category_hint && c.includes(preset.default_category_hint.split(' ')[0]),
+  )
+  customizationRules.value.push({
+    id: `${preset.id}_${Date.now()}`,
+    name: `تخصيص: ${preset.name}`,
+    scope: matchedCategory ? 'category' : 'all',
+    category: matchedCategory || '',
+    enabled: true,
+    options: JSON.parse(JSON.stringify(preset.options || [])),
+  })
+  toast.success(`تمت إضافة قالب «${preset.name}»`, 'يمكنك تعديل الخيارات أو الأسعار ثم الضغط على حفظ قواعد التخصيص.')
+}
+
+const onPickItemPreset = (e: Event) => {
+  const sel = e.target as HTMLSelectElement
+  const presetId = sel.value
+  if (!presetId) return
+  const preset = customizationPresets.value.find((p: any) => p.id === presetId)
+  if (preset && Array.isArray(preset.options)) {
+    const existingKeys = new Set((form.value.customization_options || []).map((o: any) => o.key))
+    const cloned = JSON.parse(JSON.stringify(preset.options))
+    for (const opt of cloned) {
+      if (!existingKeys.has(opt.key)) {
+        form.value.customization_options.push(opt)
+      }
+    }
+    toast.success(`تم تحميل قالب «${preset.name}» لهذا المنتج`)
+  }
+  sel.value = ''
+}
+
+const saveCustomizationRules = async () => {
+  for (const r of customizationRules.value) {
+    if (!Array.isArray(r.options) || !r.options.length) {
+      toast.warning('تنبيه', `القاعدة «${r.name || 'بدون اسم'}» لا تحتوي على أي خطوة تخصيص.`)
+      return
+    }
+    for (const opt of r.options) {
+      if (!String(opt.label || '').trim()) {
+        toast.warning('تنبيه', 'يرجى كتابة عنوان لكل خطوة تخصيص.')
+        return
+      }
+      if (opt.type === 'choice' && !(opt.choices || []).some((c: any) => String(c.label || '').trim())) {
+        toast.warning('تنبيه', `يرجى إضافة اختيار واحد على الأقل للخيار «${opt.label}».`)
+        return
+      }
+    }
+  }
+
+  savingCustomizations.value = true
+  try {
+    const res = await request<any>('/company/catalog/customizations', {
+      method: 'PUT',
+      body: { rules: customizationRules.value },
+    })
+    customizationRules.value = JSON.parse(JSON.stringify(res.rules || []))
+    toast.success(res.message || 'تم حفظ قواعد التخصيص بنجاح!')
+    await loadCatalog()
+  } catch (err: any) {
+    toast.error('تعذر حفظ قواعد التخصيص', extractErrorMessage(err))
+  } finally {
+    savingCustomizations.value = false
+  }
+}
+
 const openCreateModal = () => {
   editingId.value = null
   form.value = {
@@ -999,6 +1308,7 @@ const openCreateModal = () => {
     stock_quantity: '',
     colors_text: '',
     sizes_text: '',
+    customization_options: [],
     extra_fields: {},
     is_available: true,
   }
@@ -1019,6 +1329,7 @@ const openEditModal = (it: any) => {
     stock_quantity: it.stock_quantity !== null && it.stock_quantity !== undefined ? String(it.stock_quantity) : '',
     colors_text: Array.isArray(it.variants?.colors) ? it.variants.colors.join('، ') : '',
     sizes_text: Array.isArray(it.variants?.sizes) ? it.variants.sizes.join('، ') : '',
+    customization_options: JSON.parse(JSON.stringify(Array.isArray(it.customization_options) ? it.customization_options : [])),
     extra_fields: { ...(it.extra_fields || {}) },
     is_available: Boolean(it.is_available),
   }
@@ -1192,6 +1503,7 @@ const saveItem = async () => {
         colors: splitList(form.value.colors_text),
         sizes: splitList(form.value.sizes_text),
       },
+      customization_options: Array.isArray(form.value.customization_options) ? form.value.customization_options : [],
     }
     const url = editingId.value ? `/company/catalog/${editingId.value}` : '/company/catalog'
     const method = editingId.value ? 'PUT' : 'POST'

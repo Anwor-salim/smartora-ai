@@ -359,14 +359,14 @@ class AiChatService
             $hasCartItems = !empty($activeDraft['cart']) || !empty($activeDraft['values']['items']);
             if ($hasCartItems) {
                 if (!empty($activeDraft['awaiting_confirmation'])) {
-                    $reply .= "\n\n↩️ سلتك وطلبك ما زالا محفوظين — اضغط «تأكيد الطلب ✅» لإرساله أو «إلغاء الطلب ❌».";
+                    $reply .= "\n\n──────────\n🧾 طلبك جاهز للتأكيد متى ما كنت مستعداً — اضغط «تأكيد الطلب ✅» أو أخبرني بأي تعديل تحبه.";
                     $sideOrderQuickReplies = $channel === 'instagram' ? [
                         ['title' => 'تأكيد الطلب ✅', 'payload' => 'CONFIRM_ORDER'],
                         ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
                         ['title' => 'إلغاء الطلب ❌', 'payload' => 'CLEAR_CART'],
                     ] : null;
                 } elseif (!empty($activeDraft['adding_more']) || ($activeDraft['cart_stage'] ?? '') === 'browsing_cart') {
-                    $reply .= "\n\n🛒 سلتك ما زالت محفوظة! أرسل رقم أو اسم منتج لإضافته، أو اضغط «إتمام الطلب ✅».";
+                    $reply .= "\n\n──────────\n🛒 سلتك محفوظة — أرسل اسم أو رقم منتج لإضافته، أو اضغط «إتمام الطلب ✅».";
                     $sideOrderQuickReplies = $channel === 'instagram' ? [
                         ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
                         ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
@@ -376,11 +376,16 @@ class AiChatService
                     $oCfg = OrderSettings::forCompany($company);
                     $askedField = collect($oCfg['fields'])->firstWhere('key', $activeDraft['last_asked']);
                     if ($askedField) {
-                        $reply .= "\n\n↩️ ولإكمال طلبك الحالي (سلتك محفوظة 🛒): يرجى تزويدي بـ {$askedField['label']}.";
+                        $shortAsk = $this->friendlyShortFieldReminder((string) $activeDraft['last_asked'], (string) $askedField['label']);
+                        $reply .= "\n\n──────────\n🛒 سلتك محفوظة — {$shortAsk}";
                         $sideOrderQuickReplies = $this->quickRepliesForOrderField((string) $activeDraft['last_asked'], $channel);
                     }
                 }
             }
+        } elseif ($channel === 'instagram' && $company->hasModule('catalog') && !$isPublicBufferComment) {
+            $sideOrderQuickReplies = [
+                ['title' => 'عرض الكتالوج 📋', 'payload' => 'BROWSE_CATALOG'],
+            ];
         }
 
         // 8. Persist Updated Conversation Context, State & Rolling Summary
@@ -3631,17 +3636,18 @@ class AiChatService
         }
         $total = 0.0;
         $currency = $defaultCurrency;
-        $lines = ['🛒 **ملخص سلتك الحالية:**'];
+        $lines = ['🛒 ملخص السلة:'];
         foreach ($cart as $idx => $ci) {
             $num = $idx + 1;
             $qty = max(1, (int) ($ci['quantity'] ?? 1));
             $sub = round((float) ($ci['subtotal'] ?? ((float) $ci['unit_price'] * $qty)), 2);
             $currency = (string) ($ci['currency'] ?? $currency);
             $varNote = !empty($ci['variant_choice']) ? " ({$ci['variant_choice']})" : '';
-            $lines[] = "{$num}. **{$ci['name']}**{$varNote} × {$qty} = **" . $this->formatPriceNumber($sub) . " {$currency}**";
+            $lines[] = "{$num}) {$ci['name']}{$varNote} × {$qty} — " . $this->formatPriceNumber($sub) . " {$currency}";
             $total += $sub;
         }
-        $lines[] = "💰 **الإجمالي:** **" . $this->formatPriceNumber(round($total, 2)) . " {$currency}**";
+        $lines[] = '💰 الإجمالي: ' . $this->formatPriceNumber(round($total, 2)) . " {$currency}";
+
         return implode("\n", $lines);
     }
 
@@ -3821,9 +3827,10 @@ class AiChatService
         $listedIdsCtx = is_array($contextData['last_catalog_list_ids'] ?? null) ? $contextData['last_catalog_list_ids'] : null;
         $parsedCart = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx, $listedIdsCtx);
 
-        $isExplicitOrderPhrase = (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|ممكن اطلب|ابغا هذا|ابغي هذا|ابي هذا|باخذ هذا|بغيت هذا|اخترت هذا|ابغا اطلبه|ابغي اطلبه|ابي اطلبه|اطلب الان|اطلب الآن|اضف للسله|أضف للسلة|اضافه للسله|place order|i want to order|order this|buy this)/ui', $normMsg);
-        $isOrderVerb = (bool) preg_match('/(ابغي|ابغا|ابي|اريد|بغيت|باخذ|اخذ|اختار|اخترت|اطلب|اشتري|احجز|سجل|توصيل|استلام|اضف|اضافه|order|buy|purchase)/ui', $normMsg);
-        $isOrderQuestion = (bool) preg_match('/^(?:كم|وين|اين|هل|ما\s*هي|ماهي|ايش|وش|متي|كيف|عندكم)\b|[?؟]$/u', $normMsg);
+        $isExplicitOrderPhrase = (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|ممكن اطلب|ممكن تاخذ طلبي|تاخذ طلبي|خذ طلبي|تقدر تاخذ طلبي|سوي لي طلب|سويلي طلب|اعمل لي طلب|ابغا هذا|ابغي هذا|ابي هذا|باخذ هذا|بغيت هذا|اخترت هذا|ابغا اطلبه|ابغي اطلبه|ابي اطلبه|اطلب الان|اطلب الآن|اضف للسله|أضف للسلة|اضافه للسله|place order|i want to order|order this|buy this)/ui', $normMsg);
+        $isOrderVerb = (bool) preg_match('/(ابغي|ابغا|ابي|اريد|بغيت|باخذ|اخذ|تاخذ|خذ|اختار|اخترت|اطلب|طلبي|طلب|اشتري|احجز|سجل|سوي|توصيل|استلام|اضف|اضافه|تكتب|تطبع|اطبع|اكتب|order|buy|purchase)/ui', $normMsg);
+        $isPoliteOrderStart = (bool) preg_match('/^(?:هل\s+)?(?:ممكن|تقدر|اقدر|ينفع)\s+(?:تاخذ|تأخذ|تسوي|تعمل|تجهز|تسجل|اطلب|تكتب|تطبع)/ui', $normMsg);
+        $isOrderQuestion = !$isPoliteOrderStart && !$isExplicitOrderPhrase && (bool) preg_match('/^(?:كم|وين|اين|هل|ما\s*هي|ماهي|ايش|وش|متي|كيف|عندكم)\b|[?؟]$/u', $normMsg);
         $isProductSelectionTrigger = !empty($parsedCart['items']) && $isOrderVerb && !$isOrderQuestion;
         $isAddToCartTap = (bool) preg_match('/^(?:ADD_ACTIVE_ITEM|ADD_ITEM:\d+)$/', $rawTrim)
             || (bool) preg_match('/^(?:اضف\s*للسله|اضافه\s*للسله|ضيفه\s*للسله|اضفه\s*للسله|اضف\s*الي\s*السله|اطلب\s*الان)[\s🛒✅➕!]*$/ui', $normMsg);
@@ -3833,6 +3840,7 @@ class AiChatService
             || (bool) preg_match('/^(?:عرض\s*السله|السله|وش\s*في\s*سلتي|محتويات\s*السله|تفريغ\s*السله|اضافه\s*منتج\s*اخر|اتمام\s*الطلب|تاكيد\s*الطلب)[\s🛒✅➕🗑️❌!]*$/ui', $normMsg);
         $isContextAffirmativeOrder = !$hasDraft
             && !empty($contextData['active_catalog_item_id'])
+            && ($contextData['last_intent'] ?? '') === 'catalog_product_info'
             && (bool) preg_match('/^(?:نعم|ايوه|ايوا|ايه|اي|اكيد|اطلب|ابغاه|ابغيه|ابيه|ابغا\s*اطلبه|ابغي\s*اطلبه|ابي\s*اطلبه|yes|yeah|sure|ok)$/ui', $normMsg);
         $isOrderTrigger = $isExplicitOrderPhrase || $isProductSelectionTrigger || $isCartShortcut || $isContextAffirmativeOrder;
 
@@ -3845,12 +3853,12 @@ class AiChatService
         }
 
         if ($hasDraft && ($this->isBookingAbandonmentMessage($normMsg, false) || $rawTrim === 'CLEAR_CART' || (bool) preg_match('/^(?:تفريغ\s*السله|امسح\s*السله|الغاء\s*السله|الغاء\s*الطلب|تعديل\s*\/\s*الغاء|clear\s*cart)[\s🗑️❌!]*$/ui', $normMsg))) {
-            unset($contextData['order_draft']);
+            unset($contextData['order_draft'], $contextData['active_catalog_item_id']);
             $contextData['last_intent'] = 'order_cancelled';
             $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
 
             return [
-                'reply' => 'تم إلغاء السلة والطلب بنجاح. تقدر ترسل «الكتالوج» في أي وقت للتصفح من جديد!',
+                'reply' => "تم إلغاء الطلب وتفريغ السلة بنجاح ✅\n\nمتى ما حبيت تتصفح أو تطلب من جديد، أنا حاضر لخدمتك!",
                 'conversation_state' => 'browsing',
                 'intent' => 'order_cancelled',
                 'instagram_quick_replies' => $channel === 'instagram' ? [
@@ -4286,34 +4294,41 @@ class AiChatService
             $draft['missed_turns'] = $captured || $isFreshStart ? 0 : (((int) ($draft['missed_turns'] ?? 0)) + 1);
             $draft['updated_at'] = Carbon::now()->toIso8601String();
 
-            $welcome = $welcomeMsg !== '' ? $welcomeMsg : "بكل سرور! لتسجيل طلبك لدى **{$company->name}**";
-            $cartBanner = count($draft['cart']) > 1 ? ($this->formatCartSummaryBlock($draft['cart']) . "\n\n") : '';
+            $cartSummaryLine = '';
+            if (!empty($draft['cart']) && ($isFreshStart || count($draft['cart']) > 1)) {
+                $cartSummaryLine = $this->formatCartSummaryBlock($draft['cart']) . "\n";
+                if (!empty($draft['values']['notes'])) {
+                    $cartSummaryLine .= "📝 ملاحظة التخصيص: {$draft['values']['notes']}\n";
+                }
+                $cartSummaryLine .= "\n";
+            }
+
             $crossSellHint = '';
             if ($isFreshStart && !empty($draft['cart']) && count($draft['cart']) === 1) {
                 $rec = $this->findCrossSellRecommendations($company, $draft['cart'], 1)->first();
                 if ($rec) {
-                    $crossSellHint = "\n💡 *لإضافة صنف آخر قبل الإتمام (مثلاً: **{$rec->name}** بـ " . $this->formatPriceNumber((float) $rec->price) . " {$rec->currency}) اكتب: «أضف اسم المنتج».*";
+                    $crossSellHint = "\n\n💡 مقترح إضافي: {$rec->name} (" . $this->formatPriceNumber((float) $rec->price) . " {$rec->currency}) — اكتب «أضف» إذا حاب تضيفه.";
                 }
             }
 
             if ($isFreshStart && $collectionMode === 'all_at_once') {
                 $draft['asked_overview'] = true;
+                $welcome = $welcomeMsg !== '' ? $welcomeMsg : "أبشر! يسعدنا تجهيز طلبك من {$company->name} ✨";
                 $listLines = array_map(
-                    fn ($f) => "• **{$f['label']}**" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
+                    fn ($f) => "• {$f['label']}" . (!empty($f['prompt']) ? " ({$f['prompt']})" : ''),
                     $missingRequired
                 );
-                $reply = $cartBanner . $welcome . ($welcomeMsg !== '' ? "\n" : ' ') . "يرجى تزويدي بالبيانات التالية:\n" . implode("\n", $listLines) . $crossSellHint;
+                $reply = $cartSummaryLine . $welcome . "\n\nلإتمام الطلب أرسل لي البيانات التالية:\n" . implode("\n", $listLines) . $crossSellHint;
             } else {
                 $draft['asked_overview'] = false;
                 if ($fieldValidationError !== null) {
                     $reply = $fieldValidationError;
                 } else {
-                    $prefix = $isFreshStart ? ($welcome . "\n") : 'شكراً لك! ';
-                    $promptHint = !empty($nextField['prompt']) ? "\n({$nextField['prompt']})" : '';
-                    $storeUrlHint = ($nextField['key'] === 'items' && $company->hasModule('catalog') && ($sUrl = $this->buildStorefrontUrl($company)))
-                        ? "\n\n🌐 أو تصفح الكتالوج واطلب مباشرة من المتجر:\n{$sUrl}"
-                        : '';
-                    $reply = "{$cartBanner}{$prefix}يرجى تزويدي بـ **{$nextField['label']}** للمتابعة.{$promptHint}{$crossSellHint}{$storeUrlHint}";
+                    $stepIntro = $isFreshStart
+                        ? ($welcomeMsg !== '' ? ($welcomeMsg . "\n\n") : "أبشر! يسعدنا تجهيز طلبك ✨\n\n")
+                        : "ممتاز! 👍\n\n";
+                    $stepQuestion = $this->friendlyOrderFieldQuestion($nextField, $channel);
+                    $reply = "{$stepIntro}{$cartSummaryLine}{$stepQuestion}{$crossSellHint}";
                 }
             }
 
@@ -4566,7 +4581,7 @@ class AiChatService
             'type' => 'info',
         ]);
 
-        unset($contextData['order_draft']);
+        unset($contextData['order_draft'], $contextData['active_catalog_item_id']);
         $contextData['last_intent'] = 'order_created';
         $conversation->update([
             'customer_name' => ($customerName !== 'عميل' ? $customerName : null) ?: $conversation->customer_name,
@@ -4575,20 +4590,22 @@ class AiChatService
         ]);
 
         $totalLine = $catalogEstimate['total'] !== null
-            ? "\n• الإجمالي التقديري حسب الكتالوج: **{$catalogEstimate['total']} {$catalogEstimate['currency']}**"
+            ? "\n💰 الإجمالي: {$catalogEstimate['total']} {$catalogEstimate['currency']}"
             : '';
         $phoneVal = trim((string) ($draft['values']['customer_phone'] ?? ''));
-        $phoneLine = $phoneVal !== '' ? "\n• رقم الجوال: {$phoneVal}" : '';
-        $addressLine = $order->delivery_address ? "\n• الاستلام / العنوان: {$order->delivery_address}" : '';
-        $paymentLine = $order->payment_method ? "\n• طريقة الدفع: {$order->payment_method}" : '';
-        $notesLine = $order->notes ? "\n• ملاحظات: {$order->notes}" : '';
+        $phoneLine = $phoneVal !== '' ? "\n📱 الجوال: {$phoneVal}" : '';
+        $addressLine = $order->delivery_address ? "\n🚚 الاستلام: {$order->delivery_address}" : '';
+        $paymentLine = $order->payment_method ? "\n💳 الدفع: {$order->payment_method}" : '';
+        $notesLine = $order->notes ? "\n📝 ملاحظات: {$order->notes}" : '';
 
         return [
-            'reply' => "✅ **تم استلام وتسجيل طلبك بنجاح في {$company->name}!**\n\n"
-                . "• رقم الطلب: **{$order->order_code}**\n"
-                . "• الاسم: **{$order->customer_name}**{$phoneLine}\n"
-                . "• الطلب: {$order->items_summary}{$totalLine}{$addressLine}{$paymentLine}{$notesLine}\n\n"
-                . '📦 سيصلك إشعار فوري هنا عند تجهيز أو شحن طلبك.',
+            'reply' => "✅ تم تأكيد وتسجيل طلبك بنجاح!\n"
+                . "──────────\n"
+                . "🔖 رقم الطلب: {$order->order_code}\n"
+                . "👤 الاسم: {$order->customer_name}{$phoneLine}\n"
+                . "🛍️ الطلب: {$order->items_summary}{$totalLine}{$addressLine}{$paymentLine}{$notesLine}\n"
+                . "──────────\n"
+                . '📦 سيصلك تحديث فوري هنا أول ما يجهز طلبك.',
             'conversation_state' => 'browsing',
             'intent' => 'order_created',
             'instagram_quick_replies' => $channel === 'instagram' ? [
@@ -4596,6 +4613,45 @@ class AiChatService
                 ['title' => 'عرض الكتالوج 📋', 'payload' => 'BROWSE_CATALOG'],
             ] : null,
         ];
+    }
+
+    /**
+     * Warm, mobile-friendly Arabic question for each order collection step.
+     */
+    protected function friendlyOrderFieldQuestion(array $field, string $channel): string
+    {
+        $key = (string) ($field['key'] ?? '');
+        $label = trim((string) ($field['label'] ?? 'البيانات المطلوبة'));
+        $isRichChannel = $channel === 'instagram';
+
+        return match ($key) {
+            'delivery_type' => $isRichChannel
+                ? "🚚 كيف تفضل استلام طلبك؟\nاختر من الأزرار بالأسفل 👇"
+                : "🚚 كيف تفضل استلام طلبك؟ (توصيل أو استلام من المتجر)",
+            'address' => "📍 ما المدينة والحي (أو عنوان التوصيل)؟",
+            'customer_name' => "👤 ما الاسم الكريم لتسجيل الطلب باسمك؟",
+            'customer_phone' => "📱 ما رقم جوالك للتواصل عند التجهيز والتوصيل؟",
+            'payment_method' => $isRichChannel
+                ? "💳 كيف تفضل الدفع؟\nاختر الطريقة المناسبة من الأسفل 👇"
+                : "💳 كيف تفضل الدفع؟ (عند الاستلام أو تحويل بنكي)",
+            'items' => $isRichChannel
+                ? "🛍️ ما المنتجات التي تحب تطلبها؟\nاكتب اسم المنتج أو رقمه، أو اضغط «عرض الكتالوج 📋» بالأسفل."
+                : "🛍️ ما المنتجات التي تحب تطلبها؟ اكتب اسم المنتج والكمية وسأجهزه لك فوراً.",
+            'notes' => "📝 هل عندك أي ملاحظة خاصة (مثل كتابة اسم أو تغليف هدية)؟\nأرسلها الآن أو اكتب «لا» للمتابعة.",
+            default => "تفضل بتزويدي بـ {$label} للمتابعة:" . (!empty($field['prompt']) ? "\n({$field['prompt']})" : ''),
+        };
+    }
+
+    protected function friendlyShortFieldReminder(string $fieldKey, string $label): string
+    {
+        return match ($fieldKey) {
+            'delivery_type' => 'اختر طريقة الاستلام بالأسفل (توصيل أو استلام من المتجر) لنكمل طلبك 👇',
+            'address' => 'أرسل عنوان التوصيل (المدينة والحي) لنكمل طلبك 📍',
+            'customer_name' => 'أرسل اسمك الكريم لنكمل تسجيل طلبك 👤',
+            'customer_phone' => 'أرسل رقم جوالك لنكمل تسجيل طلبك 📱',
+            'payment_method' => 'اختر طريقة الدفع المناسبة بالأسفل لنكمل طلبك 💳',
+            default => "أرسل {$label} لنكمل طلبك فوراً.",
+        };
     }
 
     /**
@@ -4711,6 +4767,17 @@ class AiChatService
             } elseif (preg_match('/(مدي|بطاقه|تابي|تمارا|شبكه)/ui', $normMsg, $payM)) {
                 $draft['values']['payment_method'] = trim($payM[1]);
                 $extracted = true;
+            }
+        }
+
+        // 5. Inline customization / special notes (e.g. "تكتب اسمي على الكوب", "تطبع عليه عبارة ...", "تغليف هدية")
+        if (empty($draft['values']['notes']) || $canOverwrite) {
+            if (preg_match('/((?:تكتب|يكتب|اكتب|كتابه|تطبع|يطبع|اطبع|طباعه|تنقش|نقش|تغليف\s*هدي[هة]|عباره|عبارة|مكتوب\s*عليه|تخصيص)\s*[^\n،,]{2,100})/ui', $rawTrim, $noteM)) {
+                $noteClean = trim($noteM[1]);
+                if (mb_strlen($noteClean) >= 4) {
+                    $draft['values']['notes'] = $noteClean;
+                    $extracted = true;
+                }
             }
         }
 
@@ -5901,18 +5968,29 @@ class AiChatService
             $lines[] = '- الميزانية التي ذكرها العميل: ' . number_format((float) $contextData['mentioned_budget']) . ' ريال';
         }
 
+        if (!empty($contextData['order_draft']) && is_array($contextData['order_draft'])) {
+            $dCart = $contextData['order_draft']['cart'] ?? [];
+            if (!empty($dCart)) {
+                $cartList = implode('، ', array_map(fn ($ci) => ($ci['name'] ?? '') . ' × ' . ($ci['quantity'] ?? 1), $dCart));
+                $lines[] = "- السلة النشطة الحالية للعميل: {$cartList}";
+            }
+            if (!empty($contextData['order_draft']['values']['notes'])) {
+                $lines[] = '- ملاحظة التخصيص المسجّلة للعميل: ' . $contextData['order_draft']['values']['notes'];
+            }
+        }
+
         $hasReadyDocuments = $company->documents()->where('status', 'ready')->exists();
 
         $lines[] = '';
         $lines[] = '[إرشادات وقواعد الرد المعتمد]:';
-        $lines[] = '1. اقرأ كامل سياق الرسائل السابقة واربط الأسئلة القصيرة أو الضمائر (مثل: "كم سعره؟"، "متى دوامهم؟"، "وين موقعها؟") بما تم ذكره سابقاً في المحادثة.';
+        $lines[] = '1. اقرأ كامل سياق الرسائل السابقة واربط الأسئلة القصيرة أو العفوية أو الضمائر (مثل: "اها"، "حلو"، "كم سعره؟"، "تكتبون اسمي عليه؟"، "وش الألوان؟") بما تم ذكره سابقاً في المحادثة، وتجاوب مع أي كلام من العميل بمرونة وذكاء مع البقاء داخل سياق المتجر وخدماته.';
         $lines[] = $hasReadyDocuments
-            ? '2. استند في إجابتك حصراً ودقة إلى المستندات والملفات المرفقة حالياً في قاعدة المعرفة أدناه بوصفها المصدر الأساسي والأحدث (وإن وُجد تعارض بين الملف المرفق والبيانات العامة القديمة للمنشأة فقدّم ما ورد في الملف المرفق)، ولا تخترع أسعاراً أو عيادات أو تفاصيل غير موجودة في البيانات الحالية.'
+            ? '2. استند في إجابتك حصراً ودقة إلى المستندات والملفات المرفقة حالياً في قاعدة المعرفة أدناه بوصفها المصدر الأساسي والأحدث (وإن وُجد تعارض بين الملف المرفق والبيانات العامة القديمة للمنشأة فقدّم ما ورد في الملف المرفق)، ولا تخترع أسعاراً أو منتجات أو تفاصيل غير موجودة.'
             : '2. استند في إجابتك حصراً ودقة إلى بيانات ومعلومات ومستندات المنشأة المرفقة أدناه، ولا تخترع أسعاراً أو تفاصيل غير موجودة.';
         $lines[] = '3. لا تكرر الترحيب أو بيانات الموقع ورقم الهاتف في المحادثات المستمرة إلا إذا سأل العميل عنها.';
-        $lines[] = '4. إذا كانت معلومات العميل ناقصة أو غير محددة، وجّهه بسؤال واحد واضح ومحدد في نهاية الرد بدلاً من طرح عدة أسئلة متفرقة.';
-        $lines[] = '5. إذا سأل عن ميزانية أو صنف غير متوفر بذاته، وضّح له بلطف الخيارات والبدائل الأقرب المتاحة في البيانات.';
-        $lines[] = "6. {$toneInstruction} وطابق لغة العميل (عربي أو إنجليزي) واجعل الرد منسقاً بنقاط واضحة تناسب شاشة الهاتف.";
+        $lines[] = '4. اجعل الرد قصيراً ومنسقاً ومريحاً للقراءة على الهاتف (2 إلى 5 أسطر واضحة بمسافات مريحة وإيموجي خفيفة، بدون أي نجوم ** أو رموز ماركداون، وبدون حشو طويل)، واختم بسؤال واحد بسيط وسهل.';
+        $lines[] = '5. إذا سأل عن ميزانية أو صنف أو تخصيص، ساعده بمرونة واقترح له الخيار الأنسب من الكتالوج مباشرة.';
+        $lines[] = "6. {$toneInstruction} وطابق لغة العميل (عربي أو إنجليزي) واجعل التواصل طبيعياً وودوداً كموظف مبيعات محترف.";
         $lines[] = $bookingEnabled
             ? '7. نظام الحجز التلقائي مفعّل عبر محرك الحجوزات في النظام: لا تؤكد تسجيل أو حجز أي موعد من عندك أبداً ولا تكتب "تم تسجيل/تأكيد حجزك" لأن تسجيل المواعيد والتحقق من السعة يتم حصراً عبر محرك الحجز الآلي. يمكنك فقط سؤال العميل إن كان يرغب في حجز موعد (مثلاً: "هل ترغب في حجز موعد؟") ليتولى محرك الحجز جمع بياناته وتسجيله رسمياً. وعند ذكر تاريخ أي موعد مسجّل للعميل التزم باليوم والتاريخ المحددين في سياق الجلسة بدقة ولا تقل "غداً" لموعد يقع "بعد غد" أو في تاريخ آخر.'
             : '7. خدمة حجز المواعيد عبر المحادثة غير مفعّلة حالياً في هذه المنشأة: لا تعرض على العميل حجز موعد عبر البوت نهائياً، ولا تطلب منه وقتاً أو تاريخاً للحجز. وإذا سأل العميل أو طلب حجز موعد (مثل: كيف أحجز؟ / أبغى أحجز موعد)، اعتذر بلطف وأوضح له بوضوح أنه لا يوجد حجز مواعيد عبر المحادثة حالياً، ووجّهه للتواصل المباشر على الرقم الرسمي للمنشأة أو الحضور.';
@@ -5937,10 +6015,7 @@ class AiChatService
             $lines[] = '8. الخدمات الآلية الإضافية المفعّلة لهذه المنشأة: ' . implode('، ', $activeExtras) . '.';
         }
         if ($company->hasModule('orders')) {
-            $storeUrlHint = ($company->hasModule('catalog') && !empty($company->slug))
-                ? ' أو وجّهه لرابط المتجر المباشر: ' . rtrim((string) env('FRONTEND_URL', url('/')), '/') . '/store/' . $company->slug
-                : '';
-            $lines[] = '9. مهم جداً بخصوص الطلبات: لا تقم أبداً بتأكيد أو قبول أي طلب شراء من تلقاء نفسك (لا تقل "تم قبول طلبك" أو "تم تسجيل طلبك" بدون رقم طلب رسمي). إذا رغب العميل في طلب منتج أو أكثر، وجّهه لكتابة "أبغى أطلب" مع أسماء المنتجات' . $storeUrlHint . ' ليتم تسجيل الطلب رسمياً في النظام.';
+            $lines[] = '9. مهم جداً لتسهيل الطلب داخل المحادثة: نحن نستقبل الطلبات مباشرة هنا داخل المحادثة بدون إرسال العميل للاتصال أو لموقع خارجي (لا ترسل رابط المتجر أبداً إلا إذا طلب العميل الرابط صراحةً). لا تؤكد تسجيل طلب نهائي من تلقاء نفسك بدون رقم طلب رسمي؛ وإذا عبّر العميل عن رغبته بشراء أو تخصيص منتج، رحّب به باختصار واذكر اسم المنتج وسعره وخياراته المتاحة، واطلب منه فقط اختيار المنتج/اللون (مثلاً: «أبغى كوب سيراميك أبيض») لنبدأ تسجيل طلبه هنا فوراً.';
         }
         $lines[] = '';
         $lines[] = "[بيانات ومستندات المنشأة المعتمدة / Company Knowledge Base]:\n" . $knowledgeContext;

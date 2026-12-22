@@ -512,7 +512,9 @@ class SendPulseInstagramService
         string $channel = 'instagram'
     ): array {
         $normalized = strtolower(trim($channel)) === 'messenger' ? 'messenger' : 'instagram';
-        $replyText = trim(str_replace(['**', '`'], '', (string) ($aiResult['reply'] ?? '')));
+        $rawReply = (string) ($aiResult['reply'] ?? '');
+        $replyText = trim((string) preg_replace('/\*+([^*\n]+)\*+/u', '$1', $rawReply));
+        $replyText = trim(str_replace(['**', '`'], '', $replyText));
 
         if ($replyText === '') {
             return ['ok' => false, 'message' => 'نص الرسالة فارغ.'];

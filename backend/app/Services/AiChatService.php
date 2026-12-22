@@ -3094,7 +3094,9 @@ class AiChatService
         $isPriceOrStockQuery = (bool) preg_match('/(بكم|كم\s*(?:ال)?سعر|السعر|الاسعار|الأسعار|سعر|تفاصيل|متوفر|باقي|كم\s*باقي|الوان|ألوان|مقاس|مقاسات|عروض|خصم|تخفيض|معلومات|هذا\s*المنتج|هذا\s*الصنف)/u', $normMsg);
         $isGeneralCatalogPriceQuery = (bool) preg_match('/^(?:السلام\s*عليكم\s*)?(?:بكم(?:\s*السعر)?|كم\s*(?:ال)?سعر|السعر|الاسعار|الأسعار|تفاصيل|التفاصيل|كم|بكم\s*الاكواب|بكم\s*المنتجات|اسعاركم|أسعاركم)[\s؟?؟!]*$/u', $normMsg);
 
-        if ($activeItemId && ($isDirectSource || ($isPriceOrStockQuery && !$isGeneralCatalogPriceQuery && !$this->isOrderTriggerMessage($normMsg)))) {
+        $alreadyShowedThisCard = ($contextData['last_intent'] ?? '') === 'catalog_product_info'
+            && (int) ($contextData['active_catalog_item_id'] ?? 0) === (int) $activeItemId;
+        if ($activeItemId && ($isDirectSource || (!$alreadyShowedThisCard && $isPriceOrStockQuery && !$isGeneralCatalogPriceQuery && !$this->isOrderTriggerMessage($normMsg)))) {
             $item = CatalogItem::where('company_id', $company->id)->find((int) $activeItemId);
             if ($item) {
                 return $this->buildCatalogItemDetailsReply($company, $conversation, $contextData, $item, $channel === 'instagram');
@@ -3128,7 +3130,7 @@ class AiChatService
 
     protected function isOrderTriggerMessage(string $normMsg): bool
     {
-        return (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|place order|i want to order)/ui', $normMsg);
+        return (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|ممكن اطلب|تاخذ طلبي|خذ طلبي|سوي لي طلب|سويلي طلب|اعمل لي طلب|اريد ان تكتب|اريد ان تطبع|تكتب اسمي|تطبع اسمي|place order|i want to order)/ui', $normMsg);
     }
 
     protected function buildOutOfStockAlternativesReply(Company $company, CatalogItem $item): array

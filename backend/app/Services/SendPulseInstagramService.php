@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\CatalogItem;
 use App\Models\Company;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -470,6 +471,254 @@ class SendPulseInstagramService
     }
 
     /**
+     * Send a best-effort "typing..." indicator so the customer sees immediate responsiveness.
+     */
+    public function sendTypingIndicator(Company $company, string $contactId, string $channel = 'instagram'): void
+    {
+        $normalized = strtolower(trim($channel)) === 'messenger' ? 'messenger' : 'instagram';
+        $creds = $this->resolveCredentials($company, $normalized);
+        if (!$creds) {
+            return;
+        }
+        $auth = $this->requestAccessToken($creds['client_id'], $creds['client_secret']);
+        if (!$auth['ok']) {
+            return;
+        }
+
+        $endpoint = self::API_BASE . ($normalized === 'messenger' ? '/messenger/contacts/sendTyping' : '/instagram/contacts/sendTyping');
+        try {
+            Http::timeout(4)
+                ->acceptJson()
+                ->asJson()
+                ->withToken($auth['token'])
+                ->post($endpoint, ['contact_id' => $contactId]);
+        } catch (Throwable) {
+        }
+    }
+
+    /**
+     * Send a rich AI reply via SendPulse (Instagram Product Carousel, Product Image, Quick Reply Buttons + Text).
+     * Automatically falls back to plain text if SendPulse rejects a rich attachment/template.
+     *
+     * @param  array<string, mixed>  $aiResult
+     * @return array{ok: bool, message?: string, raw?: mixed}
+     */
+    public function sendRichAiReply(
+        Company $company,
+        string $contactId,
+        array $aiResult,
+        ?string $botId = null,
+        string $channel = 'instagram'
+    ): array {
+        $normalized = strtolower(trim($channel)) === 'messenger' ? 'messenger' : 'instagram';
+        $replyText = trim(str_replace('**', '', (string) ($aiResult['reply'] ?? '')));
+
+        if ($replyText === '') {
+            return ['ok' => false, 'message' => 'نص الرسالة فارغ.'];
+        }
+
+        if ($normalized !== 'instagram') {
+            return $this->sendTextMessage($company, $contactId, $replyText, $botId, $normalized);
+        }
+
+        $creds = $this->resolveCredentials($company, 'instagram');
+        if (!$creds) {
+            return ['ok' => false, 'message' => 'مفاتيح SendPulse غير مضبوطة لهذا المتجر.'];
+        }
+        $auth = $this->requestAccessToken($creds['client_id'], $creds['client_secret']);
+        if (!$auth['ok']) {
+            return ['ok' => false, 'message' => $auth['message'] ?? 'تعذر الحصول على توكن SendPulse'];
+        }
+
+        $base = rtrim((string) config('app.url', 'https://smartora.orderssoft.com'), '/');
+        $storeUrl = !empty($company->slug) ? "{$base}/store/{$company->slug}" : null;
+
+        $messages = [];
+
+        // 1. Optional Product Carousel (generic_template) for catalog browsing
+        $carouselIds = is_array($aiResult['instagram_carousel_item_ids'] ?? null)
+            ? array_values(array_filter(array_map('intval', $aiResult['instagram_carousel_item_ids'])))
+            : [];
+        $productCardId = !empty($aiResult['instagram_product_card_item_id'])
+            ? (int) $aiResult['instagram_product_card_item_id']
+            : null;
+
+        if (!empty($carouselIds)) {
+            $items = CatalogItem::where('company_id', $company->id)
+                ->whereIn('id', $carouselIds)
+                ->get()
+                ->keyBy('id');
+
+            $elements = [];
+            foreach ($carouselIds as $cid) {
+                $item = $items->get($cid);
+                if (!$item) {
+                    continue;
+                }
+                $img = trim((string) ($item->image_url ?? ''));
+                if ($img === '' || !str_starts_with($img, 'https://')) {
+                    continue;
+                }
+                $priceStr = rtrim(rtrim(number_format((float) $item->price, 2, '.', ''), '0'), '.');
+                $currency = $item->currency ?: 'ر.س';
+                $subParts = ["{$priceStr} {$currency}"];
+                if (!empty($item->category)) {
+                    $subParts[] = (string) $item->category;
+                } elseif (!empty($item->description)) {
+                    $subParts[] = mb_substr(trim((string) $item->description), 0, 50);
+                }
+
+                $element = [
+                    'title' => mb_substr((string) $item->name, 0, 78),
+                    'subtitle' => mb_substr(implode(' • ', $subParts), 0, 78),
+                    'image_url' => $img,
+                    'is_external_attachment' => true,
+                ];
+                if ($storeUrl) {
+                    $element['buttons'] = [[
+                        'type' => 'web_url',
+                        'title' => 'افتح المتجر 🛒',
+                        'url' => $storeUrl,
+                    ]];
+                }
+                $elements[] = $element;
+                if (count($elements) >= 10) {
+                    break;
+                }
+            }
+
+            if (!empty($elements)) {
+                $messages[] = [
+                    'type' => 'generic_template',
+                    'message' => [
+                        'attachment' => [
+                            'type' => 'template',
+                            'payload' => [
+                                'elements' => $elements,
+                            ],
+                        ],
+                    ],
+                ];
+            }
+        } elseif ($productCardId) {
+            $item = CatalogItem::where('company_id', $company->id)->find($productCardId);
+            $img = trim((string) ($item?->image_url ?? ''));
+            if ($img !== '' && str_starts_with($img, 'https://')) {
+                $messages[] = [
+                    'type' => 'image',
+                    'message' => [
+                        'attachment' => [
+                            'type' => 'image',
+                            'payload' => [
+                                'is_external_attachment' => true,
+                                'url' => $img,
+                            ],
+                        ],
+                    ],
+                ];
+            }
+        }
+
+        // 2. Sanitized Quick Replies (Instagram max 13 buttons, max 20 chars each)
+        $quickReplies = [];
+        if (is_array($aiResult['instagram_quick_replies'] ?? null)) {
+            foreach ($aiResult['instagram_quick_replies'] as $qr) {
+                $title = trim((string) ($qr['title'] ?? ''));
+                if ($title === '') {
+                    continue;
+                }
+                $title = mb_substr($title, 0, 20);
+                $quickReplies[] = [
+                    'content_type' => 'text',
+                    'title' => $title,
+                    'payload' => mb_substr(trim((string) ($qr['payload'] ?? $title)), 0, 80),
+                ];
+                if (count($quickReplies) >= 13) {
+                    break;
+                }
+            }
+        }
+
+        // 3. Text bubble(s) — attach quick_replies to the final bubble
+        $chunks = $this->splitMessage($replyText, 950);
+        $lastIdx = count($chunks) - 1;
+        foreach ($chunks as $idx => $chunk) {
+            $msgObj = ['text' => $chunk];
+            if ($idx === $lastIdx && !empty($quickReplies)) {
+                $msgObj['quick_replies'] = $quickReplies;
+            }
+            $messages[] = [
+                'type' => 'text',
+                'message' => $msgObj,
+            ];
+        }
+
+        // If no rich attachments or quick replies were built, use standard plain sender
+        if (count($messages) === count($chunks) && empty($quickReplies)) {
+            return $this->sendTextMessage($company, $contactId, $replyText, $botId, 'instagram');
+        }
+
+        try {
+            $resp = Http::timeout(15)
+                ->acceptJson()
+                ->asJson()
+                ->withToken($auth['token'])
+                ->post(self::API_BASE . '/instagram/contacts/send', [
+                    'contact_id' => $contactId,
+                    'messages' => $messages,
+                ]);
+
+            if ($resp->status() === 401) {
+                $auth = $this->requestAccessToken($creds['client_id'], $creds['client_secret'], true);
+                if ($auth['ok']) {
+                    $resp = Http::timeout(15)
+                        ->acceptJson()
+                        ->asJson()
+                        ->withToken($auth['token'])
+                        ->post(self::API_BASE . '/instagram/contacts/send', [
+                            'contact_id' => $contactId,
+                            'messages' => $messages,
+                        ]);
+                }
+            }
+
+            if ($resp->successful()) {
+                return ['ok' => true, 'raw' => $resp->json() ?? $resp->body()];
+            }
+
+            // Fallback: send text + quick replies without image/carousel, or plain text if still rejected
+            Log::warning("SendPulse rich IG send returned HTTP {$resp->status()} for company {$company->id}: " . mb_substr($resp->body(), 0, 260));
+            if (!empty($quickReplies)) {
+                $textOnlyWithQr = [];
+                foreach ($chunks as $idx => $chunk) {
+                    $mObj = ['text' => $chunk];
+                    if ($idx === $lastIdx) {
+                        $mObj['quick_replies'] = $quickReplies;
+                    }
+                    $textOnlyWithQr[] = ['type' => 'text', 'message' => $mObj];
+                }
+                $retryResp = Http::timeout(15)
+                    ->acceptJson()
+                    ->asJson()
+                    ->withToken($auth['token'])
+                    ->post(self::API_BASE . '/instagram/contacts/send', [
+                        'contact_id' => $contactId,
+                        'messages' => $textOnlyWithQr,
+                    ]);
+                if ($retryResp->successful()) {
+                    return ['ok' => true, 'raw' => $retryResp->json() ?? $retryResp->body()];
+                }
+            }
+
+            return $this->sendTextMessage($company, $contactId, $replyText, $botId, 'instagram');
+        } catch (Throwable $e) {
+            Log::warning('SendPulse rich IG send exception, falling back to plain text: ' . $e->getMessage());
+
+            return $this->sendTextMessage($company, $contactId, $replyText, $botId, 'instagram');
+        }
+    }
+
+    /**
      * Poll recent chats via SendPulse FREE REST API (GET /{channel}/chats) and auto-reply to new inbound customer DMs.
      * Works on SendPulse's $0 Free plan without requiring paid Webhooks!
      *
@@ -595,10 +844,9 @@ class SendPulseInstagramService
                                         'via' => 'rest_comment_poll',
                                     ]
                                 );
-                                $reply = trim(str_replace('**', '', (string) ($aiResult['reply'] ?? '')));
                                 $newCommentKeys[] = $commentKey;
-                                if ($reply !== '') {
-                                    $sendRes = $this->sendTextMessage($company, $contactId, $reply, $botId, 'instagram');
+                                if (!empty($aiResult['reply'])) {
+                                    $sendRes = $this->sendRichAiReply($company, $contactId, $aiResult, $botId, 'instagram');
                                     if (!empty($sendRes['ok'])) {
                                         $replied++;
                                     }
@@ -632,7 +880,27 @@ class SendPulseInstagramService
             $messageId = trim((string) ($lastMsg['id'] ?? $msgData['message_id'] ?? ''));
             $text = trim((string) ($msgData['text'] ?? data_get($msgData, 'message.text') ?? ''));
 
-            if ($messageId === '' || $contactId === '' || $text === '') {
+            // Extract optional inbound product image/screenshot for Gemini Vision lookup
+            $inboundImageUrl = '';
+            $rawAttachments = $lastMsg['attachments'] ?? $msgData['attachments'] ?? [];
+            if (is_array($rawAttachments)) {
+                foreach ($rawAttachments as $att) {
+                    if (!is_array($att)) {
+                        continue;
+                    }
+                    $attType = strtolower((string) ($att['type'] ?? ''));
+                    $attUrl = trim((string) (data_get($att, 'payload.url') ?? $att['url'] ?? ''));
+                    if ($attUrl !== '' && ($attType === 'image' || $attType === '' || str_contains(strtolower($attUrl), '.jpg') || str_contains(strtolower($attUrl), '.png') || str_contains(strtolower($attUrl), '.webp'))) {
+                        $inboundImageUrl = $attUrl;
+                        break;
+                    }
+                }
+            }
+            if ($inboundImageUrl === '' && strtolower((string) ($lastMsg['type'] ?? '')) === 'image') {
+                $inboundImageUrl = trim((string) (data_get($msgData, 'attachment.payload.url') ?? $msgData['url'] ?? ''));
+            }
+
+            if ($messageId === '' || $contactId === '' || ($text === '' && $inboundImageUrl === '')) {
                 $skipped++;
                 continue;
             }
@@ -660,6 +928,23 @@ class SendPulseInstagramService
                 continue;
             }
 
+            $this->sendTypingIndicator($company, $contactId, $normalized);
+
+            $mediaAttachment = null;
+            if ($inboundImageUrl !== '') {
+                try {
+                    $mediaAttachment = app(MediaAttachmentService::class)->storeFromDirectUrl($company, $inboundImageUrl);
+                    if (is_array($mediaAttachment)) {
+                        $mediaAttachment['purpose'] = 'product_inquiry';
+                    }
+                } catch (Throwable $me) {
+                    Log::warning("SendPulse image download failed: " . $me->getMessage());
+                }
+                if ($text === '') {
+                    $text = 'بكم سعر هذا المنتج؟';
+                }
+            }
+
             $isMessenger = $normalized === 'messenger';
             $customerKey = ($isMessenger ? 'sp_fb:' : 'sp:') . $contactId;
             $channelContext = [
@@ -677,15 +962,14 @@ class SendPulseInstagramService
                     $text,
                     $normalized,
                     $senderLabel,
-                    null,
+                    $mediaAttachment,
                     $channelContext
                 );
 
-                $reply = trim(str_replace('**', '', (string) ($aiResult['reply'] ?? '')));
                 $newIds[] = $messageId;
 
-                if ($reply !== '') {
-                    $sendRes = $this->sendTextMessage($company, $contactId, $reply, $botId, $normalized);
+                if (!empty($aiResult['reply'])) {
+                    $sendRes = $this->sendRichAiReply($company, $contactId, $aiResult, $botId, $normalized);
                     if (!empty($sendRes['ok'])) {
                         $replied++;
                     }

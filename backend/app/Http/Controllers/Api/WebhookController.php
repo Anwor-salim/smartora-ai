@@ -1710,10 +1710,10 @@ class WebhookController extends Controller
 
             // Auto-send via SendPulse REST API when called as a Global Webhook (skip in ?mode=flow where Flow Builder sends $.reply itself)
             if ($mode !== 'flow' && $reply !== '' && ($spCfg['auto_reply_dm'] ?? true)) {
-                $sendPulse->sendTextMessage(
+                $sendPulse->sendRichAiReply(
                     $company,
                     $ev['contact_id'],
-                    $reply,
+                    $result,
                     $ev['bot_id'] ?: ($spCfg['bot_id'] ?? null),
                     $effectiveChannel
                 );

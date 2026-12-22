@@ -350,6 +350,38 @@ class AiChatService
         $reply = $this->formatForChannel($generated['reply'], $channel);
         $engine = $generated['engine'];
         $meta = $generated['meta'] ?? [];
+        $sideOrderQuickReplies = null;
+
+        // If the customer asked a side question while an order/cart draft is active, smoothly remind them to continue!
+        $liveCtxAfterAi = is_array($conversation->fresh()?->context_data) ? $conversation->fresh()->context_data : [];
+        if (!empty($liveCtxAfterAi['order_draft']) && is_array($liveCtxAfterAi['order_draft']) && !$isPublicBufferComment) {
+            $activeDraft = $liveCtxAfterAi['order_draft'];
+            $hasCartItems = !empty($activeDraft['cart']) || !empty($activeDraft['values']['items']);
+            if ($hasCartItems) {
+                if (!empty($activeDraft['awaiting_confirmation'])) {
+                    $reply .= "\n\n↩️ سلتك وطلبك ما زالا محفوظين — اضغط «تأكيد الطلب ✅» لإرساله أو «إلغاء الطلب ❌».";
+                    $sideOrderQuickReplies = $channel === 'instagram' ? [
+                        ['title' => 'تأكيد الطلب ✅', 'payload' => 'CONFIRM_ORDER'],
+                        ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
+                        ['title' => 'إلغاء الطلب ❌', 'payload' => 'CLEAR_CART'],
+                    ] : null;
+                } elseif (!empty($activeDraft['adding_more']) || ($activeDraft['cart_stage'] ?? '') === 'browsing_cart') {
+                    $reply .= "\n\n🛒 سلتك ما زالت محفوظة! أرسل رقم أو اسم منتج لإضافته، أو اضغط «إتمام الطلب ✅».";
+                    $sideOrderQuickReplies = $channel === 'instagram' ? [
+                        ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
+                        ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
+                        ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+                    ] : null;
+                } elseif (!empty($activeDraft['last_asked'])) {
+                    $oCfg = OrderSettings::forCompany($company);
+                    $askedField = collect($oCfg['fields'])->firstWhere('key', $activeDraft['last_asked']);
+                    if ($askedField) {
+                        $reply .= "\n\n↩️ ولإكمال طلبك الحالي (سلتك محفوظة 🛒): يرجى تزويدي بـ {$askedField['label']}.";
+                        $sideOrderQuickReplies = $this->quickRepliesForOrderField((string) $activeDraft['last_asked'], $channel);
+                    }
+                }
+            }
+        }
 
         // 8. Persist Updated Conversation Context, State & Rolling Summary
         $updatedState = $this->updateConversationContext(
@@ -402,6 +434,7 @@ class AiChatService
             'conversation_id' => $conversation->id,
             'conversation_state' => $updatedState,
             'engine' => $engine,
+            'instagram_quick_replies' => $sideOrderQuickReplies,
         ];
     }
 
@@ -3072,7 +3105,8 @@ class AiChatService
         }
 
         // 6. Storefront link, full-catalog browsing, OR general price/comment inquiry without a specific product
-        $wantsStoreLinkOrCatalog = (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم|اسعار|الاسعار)$)/ui', $normMsg);
+        $wantsStoreLinkOrCatalog = trim($incomingMessage) === 'BROWSE_CATALOG'
+            || (bool) preg_match('/(رابط\s*(?:ال)?متجر|رابط\s*(?:ال)?كتالوج|رابط\s*(?:ال)?كاتلوج|رابط\s*(?:ال)?طلب|موقع\s*(?:ال)?متجر|تصفح\s*(?:ال)?منتجات|عرض\s*(?:ال)?كتالوج|عرض\s*(?:ال)?كاتلوج|اعرض\s*(?:لي\s*)?(?:ال)?كتالوج|اعرض\s*(?:لي\s*)?(?:ال)?منتجات|قائمه\s*(?:ال)?اسعار|قائمه\s*(?:ال)?منتجات|وش\s*عندكم(?:\s*منتجات)?|ايش\s*عندكم(?:\s*منتجات)?|عندكم\s*اكواب|ما\s*هي\s*(?:ال)?منتجات|^(?:ال)?(?:كتالوج|كاتلوج|منتجات|منتجاتكم|اسعار|الاسعار)[\s📋🛍️!]*$)/ui', $normMsg);
         $isCommentWithoutLinkedProduct = $isDirectSource && !$activeItemId && ($channelContext['source'] ?? '') !== 'buffer_comment';
         if (($wantsStoreLinkOrCatalog || $isGeneralCatalogPriceQuery || $isCommentWithoutLinkedProduct) && empty($contextData['order_draft']) && !$this->isOrderTriggerMessage($normMsg)) {
             return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false, $conversation, $contextData, $isCommentWithoutLinkedProduct ? 'أهلاً بك! 🌷 وصلنا تعليقك على منشورنا — إليك كامل منتجاتنا وأسعارنا الحالية:' : null);
@@ -3161,7 +3195,7 @@ class AiChatService
         if ($item->description) {
             $lines[] = "• الوصف: {$item->description}";
         }
-        $lines[] = "\nللشراء المباشر أرسل **أبغى أطلب {$item->name}** مع اسمك وعنوان التوصيل.";
+        $lines[] = "\n🛒 للإضافة إلى سلتك اضغط **«أضف للسلة 🛒»** أو اكتب **«نعم»** (ولطلب كمية اكتب مثلاً: **أبغى 2 {$item->name}**).";
 
         $contextData['active_catalog_item_id'] = $item->id;
         $conversation->update(['context_data' => $contextData]);
@@ -3171,6 +3205,11 @@ class AiChatService
             'conversation_state' => 'browsing',
             'intent' => 'catalog_product_info',
             'instagram_product_card_item_id' => $attachCard ? $item->id : null,
+            'instagram_quick_replies' => $attachCard ? [
+                ['title' => 'أضف للسلة 🛒', 'payload' => "ADD_ITEM:{$item->id}"],
+                ['title' => 'عرض الكتالوج 📋', 'payload' => 'BROWSE_CATALOG'],
+                ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+            ] : null,
         ];
     }
 
@@ -3768,12 +3807,16 @@ class AiChatService
         $listedIdsCtx = is_array($contextData['last_catalog_list_ids'] ?? null) ? $contextData['last_catalog_list_ids'] : null;
         $parsedCart = $this->parseCatalogCartItemsFromText($company, $rawTrim, $postIdCtx, $mediaIdCtx, $listedIdsCtx);
 
-        $isExplicitOrderPhrase = (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|ممكن اطلب|ابغا هذا|ابغي هذا|ابي هذا|باخذ هذا|بغيت هذا|اخترت هذا|ابغا اطلبه|ابغي اطلبه|ابي اطلبه|place order|i want to order|order this|buy this)/ui', $normMsg);
+        $isExplicitOrderPhrase = (bool) preg_match('/(ابغي اطلب|ابغا اطلب|ابي اطلب|اريد اطلب|اريد طلب|اطلب منكم|طلب شراء|اريد شراء|ابغي اشتري|ابغا اشتري|سجل لي طلب|سجل طلب|توصيل طلب|ممكن اطلب|ابغا هذا|ابغي هذا|ابي هذا|باخذ هذا|بغيت هذا|اخترت هذا|ابغا اطلبه|ابغي اطلبه|ابي اطلبه|اطلب الان|اطلب الآن|اضف للسله|أضف للسلة|اضافه للسله|place order|i want to order|order this|buy this)/ui', $normMsg);
         $isOrderVerb = (bool) preg_match('/(ابغي|ابغا|ابي|اريد|بغيت|باخذ|اخذ|اختار|اخترت|اطلب|اشتري|احجز|سجل|توصيل|استلام|اضف|اضافه|order|buy|purchase)/ui', $normMsg);
-        $isOrderQuestion = (bool) preg_match('/^(?:كم|وين|اين|هل|ما\s*هي|ماهي|ايش|وش)\b|[?؟]$/u', $normMsg);
+        $isOrderQuestion = (bool) preg_match('/^(?:كم|وين|اين|هل|ما\s*هي|ماهي|ايش|وش|متي|كيف|عندكم)\b|[?؟]$/u', $normMsg);
         $isProductSelectionTrigger = !empty($parsedCart['items']) && $isOrderVerb && !$isOrderQuestion;
-        $isCartShortcut = in_array($rawTrim, ['ADD_ANOTHER_ITEM', 'VIEW_CART', 'CHECKOUT_CART', 'CLEAR_CART'], true)
-            || (bool) preg_match('/^REMOVE_ITEM:(\d+)$/', $rawTrim);
+        $isAddToCartTap = (bool) preg_match('/^(?:ADD_ACTIVE_ITEM|ADD_ITEM:\d+)$/', $rawTrim)
+            || (bool) preg_match('/^(?:اضف\s*للسله|اضافه\s*للسله|ضيفه\s*للسله|اضفه\s*للسله|اضف\s*الي\s*السله|اطلب\s*الان)[\s🛒✅➕!]*$/ui', $normMsg);
+        $isCartShortcut = in_array($rawTrim, ['ADD_ANOTHER_ITEM', 'VIEW_CART', 'CHECKOUT_CART', 'CLEAR_CART', 'CONFIRM_ORDER'], true)
+            || $isAddToCartTap
+            || (bool) preg_match('/^REMOVE_ITEM:(\d+)$/', $rawTrim)
+            || (bool) preg_match('/^(?:عرض\s*السله|السله|وش\s*في\s*سلتي|محتويات\s*السله|تفريغ\s*السله|اضافه\s*منتج\s*اخر|اتمام\s*الطلب|تاكيد\s*الطلب)[\s🛒✅➕🗑️❌!]*$/ui', $normMsg);
         $isContextAffirmativeOrder = !$hasDraft
             && !empty($contextData['active_catalog_item_id'])
             && (bool) preg_match('/^(?:نعم|ايوه|ايوا|ايه|اي|اكيد|اطلب|ابغاه|ابغيه|ابيه|ابغا\s*اطلبه|ابغي\s*اطلبه|ابي\s*اطلبه|yes|yeah|sure|ok)$/ui', $normMsg);
@@ -3787,15 +3830,18 @@ class AiChatService
             return null;
         }
 
-        if ($hasDraft && ($this->isBookingAbandonmentMessage($normMsg, false) || $rawTrim === 'CLEAR_CART' || (bool) preg_match('/^(تفريغ السله|امسح السله|الغاء السله|clear cart)$/ui', $normMsg))) {
+        if ($hasDraft && ($this->isBookingAbandonmentMessage($normMsg, false) || $rawTrim === 'CLEAR_CART' || (bool) preg_match('/^(?:تفريغ\s*السله|امسح\s*السله|الغاء\s*السله|الغاء\s*الطلب|تعديل\s*\/\s*الغاء|clear\s*cart)[\s🗑️❌!]*$/ui', $normMsg))) {
             unset($contextData['order_draft']);
             $contextData['last_intent'] = 'order_cancelled';
             $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
 
             return [
-                'reply' => 'تم إلغاء السلة وإلغاء تسجيل الطلب. كيف يمكنني مساعدتك الآن؟',
+                'reply' => 'تم إلغاء السلة والطلب بنجاح. تقدر ترسل «الكتالوج» في أي وقت للتصفح من جديد!',
                 'conversation_state' => 'browsing',
                 'intent' => 'order_cancelled',
+                'instagram_quick_replies' => $channel === 'instagram' ? [
+                    ['title' => 'عرض الكتالوج 📋', 'payload' => 'BROWSE_CATALOG'],
+                ] : null,
             ];
         }
 
@@ -3833,18 +3879,21 @@ class AiChatService
         }
 
         // Cart utility actions during active draft
-        if ($hasDraft && ($rawTrim === 'ADD_ANOTHER_ITEM' || (bool) preg_match('/^(اضافه منتج اخر|منتج اخر|ابغي اضيف منتج|ابغا اضيف منتج|اضف منتج|تصفح المنتجات)$/ui', $normMsg))) {
+        if ($hasDraft && ($rawTrim === 'ADD_ANOTHER_ITEM' || (bool) preg_match('/^(?:اضافه\s*منتج\s*اخر|منتج\s*اخر|ابغي\s*اضيف\s*منتج|ابغا\s*اضيف\s*منتج|اضف\s*منتج|تصفح\s*المنتجات)[\s➕🛒!]*$/ui', $normMsg))) {
+            $draft['adding_more'] = true;
+            $draft['awaiting_confirmation'] = false;
             $draft['updated_at'] = Carbon::now()->toIso8601String();
             $contextData['order_draft'] = $draft;
             $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
-            return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, true);
+            return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, true, $conversation, $contextData);
         }
 
-        if ($rawTrim === 'VIEW_CART' || (bool) preg_match('/^(عرض السله|السله|وش في سلتي|محتويات السله|فحص السله|view cart)$/ui', $normMsg)) {
+        if ($rawTrim === 'VIEW_CART' || (bool) preg_match('/^(?:عرض\s*السله|السله|وش\s*في\s*سلتي|محتويات\s*السله|فحص\s*السله|view\s*cart)[\s🛒!]*$/ui', $normMsg)) {
             if (empty($draft['cart'])) {
-                return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false);
+                return $this->buildCatalogBrowseResponse($company, $normMsg, $channel, false, $conversation, $contextData);
             }
             $this->syncCartDraftState($draft, $company);
+            $draft['adding_more'] = false;
             $draft['updated_at'] = Carbon::now()->toIso8601String();
             $contextData['order_draft'] = $draft;
             $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
@@ -3858,7 +3907,7 @@ class AiChatService
                     $lines[] = "• **{$rec->name}** — " . $this->formatPriceNumber((float) $rec->price) . " {$rec->currency}";
                 }
             }
-            $lines[] = "\nأرسل **«إتمام الطلب»** للمتابعة، أو **«أضف [اسم المنتج]»** لإضافة صنف، أو **«حذف [اسم المنتج]»** للتعديل.";
+            $lines[] = "\nاضغط **«إتمام الطلب ✅»** للمتابعة، أو **«إضافة منتج آخر ➕»**، أو اكتب **«حذف [اسم المنتج]»** للتعديل.";
 
             return [
                 'reply' => implode("\n", $lines),
@@ -3867,7 +3916,7 @@ class AiChatService
                 'instagram_quick_replies' => $channel === 'instagram' ? [
                     ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
                     ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
-                    ['title' => 'تفريغ السلة', 'payload' => 'CLEAR_CART'],
+                    ['title' => 'تفريغ السلة 🗑️', 'payload' => 'CLEAR_CART'],
                 ] : null,
             ];
         }
@@ -3915,26 +3964,47 @@ class AiChatService
             }
         }
 
-        // Mid-flow explicit add-to-cart text command ("أضف شمعة معطرة..." / "وكمان قاعدة رخام")
-        $isAddMoreCommand = $hasDraft && (bool) preg_match('/^(?:اضف|اضافه|وكمان|كمان|وزيد|زيد|بعد\s*ابغي|بعد\s*ابغا|معه|اضيف|بضيف)\b/ui', $normMsg);
+        // Mid-flow add-to-cart (either explicit "أضف ..." OR customer tapped "إضافة منتج آخر ➕" / "أضف للسلة 🛒" and picked item/number)
+        $isAddMoreCommand = ($hasDraft && !empty($draft['adding_more']) && !empty($parsedCart['items']))
+            || ($hasDraft && (bool) preg_match('/^(?:اضف|اضافه|وكمان|كمان|وزيد|زيد|بعد\s*ابغي|بعد\s*ابغا|معه|اضيف|بضيف)\b/ui', $normMsg))
+            || $isAddToCartTap;
+
         if ($isAddMoreCommand) {
-            if (!empty($parsedCart['out_of_stock']) && empty($parsedCart['items'])) {
+            $itemsToAdd = $parsedCart['items'];
+            if (empty($itemsToAdd) && !empty($parsedCart['out_of_stock'])) {
                 return $this->buildOutOfStockAlternativesReply($company, $parsedCart['out_of_stock'][0]);
             }
-            if (!empty($parsedCart['items'])) {
-                $draft['cart'] = $this->upsertCartItems($draft['cart'], $parsedCart['items']);
+            if (empty($itemsToAdd) && $isAddToCartTap) {
+                $targetItemId = null;
+                if (preg_match('/^ADD_ITEM:(\d+)$/', $rawTrim, $addIdM)) {
+                    $targetItemId = (int) $addIdM[1];
+                } elseif (!empty($contextData['active_catalog_item_id'])) {
+                    $targetItemId = (int) $contextData['active_catalog_item_id'];
+                }
+                if ($targetItemId) {
+                    $picked = CatalogItem::where('company_id', $company->id)->find($targetItemId);
+                    if ($picked) {
+                        if (!$picked->isInStock()) {
+                            return $this->buildOutOfStockAlternativesReply($company, $picked);
+                        }
+                        $itemsToAdd = [$this->buildCartItemEntry($picked, 1, null, $postIdCtx, $mediaIdCtx)];
+                    }
+                }
+            }
+
+            if (!empty($itemsToAdd)) {
+                $draft['cart'] = $this->upsertCartItems($draft['cart'], $itemsToAdd);
                 $this->syncCartDraftState($draft, $company);
+                $draft['adding_more'] = false;
+                $draft['cart_stage'] = 'browsing_cart';
+                $draft['awaiting_confirmation'] = false;
                 $draft['last_asked'] = null;
                 $draft['updated_at'] = Carbon::now()->toIso8601String();
                 $contextData['order_draft'] = $draft;
                 $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
 
-                $addedNames = implode('، ', array_map(fn ($x) => "{$x['name']} × {$x['quantity']}", $parsedCart['items']));
-                $crossSell = $this->findCrossSellRecommendations($company, $draft['cart'], 2);
-                $missingReq = array_values(array_filter(
-                    $fields,
-                    fn ($f) => ($f['required'] ?? true) && trim((string) ($draft['values'][$f['key']] ?? '')) === ''
-                ));
+                $addedNames = implode('، ', array_map(fn ($x) => "{$x['name']} × {$x['quantity']}", $itemsToAdd));
+                $crossSell = $this->findCrossSellRecommendations($company, $draft['cart'], 1);
 
                 $lines = [
                     "✅ تمت إضافة **{$addedNames}** إلى سلتك!",
@@ -3943,13 +4013,9 @@ class AiChatService
                 ];
                 if ($crossSell->isNotEmpty()) {
                     $rec = $crossSell->first();
-                    $lines[] = "\n✨ **اقتراح مكمل:** هل تود إضافة **{$rec->name}** (" . $this->formatPriceNumber((float) $rec->price) . " {$rec->currency})؟";
+                    $lines[] = "\n✨ **اقتراح مكمل:** {$rec->name} (" . $this->formatPriceNumber((float) $rec->price) . " {$rec->currency})";
                 }
-                if (!empty($missingReq)) {
-                    $lines[] = "\nأرسل **«إتمام الطلب»** (أو اكتب **{$missingReq[0]['label']}**) للمتابعة، أو أضف منتجات أخرى بـ **«أضف [اسم المنتج]»**.";
-                } else {
-                    $lines[] = "\nأرسل **«إتمام الطلب»** لتأكيد الفاتورة فوراً، أو أضف صنفاً آخر.";
-                }
+                $lines[] = "\nاضغط **«إتمام الطلب ✅»** لتأكيد بيانات التوصيل، أو **«إضافة منتج آخر ➕»** لإضافة أصناف أخرى للسلة.";
 
                 return [
                     'reply' => implode("\n", $lines),
@@ -3959,25 +4025,29 @@ class AiChatService
                         ['title' => 'إتمام الطلب ✅', 'payload' => 'CHECKOUT_CART'],
                         ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
                         ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+                        ['title' => 'تفريغ السلة 🗑️', 'payload' => 'CLEAR_CART'],
                     ] : null,
                 ];
             }
         }
 
         // Handle customer explicitly signaling checkout completion after building cart
-        $isCheckoutProceed = $hasDraft && ($rawTrim === 'CHECKOUT_CART' || (bool) preg_match('/^(اتمام الطلب|تاكيد السله|كمل الطلب|خلاص|بس كذا|كفايه|لا شكرا|اعتمد|checkout)$/ui', $normMsg));
+        $isCheckoutProceed = $hasDraft && ($rawTrim === 'CHECKOUT_CART' || (bool) preg_match('/^(?:اتمام\s*الطلب|تاكيد\s*السله|كمل\s*الطلب|خلاص|بس\s*كذا|كفايه|لا\s*شكرا|checkout)[\s✅!]*$/ui', $normMsg));
+        $isOrderConfirmTap = $hasDraft && !empty($draft['awaiting_confirmation'])
+            && ($rawTrim === 'CONFIRM_ORDER' || (bool) preg_match('/^(?:تاكيد\s*الطلب|تاكيد|نعم|موافق|اكيد|اعتمد|تم|صح|صحيح|ايوه|ايوا|ايه|yes|ok|confirm)[\s✅!]*$/ui', $normMsg));
 
-        $captured = $isCheckoutProceed;
-        if (!$isOrderTrigger && !$isCheckoutProceed && !$isAddMoreCommand && $this->isBookingInterruptMessage($rawTrim, $normMsg) && $hasDraft) {
-            $draft['missed_turns'] = ((int) ($draft['missed_turns'] ?? 0)) + 1;
-            if ($draft['missed_turns'] >= 2 || (empty($draft['values']['items']) && empty($draft['values']['customer_name']))) {
-                unset($contextData['order_draft']);
-                $conversation->update(['conversation_state' => 'browsing', 'context_data' => $contextData]);
-            } else {
-                $draft['updated_at'] = Carbon::now()->toIso8601String();
-                $contextData['order_draft'] = $draft;
-                $conversation->update(['context_data' => $contextData]);
-            }
+        if ($isCheckoutProceed) {
+            $draft['cart_stage'] = 'collecting_info';
+            $draft['adding_more'] = false;
+        }
+
+        $captured = $isCheckoutProceed || $isOrderConfirmTap;
+
+        // Mid-flow side question (e.g. "كم يوم التوصيل؟" / "عندكم توصيل للدمام؟") -> let Gemini answer WITHOUT deleting the cart!
+        if ($hasDraft && !$captured && !$isOrderTrigger && !$isAddMoreCommand && ($isOrderQuestion || $this->isBookingInterruptMessage($rawTrim, $normMsg))) {
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['order_draft'] = $draft;
+            $conversation->update(['context_data' => $contextData]);
 
             return null;
         }
@@ -4215,6 +4285,58 @@ class AiChatService
                 'reply' => $reply,
                 'conversation_state' => 'ordering',
                 'intent' => 'order_collecting',
+                'instagram_quick_replies' => $this->quickRepliesForOrderField((string) $nextField['key'], $channel),
+            ];
+        }
+
+        // Final Order Review & Confirmation Card before persisting (on Instagram/Messenger) so customer can verify or add items
+        if (in_array($channel, ['instagram', 'messenger'], true) && !$isOrderConfirmTap && empty($draft['confirmed_ready'])) {
+            $draft['awaiting_confirmation'] = true;
+            $draft['last_asked'] = null;
+            $draft['updated_at'] = Carbon::now()->toIso8601String();
+            $contextData['order_draft'] = $draft;
+            $conversation->update(['conversation_state' => 'ordering', 'context_data' => $contextData]);
+
+            $reviewLines = ["🧾 **مراجعة تفاصيل طلبك قبل التأكيد:**", ''];
+            if (!empty($draft['cart'])) {
+                $reviewLines[] = $this->formatCartSummaryBlock($draft['cart']);
+            } else {
+                $reviewLines[] = '🛍️ **الطلب:** ' . trim((string) ($draft['values']['items'] ?? $draft['items'] ?? ''));
+            }
+            $reviewLines[] = '';
+            $rName = trim((string) ($draft['values']['customer_name'] ?? $draft['name'] ?? ''));
+            if ($rName !== '') {
+                $reviewLines[] = "👤 الاسم: **{$rName}**";
+            }
+            $rPhone = trim((string) ($draft['values']['customer_phone'] ?? ''));
+            if ($rPhone !== '') {
+                $reviewLines[] = "📱 الجوال: {$rPhone}";
+            }
+            $rDel = trim((string) ($draft['values']['delivery_type'] ?? ''));
+            $rAddr = trim((string) ($draft['values']['address'] ?? $draft['address'] ?? ''));
+            if ($rDel !== '' || $rAddr !== '') {
+                $delText = ($rDel !== '' && $rAddr !== '' && $rDel !== $rAddr) ? "{$rDel} — {$rAddr}" : ($rAddr ?: $rDel);
+                $reviewLines[] = "🚚 الاستلام: {$delText}";
+            }
+            $rPay = trim((string) ($draft['values']['payment_method'] ?? ''));
+            if ($rPay !== '') {
+                $reviewLines[] = "💳 الدفع: {$rPay}";
+            }
+            $rNotes = trim((string) ($draft['values']['notes'] ?? ''));
+            if ($rNotes !== '') {
+                $reviewLines[] = "📝 ملاحظات: {$rNotes}";
+            }
+            $reviewLines[] = "\nهل البيانات صحيحة؟ اضغط **«تأكيد الطلب ✅»** لتسجيله فوراً أو **«إضافة منتج آخر ➕»**.";
+
+            return [
+                'reply' => implode("\n", $reviewLines),
+                'conversation_state' => 'ordering',
+                'intent' => 'order_review',
+                'instagram_quick_replies' => $channel === 'instagram' ? [
+                    ['title' => 'تأكيد الطلب ✅', 'payload' => 'CONFIRM_ORDER'],
+                    ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
+                    ['title' => 'إلغاء الطلب ❌', 'payload' => 'CLEAR_CART'],
+                ] : null,
             ];
         }
 
@@ -4427,7 +4549,45 @@ class AiChatService
                 . '📦 سيصلك إشعار فوري هنا عند تجهيز أو شحن طلبك.',
             'conversation_state' => 'browsing',
             'intent' => 'order_created',
+            'instagram_quick_replies' => $channel === 'instagram' ? [
+                ['title' => 'تتبع طلبي 📦', 'payload' => "تتبع الطلب {$order->order_code}"],
+                ['title' => 'عرض الكتالوج 📋', 'payload' => 'BROWSE_CATALOG'],
+            ] : null,
         ];
+    }
+
+    /**
+     * Build contextual Quick Reply buttons for the currently requested Order Settings field.
+     *
+     * @return array<int, array{title: string, payload: string}>|null
+     */
+    protected function quickRepliesForOrderField(string $fieldKey, string $channel): ?array
+    {
+        if ($channel !== 'instagram') {
+            return null;
+        }
+
+        return match ($fieldKey) {
+            'delivery_type' => [
+                ['title' => 'توصيل 🚚', 'payload' => 'توصيل'],
+                ['title' => 'استلام من المتجر 🏪', 'payload' => 'استلام من المتجر'],
+                ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+            ],
+            'payment_method' => [
+                ['title' => 'عند الاستلام 💵', 'payload' => 'عند الاستلام'],
+                ['title' => 'تحويل بنكي 🏦', 'payload' => 'تحويل بنكي'],
+                ['title' => 'إلغاء الطلب ❌', 'payload' => 'CLEAR_CART'],
+            ],
+            'items' => [
+                ['title' => 'عرض الكتالوج 📋', 'payload' => 'BROWSE_CATALOG'],
+                ['title' => 'إلغاء الطلب ❌', 'payload' => 'CLEAR_CART'],
+            ],
+            default => [
+                ['title' => 'عرض السلة 🛒', 'payload' => 'VIEW_CART'],
+                ['title' => 'إضافة منتج آخر ➕', 'payload' => 'ADD_ANOTHER_ITEM'],
+                ['title' => 'إلغاء الطلب ❌', 'payload' => 'CLEAR_CART'],
+            ],
+        };
     }
 
     /**

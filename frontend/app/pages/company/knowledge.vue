@@ -101,14 +101,18 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-3 rounded-2xl bg-slate-50/70 p-4 sm:grid-cols-6">
+        <div class="grid grid-cols-1 gap-3 rounded-2xl bg-slate-50/70 p-4 sm:grid-cols-7">
           <div>
-            <label class="mb-1 block text-xs font-extrabold text-slate-700">السعة الافتراضية للفترة</label>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">السعة الافتراضية</label>
             <input v-model.number="scheduleForm.default_slot_capacity" type="number" min="1" max="500" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
           </div>
           <div>
-            <label class="mb-1 block text-xs font-extrabold text-slate-700">بدء الدور الافتراضي</label>
+            <label class="mb-1 block text-xs font-extrabold text-slate-700">بدء الدور</label>
             <input v-model.number="scheduleForm.default_queue_start_from" type="number" min="1" max="500" placeholder="1" class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-extrabold text-rose-700" title="قبل بداية مناوبة الطبيب بكم ساعة يختفي زر الاعتذار">مهلة الاعتذار (س)</label>
+            <input v-model.number="scheduleForm.absence_cutoff_hours" type="number" min="0.5" max="24" step="0.5" placeholder="3" class="w-full rounded-xl border border-rose-200 bg-rose-50/40 px-3 py-2 text-sm font-black text-rose-800 focus:border-[#10B981] focus:bg-white focus:outline-none" />
           </div>
           <div>
             <label class="mb-1 block text-xs font-extrabold text-slate-700">بداية الصباح</label>
@@ -200,6 +204,44 @@
               >
                 <Trash2 class="h-4 w-4" />
               </button>
+            </div>
+
+            <!-- Doctor Login Credentials (Email + Password for Doctor Portal) -->
+            <div class="rounded-xl border border-emerald-200/70 bg-emerald-50/35 p-3 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] font-black text-emerald-900">🔐 حساب دخول الطبيب للوحة الاعتذار (بريد إلكتروني + كلمة مرور)</span>
+                <span
+                  v-if="doc.has_account"
+                  class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-black text-emerald-800"
+                >
+                  حساب مفعّل ✓
+                </span>
+              </div>
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <input
+                  v-model="doc.account_email"
+                  type="email"
+                  dir="ltr"
+                  placeholder="doctor@clinic.com"
+                  class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+                />
+                <input
+                  v-model="doc.account_password"
+                  type="password"
+                  autocomplete="new-password"
+                  :placeholder="doc.has_account ? 'كلمة مرور جديدة (اتركه فارغاً للإبقاء)' : 'كلمة المرور (6 أحرف+)'"
+                  class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+                />
+                <input
+                  v-model.number="doc.absence_cutoff_hours"
+                  type="number"
+                  min="0.5"
+                  max="24"
+                  step="0.5"
+                  :placeholder="`مهلة مخصصة (الافتراضي ${scheduleForm.absence_cutoff_hours || 3} س)`"
+                  class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
             </div>
 
             <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
@@ -598,6 +640,7 @@ const scheduleForm = ref({
   enabled: true,
   default_slot_capacity: 15,
   default_queue_start_from: 1,
+  absence_cutoff_hours: 3,
   shifts: {
     morning: { label: 'الفترة الصباحية', default_time: '08:00', end_time: '12:00' },
     evening: { label: 'الفترة المسائية', default_time: '16:00', end_time: '20:00' },
@@ -718,6 +761,7 @@ const loadClinicDoctors = async () => {
         enabled: res.schedule.enabled !== undefined ? Boolean(res.schedule.enabled) : true,
         default_slot_capacity: Number(res.schedule.default_slot_capacity || 15),
         default_queue_start_from: Number(res.schedule.default_queue_start_from || 1),
+        absence_cutoff_hours: Number(res.schedule.absence_cutoff_hours || 3),
         shifts: {
           morning: {
             label: res.schedule.shifts?.morning?.label || 'الفترة الصباحية',
@@ -730,7 +774,15 @@ const loadClinicDoctors = async () => {
             end_time: res.schedule.shifts?.evening?.end_time || '20:00',
           },
         },
-        doctors: Array.isArray(res.schedule.doctors) ? JSON.parse(JSON.stringify(res.schedule.doctors)) : [],
+        doctors: Array.isArray(res.schedule.doctors)
+          ? JSON.parse(JSON.stringify(res.schedule.doctors)).map((d: any) => ({
+              ...d,
+              account_email: d.account_email || '',
+              account_password: '',
+              has_account: Boolean(d.has_account),
+              absence_cutoff_hours: d.absence_cutoff_hours ?? null,
+            }))
+          : [],
       }
     }
   } catch {
@@ -751,6 +803,10 @@ const addClinicDoctor = () => {
     name: '',
     specialty: 'عيادة قلب',
     active: true,
+    has_account: false,
+    account_email: '',
+    account_password: '',
+    absence_cutoff_hours: null,
     registration_window: {
       mode: 'inherit',
       days: ['sat'],

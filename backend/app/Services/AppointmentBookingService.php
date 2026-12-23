@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Appointment;
 use App\Models\Company;
 use App\Models\Conversation;
+use App\Models\DoctorAbsence;
 use App\Models\SystemNotification;
 use App\Support\BookingSettings;
 use Carbon\Carbon;
@@ -630,6 +631,17 @@ class AppointmentBookingService
         $slots = [];
         $tz = $this->getCompanyTimezone($company);
         $now = Carbon::now($tz);
+        $activeAbsencesMap = DoctorAbsence::where('company_id', $company->id)
+            ->where(function ($q) use ($doctor) {
+                $q->where('doctor_id', (string) ($doctor['id'] ?? ''))
+                    ->orWhere('doctor_name', (string) ($doctor['name'] ?? ''));
+            })
+            ->whereDate('absence_date', '>=', $cursor->toDateString())
+            ->whereDate('absence_date', '<=', $end->toDateString())
+            ->whereIn('status', DoctorAbsence::ACTIVE_STATUSES)
+            ->get()
+            ->mapWithKeys(fn (DoctorAbsence $a) => [($a->absence_date?->format('Y-m-d') . '|' . $a->shift) => true])
+            ->all();
         $guard = 0;
         while ($cursor->lte($end) && $guard < 45) {
             $guard++;
@@ -639,6 +651,9 @@ class AppointmentBookingService
             foreach (['morning', 'evening'] as $shiftKey) {
                 $slotEntry = $docDaySlots[$shiftKey] ?? null;
                 if (empty($slotEntry['enabled'])) {
+                    continue;
+                }
+                if (!empty($activeAbsencesMap[$cursor->toDateString() . '|' . $shiftKey])) {
                     continue;
                 }
 
@@ -1128,6 +1143,24 @@ class AppointmentBookingService
             $shift = $doctorSlot['shift'] ?? null;
 
             if ($doctorName && $shift) {
+                // Check active doctor absence for this date & shift
+                $hasActiveAbsence = DoctorAbsence::where('company_id', $company->id)
+                    ->whereDate('absence_date', $dateString)
+                    ->where('doctor_name', $doctorName)
+                    ->where('shift', $shift)
+                    ->whereIn('status', DoctorAbsence::ACTIVE_STATUSES)
+                    ->exists();
+                if ($hasActiveAbsence) {
+                    return [
+                        'ok' => false,
+                        'reason' => 'doctor_absent',
+                        'message' => "نعتذر منك، د. {$doctorName} اعتذر عن الحضور في هذه الفترة بتاريخ {$dateString}. يرجى اختيار موعد أو طبيب آخر.",
+                        'requested_date' => $targetDate,
+                        'doctor_name' => $doctorName,
+                        'shift' => $shift,
+                    ];
+                }
+
                 $slotCapacity = max(1, (int) ($doctorSlot['capacity'] ?? 15));
                 $startFrom = $this->getEffectiveQueueStartFrom($company, $doctorName);
 

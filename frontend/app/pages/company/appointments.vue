@@ -64,6 +64,28 @@
         <button
           type="button"
           class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition-colors"
+          :class="activeView === 'absences' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
+          @click="activeView = 'absences'; loadDoctorAbsences()"
+        >
+          <CalendarX2 class="h-4 w-4" />
+          <span>اعتذارات الأطباء</span>
+          <span
+            v-if="(absenceCounts.active ?? 0) > 0"
+            class="tabular-nums rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-black text-rose-700"
+          >
+            {{ absenceCounts.active }} جديد
+          </span>
+          <span
+            v-else
+            class="tabular-nums rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600"
+          >
+            {{ absenceCounts.all ?? 0 }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="flex shrink-0 items-center gap-2 border-b-2 pb-3 transition-colors"
           :class="activeView === 'settings' ? 'border-[#10B981] text-[#181A1F]' : 'border-transparent text-slate-400 hover:text-slate-700'"
           @click="activeView = 'settings'"
         >
@@ -1056,10 +1078,14 @@
             </div>
 
             <div v-if="settingsForm.schedule.enabled" class="space-y-4 border-t border-gray-100 pt-4">
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-5">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-6">
                 <div>
                   <label class="mb-1 block text-xs font-extrabold text-slate-700">السعة الافتراضية للفترة</label>
                   <input v-model.number="settingsForm.schedule.default_slot_capacity" type="number" min="1" max="500" class="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm font-bold focus:border-[#10B981] focus:outline-none" />
+                </div>
+                <div>
+                  <label class="mb-1 block text-xs font-extrabold text-rose-700" title="قبل بداية مناوبة الطبيب بكم ساعة يختفي زر الاعتذار تلقائياً">مهلة اعتذار الطبيب (ساعات)</label>
+                  <input v-model.number="settingsForm.schedule.absence_cutoff_hours" type="number" min="0.5" max="24" step="0.5" placeholder="3" class="w-full rounded-xl border border-rose-200 bg-rose-50/30 px-3 py-2 text-sm font-black text-rose-800 focus:border-[#10B981] focus:bg-white focus:outline-none" />
                 </div>
                 <div>
                   <label class="mb-1 block text-xs font-extrabold text-slate-700">بداية الصباح</label>
@@ -1154,6 +1180,47 @@
                           @input="setDoctorSlotCapacity(doc, day.key, sh, ($event.target as HTMLInputElement).value)"
                         />
                       </div>
+                    </div>
+                  </div>
+
+                  <!-- Doctor Login Account (Email + Password for Doctor Self-Service Portal) -->
+                  <div class="rounded-xl border border-emerald-200/70 bg-emerald-50/35 p-3 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="text-[11px] font-black text-emerald-900">🔐 حساب دخول الطبيب (لوحة تقديم الاعتذار)</span>
+                      <span
+                        v-if="doc.has_account"
+                        class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-black text-emerald-800"
+                      >
+                        حساب مفعّل ✓
+                      </span>
+                      <span v-else class="text-[10px] font-bold text-slate-400">
+                        أدخل البريد وكلمة المرور لإنشاء حساب للطبيب
+                      </span>
+                    </div>
+                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <input
+                        v-model="doc.account_email"
+                        type="email"
+                        dir="ltr"
+                        placeholder="doctor@clinic.com"
+                        class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+                      />
+                      <input
+                        v-model="doc.account_password"
+                        type="password"
+                        autocomplete="new-password"
+                        :placeholder="doc.has_account ? 'كلمة مرور جديدة (اتركه فارغاً للإبقاء)' : 'كلمة المرور (6 أحرف+)'"
+                        class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+                      />
+                      <input
+                        v-model.number="doc.absence_cutoff_hours"
+                        type="number"
+                        min="0.5"
+                        max="24"
+                        step="0.5"
+                        :placeholder="`مهلة مخصصة (الافتراضي ${settingsForm.schedule.absence_cutoff_hours || 3} س)`"
+                        class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+                      />
                     </div>
                   </div>
 
@@ -1324,6 +1391,187 @@
                   {{ previewDepositReply }}
                 </div>
               </template>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ==================== VIEW 3: DOCTOR ABSENCES (ADMIN) ==================== -->
+    <template v-else-if="activeView === 'absences'">
+      <div class="space-y-4">
+        <!-- KPI Strip -->
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <div class="rounded-2xl border border-slate-200/80 bg-white p-4">
+            <p class="text-xs font-semibold text-slate-500">إجمالي الاعتذارات</p>
+            <p class="mt-1 tabular-nums text-2xl font-extrabold text-[#181A1F]">{{ absenceCounts.all ?? 0 }}</p>
+          </div>
+          <div class="rounded-2xl border border-rose-200/80 bg-rose-50/40 p-4">
+            <p class="text-xs font-semibold text-rose-700">بانتظار مراجعة الإدارة</p>
+            <p class="mt-1 tabular-nums text-2xl font-extrabold text-rose-700">{{ absenceCounts.active ?? 0 }}</p>
+          </div>
+          <div class="rounded-2xl border border-amber-200/80 bg-amber-50/40 p-4">
+            <p class="text-xs font-semibold text-amber-800">اعتذارات نشطة اليوم</p>
+            <p class="mt-1 tabular-nums text-2xl font-extrabold text-amber-800">{{ absenceCounts.today_active ?? 0 }}</p>
+          </div>
+          <div class="rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-4">
+            <p class="text-xs font-semibold text-emerald-700">تم الاطلاع / ملغي</p>
+            <p class="mt-1 tabular-nums text-2xl font-extrabold text-emerald-700">
+              {{ (absenceCounts.acknowledged ?? 0) + (absenceCounts.cancelled ?? 0) }}
+            </p>
+          </div>
+        </div>
+
+        <!-- Filters -->
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-for="st in ([{ key: 'all', label: 'الكل' }, { key: 'active', label: 'بانتظار المراجعة' }, { key: 'acknowledged', label: 'تم الاطلاع' }, { key: 'cancelled', label: 'ملغي من الإدارة' }] as const)"
+              :key="st.key"
+              type="button"
+              class="rounded-xl px-3 py-1.5 text-xs font-black transition"
+              :class="absenceFilterStatus === st.key ? 'bg-[#10B981] text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
+              @click="absenceFilterStatus = st.key; loadDoctorAbsences()"
+            >
+              {{ st.label }}
+            </button>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <input
+              v-model="absenceFilterDate"
+              type="date"
+              class="rounded-xl border border-gray-200 px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-[#10B981] focus:outline-none"
+              @change="loadDoctorAbsences"
+            />
+            <button
+              v-if="absenceFilterDate"
+              type="button"
+              class="rounded-xl border border-gray-200 px-2.5 py-1.5 text-xs font-bold text-slate-500 hover:bg-slate-50"
+              @click="absenceFilterDate = ''; loadDoctorAbsences()"
+            >
+              مسح التاريخ
+            </button>
+            <button
+              type="button"
+              :disabled="loadingAbsences"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-700 hover:bg-slate-50"
+              @click="loadDoctorAbsences"
+            >
+              <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingAbsences }" />
+              <span>تحديث</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Absences List -->
+        <div v-if="loadingAbsences" class="rounded-2xl border border-slate-200/80 bg-white p-10 text-center text-sm font-bold text-slate-400">
+          جاري تحميل قائمة اعتذارات الأطباء...
+        </div>
+        <div v-else-if="!doctorAbsences.length" class="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center space-y-2">
+          <CalendarX2 class="mx-auto h-9 w-9 text-slate-300" />
+          <p class="text-sm font-black text-slate-600">لا توجد اعتذارات أطباء مسجّلة حالياً</p>
+          <p class="text-xs text-slate-400">
+            عند قيام أي طبيب بتقديم اعتذار قبل مهلة بداية دوامه، سيظهر هنا فوراً مع قائمة المراجعين المسجلين في عيادته.
+          </p>
+        </div>
+
+        <div v-else class="space-y-3">
+          <div
+            v-for="ab in doctorAbsences"
+            :key="ab.id"
+            class="rounded-2xl border bg-white p-5 space-y-3 transition"
+            :class="ab.status === 'active' ? 'border-rose-200' : 'border-slate-200/80'"
+          >
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div class="space-y-1.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="inline-flex items-center gap-1.5 text-base font-black text-[#181A1F]">
+                    <Stethoscope class="h-4 w-4 text-emerald-600" />
+                    {{ ab.doctor_name }}
+                  </span>
+                  <span class="rounded-lg bg-slate-100 px-2.5 py-0.5 text-xs font-extrabold text-slate-700">
+                    {{ ab.absence_date }} · {{ ab.shift_label }}
+                  </span>
+                  <span
+                    class="rounded-full px-2.5 py-0.5 text-[11px] font-black"
+                    :class="ab.status === 'cancelled'
+                      ? 'bg-slate-100 text-slate-500'
+                      : ab.status === 'acknowledged'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-rose-100 text-rose-700'"
+                  >
+                    {{ ab.status_label }}
+                  </span>
+                </div>
+
+                <p class="rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs font-bold leading-relaxed text-slate-800">
+                  <span class="text-slate-400">العذر: </span>{{ ab.reason }}
+                </p>
+
+                <div class="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-500">
+                  <span>⏰ وقت التقديم: {{ ab.submitted_at }}</span>
+                  <span class="text-amber-700">👥 المراجعون المسجلون: {{ ab.affected_appointments_count }} مراجع</span>
+                  <span v-if="ab.cancelled_at" class="text-slate-400">
+                    (تم الإلغاء: {{ ab.cancelled_at }}{{ ab.cancelled_by_name ? ` بواسطة ${ab.cancelled_by_name}` : '' }})
+                  </span>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  v-if="ab.status === 'active'"
+                  type="button"
+                  :disabled="actingAbsenceId === ab.id"
+                  class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-black text-white hover:bg-emerald-700 disabled:opacity-50"
+                  @click="acknowledgeDoctorAbsence(ab)"
+                >
+                  <CheckCircle2 class="h-3.5 w-3.5" />
+                  <span>تأكيد الاطلاع</span>
+                </button>
+                <button
+                  v-if="ab.status !== 'cancelled'"
+                  type="button"
+                  :disabled="actingAbsenceId === ab.id"
+                  class="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-black text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  @click="cancelDoctorAbsence(ab)"
+                >
+                  <XCircle class="h-3.5 w-3.5" />
+                  <span>إلغاء الاعتذار وإعادة فتح الحجز</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Affected Registered Patients List -->
+            <div v-if="ab.affected_appointments?.length" class="border-t border-gray-100 pt-3">
+              <button
+                type="button"
+                class="text-xs font-black text-emerald-700 hover:underline"
+                @click="toggleExpandedAbsence(ab.id)"
+              >
+                {{ expandedAbsenceIds.includes(ab.id) ? 'إخفاء قائمة المراجعين ▲' : `عرض المراجعين المسجلين في هذه الفترة (${ab.affected_appointments.length}) ▼` }}
+              </button>
+
+              <div v-if="expandedAbsenceIds.includes(ab.id)" class="mt-2.5 overflow-x-auto rounded-xl border border-gray-200">
+                <table class="w-full text-start text-xs">
+                  <thead class="bg-slate-50 font-extrabold text-slate-600">
+                    <tr>
+                      <th class="px-3 py-2 text-start">الدور</th>
+                      <th class="px-3 py-2 text-start">اسم المراجع</th>
+                      <th class="px-3 py-2 text-start">رقم التواصل</th>
+                      <th class="px-3 py-2 text-start">كود الحجز</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-gray-100">
+                    <tr v-for="ap in ab.affected_appointments" :key="ap.id">
+                      <td class="px-3 py-2 font-black text-emerald-700">#{{ ap.queue_number }}</td>
+                      <td class="px-3 py-2 font-bold text-[#181A1F]">{{ ap.customer_name || '—' }}</td>
+                      <td class="px-3 py-2 font-mono text-slate-600" dir="ltr">{{ ap.customer_phone || '—' }}</td>
+                      <td class="px-3 py-2 font-mono text-slate-500" dir="ltr">{{ ap.booking_code }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -1868,7 +2116,65 @@ const { hasModule, activeCompany, user } = useAuth()
 const toast = useToast()
 const pendingBadge = useState<number>('pending_appointments_badge', () => 0)
 
-const activeView = ref<'appointments' | 'settings'>('appointments')
+const activeView = ref<'appointments' | 'absences' | 'settings'>('appointments')
+
+// ==================== DOCTOR ABSENCES ADMIN STATE ====================
+const loadingAbsences = ref(false)
+const actingAbsenceId = ref<number | null>(null)
+const doctorAbsences = ref<any[]>([])
+const absenceCounts = ref<any>({ all: 0, active: 0, acknowledged: 0, cancelled: 0, today_active: 0 })
+const absenceFilterStatus = ref<'all' | 'active' | 'acknowledged' | 'cancelled'>('all')
+const absenceFilterDate = ref('')
+const expandedAbsenceIds = ref<number[]>([])
+
+const toggleExpandedAbsence = (id: number) => {
+  const idx = expandedAbsenceIds.value.indexOf(id)
+  if (idx >= 0) expandedAbsenceIds.value.splice(idx, 1)
+  else expandedAbsenceIds.value.push(id)
+}
+
+const loadDoctorAbsences = async () => {
+  loadingAbsences.value = true
+  try {
+    const params = new URLSearchParams()
+    if (absenceFilterStatus.value !== 'all') params.set('status', absenceFilterStatus.value)
+    if (absenceFilterDate.value) params.set('date', absenceFilterDate.value)
+    const res = await request<any>(`/company/doctor-absences?${params.toString()}`)
+    doctorAbsences.value = res.absences || []
+    absenceCounts.value = res.counts || {}
+  } catch (err: any) {
+    toast.error('تعذر تحميل اعتذارات الأطباء', extractErrorMessage(err))
+  } finally {
+    loadingAbsences.value = false
+  }
+}
+
+const acknowledgeDoctorAbsence = async (ab: any) => {
+  actingAbsenceId.value = ab.id
+  try {
+    const res = await request<any>(`/company/doctor-absences/${ab.id}/acknowledge`, { method: 'POST' })
+    toast.success(res.message || 'تم تأكيد الاطلاع')
+    await loadDoctorAbsences()
+  } catch (err: any) {
+    toast.error('تعذر تحديث الحالة', extractErrorMessage(err))
+  } finally {
+    actingAbsenceId.value = null
+  }
+}
+
+const cancelDoctorAbsence = async (ab: any) => {
+  if (!confirm(`هل تريد إلغاء اعتذار د. ${ab.doctor_name} (${ab.absence_date} — ${ab.shift_label}) وإعادة فتح الحجوزات لهذه الفترة؟`)) return
+  actingAbsenceId.value = ab.id
+  try {
+    const res = await request<any>(`/company/doctor-absences/${ab.id}/cancel`, { method: 'POST' })
+    toast.success(res.message || 'تم إلغاء الاعتذار بنجاح')
+    await loadDoctorAbsences()
+  } catch (err: any) {
+    toast.error('تعذر إلغاء الاعتذار', extractErrorMessage(err))
+  } finally {
+    actingAbsenceId.value = null
+  }
+}
 
 // ==================== APPOINTMENTS LIST STATE ====================
 const loading = ref(true)
@@ -2401,6 +2707,7 @@ const settingsForm = ref({
   schedule: {
     enabled: false,
     default_slot_capacity: 15,
+    absence_cutoff_hours: 3,
     shifts: {
       morning: { label: 'الفترة الصباحية', default_time: '08:00', end_time: '12:00' },
       evening: { label: 'الفترة المسائية', default_time: '16:00', end_time: '20:00' },
@@ -2410,6 +2717,10 @@ const settingsForm = ref({
       name: string
       specialty: string
       active: boolean
+      has_account?: boolean
+      account_email?: string
+      account_password?: string
+      absence_cutoff_hours?: number | null
       registration_window: {
         mode: 'inherit' | 'always_open' | 'custom'
         days: string[]
@@ -2473,6 +2784,7 @@ const loadBookingSettings = async () => {
     settingsForm.value.schedule = {
       enabled: Boolean(res.schedule?.enabled),
       default_slot_capacity: Number(res.schedule?.default_slot_capacity || 15),
+      absence_cutoff_hours: Number(res.schedule?.absence_cutoff_hours || 3),
       shifts: {
         morning: {
           label: res.schedule?.shifts?.morning?.label || 'الفترة الصباحية',
@@ -2488,6 +2800,10 @@ const loadBookingSettings = async () => {
       doctors: Array.isArray(res.schedule?.doctors)
         ? JSON.parse(JSON.stringify(res.schedule.doctors)).map((d: any) => ({
             ...d,
+            account_email: d.account_email || '',
+            account_password: '',
+            has_account: Boolean(d.has_account),
+            absence_cutoff_hours: d.absence_cutoff_hours ?? null,
             registration_window: d.registration_window || {
               mode: 'inherit',
               days: ['sat'],
@@ -2676,6 +2992,10 @@ const addScheduleDoctor = () => {
     name: '',
     specialty: 'عيادة قلب',
     active: true,
+    has_account: false,
+    account_email: '',
+    account_password: '',
+    absence_cutoff_hours: null,
     registration_window: {
       mode: 'inherit',
       days: ['sat'],
@@ -2800,8 +3120,10 @@ onMounted(async () => {
   }
   if (route.query.view === 'settings') {
     activeView.value = 'settings'
+  } else if (route.query.view === 'absences') {
+    activeView.value = 'absences'
   }
-  await Promise.all([loadAppointments(), loadBookingSettings()])
+  await Promise.all([loadAppointments(), loadBookingSettings(), loadDoctorAbsences()])
   window.addEventListener('focus', refreshAppointmentsOnFocus)
 })
 

@@ -36,7 +36,7 @@ class CompanyController extends Controller
     protected function resolveCompany(Request $request): ?Company
     {
         $user = $request->user();
-        if (!$user) {
+        if (!$user || $user->isDoctor()) {
             return null;
         }
 
@@ -2050,7 +2050,7 @@ PROMPT
             'horizon' => $bookingCfg['horizon'],
             'registration_window' => $bookingCfg['registration_window'],
             'registration_window_status' => $bookingService->getRegistrationWindowStatus($company),
-            'schedule' => $bookingCfg['schedule'],
+            'schedule' => DoctorPortalController::hydrateDoctorAccounts($company, $bookingCfg['schedule']),
             'heart_center_template' => BookingSettings::heartCenterTemplate(),
             'service_account_configured' => $sheets->isConfigured(),
             'service_account_email' => $sheets->getServiceAccountEmail() ?: 'لم يتم تهيئة ملف Google Service Account على السيرفر بعد',
@@ -2110,6 +2110,7 @@ PROMPT
             'schedule.enabled' => 'nullable|boolean',
             'schedule.default_slot_capacity' => 'nullable|integer|min:1|max:500',
             'schedule.default_queue_start_from' => 'nullable|integer|min:1|max:500',
+            'schedule.absence_cutoff_hours' => 'nullable|numeric|min:0.5|max:24',
             'schedule.shifts' => 'nullable|array',
             'schedule.doctors' => 'nullable|array|max:60',
         ]);
@@ -2173,7 +2174,13 @@ PROMPT
             $settings['booking_registration_window'] = BookingSettings::sanitizeRegistrationWindow($validated['registration_window']);
         }
         if (array_key_exists('schedule', $validated) && is_array($validated['schedule'])) {
-            $settings['booking_schedule'] = BookingSettings::sanitizeSchedule($validated['schedule']);
+            $sanitizedSchedule = BookingSettings::sanitizeSchedule($validated['schedule']);
+            DoctorPortalController::syncDoctorAccountsFromSchedule(
+                $company,
+                (array) ($validated['schedule']['doctors'] ?? []),
+                (array) ($sanitizedSchedule['doctors'] ?? [])
+            );
+            $settings['booking_schedule'] = $sanitizedSchedule;
         }
 
         $company->update(['settings' => $settings]);
@@ -2195,7 +2202,7 @@ PROMPT
             'horizon' => $freshCfg['horizon'],
             'registration_window' => $freshCfg['registration_window'],
             'registration_window_status' => $bookingService->getRegistrationWindowStatus($freshCompany),
-            'schedule' => $freshCfg['schedule'],
+            'schedule' => DoctorPortalController::hydrateDoctorAccounts($freshCompany, $freshCfg['schedule']),
         ]);
     }
 
@@ -2214,7 +2221,7 @@ PROMPT
         return response()->json([
             'industry_type' => $company->industry_type,
             'is_clinic' => in_array((string) $company->industry_type, ['clinic', 'hospital', 'medical', 'dental'], true),
-            'schedule' => $cfg['schedule'],
+            'schedule' => DoctorPortalController::hydrateDoctorAccounts($company, $cfg['schedule']),
             'horizon' => $cfg['horizon'],
             'registration_window' => $cfg['registration_window'],
             'registration_window_status' => $bookingService->getRegistrationWindowStatus($company),
@@ -2234,6 +2241,7 @@ PROMPT
             'schedule.enabled' => 'nullable|boolean',
             'schedule.default_slot_capacity' => 'nullable|integer|min:1|max:500',
             'schedule.default_queue_start_from' => 'nullable|integer|min:1|max:500',
+            'schedule.absence_cutoff_hours' => 'nullable|numeric|min:0.5|max:24',
             'schedule.shifts' => 'nullable|array',
             'schedule.doctors' => 'nullable|array|max:60',
             'horizon' => 'nullable|array',
@@ -2241,7 +2249,13 @@ PROMPT
         ]);
 
         $settings = is_array($company->settings) ? $company->settings : [];
-        $settings['booking_schedule'] = BookingSettings::sanitizeSchedule($validated['schedule']);
+        $sanitizedSchedule = BookingSettings::sanitizeSchedule($validated['schedule']);
+        DoctorPortalController::syncDoctorAccountsFromSchedule(
+            $company,
+            (array) ($validated['schedule']['doctors'] ?? []),
+            (array) ($sanitizedSchedule['doctors'] ?? [])
+        );
+        $settings['booking_schedule'] = $sanitizedSchedule;
 
         if (array_key_exists('horizon', $validated) && is_array($validated['horizon'])) {
             $settings['booking_horizon'] = BookingSettings::sanitizeHorizon($validated['horizon']);
@@ -2256,7 +2270,7 @@ PROMPT
 
         return response()->json([
             'message' => 'تم حفظ جدول الأطباء ومواعيد دوامهم بنجاح!',
-            'schedule' => $freshCfg['schedule'],
+            'schedule' => DoctorPortalController::hydrateDoctorAccounts($freshCompany, $freshCfg['schedule']),
             'horizon' => $freshCfg['horizon'],
             'registration_window' => $freshCfg['registration_window'],
             'registration_window_status' => $bookingService->getRegistrationWindowStatus($freshCompany),

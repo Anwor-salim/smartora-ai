@@ -13,7 +13,7 @@ class AuthController extends Controller
 {
     protected function formatUserPayload(User $user): array
     {
-        $activeCompany = $user->isCompanyAdmin()
+        $activeCompany = ($user->isCompanyAdmin() || $user->isDoctor())
             ? $user->company
             : ($user->company ?? Company::first());
 
@@ -22,6 +22,7 @@ class AuthController extends Controller
             'name' => $user->name,
             'email' => $user->email,
             'role' => $user->role,
+            'doctor_id' => $user->doctor_id,
             'phone' => $user->phone,
             'company_id' => $activeCompany?->id ?? $user->company_id,
             'company' => $activeCompany ? [
@@ -73,7 +74,7 @@ class AuthController extends Controller
             ], 403);
         }
 
-        if ($user->isCompanyAdmin() && (!$user->company || !$user->company->isSubscriptionActive())) {
+        if (($user->isCompanyAdmin() || $user->isDoctor()) && (!$user->company || !$user->company->isSubscriptionActive())) {
             return response()->json([
                 'message' => 'اشتراك منشأتك غير نشط أو بانتظار التفعيل من الإدارة.',
             ], 403);

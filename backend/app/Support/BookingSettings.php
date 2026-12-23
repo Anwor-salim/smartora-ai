@@ -500,12 +500,18 @@ class BookingSettings
                 $docQueueStart = min(500, (int) $doc['queue_start_from']);
             }
 
+            $docCutoffHours = null;
+            if (isset($doc['absence_cutoff_hours']) && $doc['absence_cutoff_hours'] !== '' && is_numeric($doc['absence_cutoff_hours'])) {
+                $docCutoffHours = round(min(24, max(0.5, (float) $doc['absence_cutoff_hours'])), 2);
+            }
+
             $doctors[] = [
                 'id' => $id,
                 'name' => $name,
                 'specialty' => mb_substr(trim((string) ($doc['specialty'] ?? '')), 0, 120),
                 'entry_fee' => isset($doc['entry_fee']) && $doc['entry_fee'] !== '' && is_numeric($doc['entry_fee']) ? max(0, (float) $doc['entry_fee']) : null,
                 'queue_start_from' => $docQueueStart,
+                'absence_cutoff_hours' => $docCutoffHours,
                 'active' => array_key_exists('active', $doc) ? (bool) $doc['active'] : true,
                 'registration_window' => self::sanitizeDoctorRegistrationWindow(
                     is_array($doc['registration_window'] ?? null) ? $doc['registration_window'] : null
@@ -514,10 +520,16 @@ class BookingSettings
             ];
         }
 
+        $absenceCutoffHours = 3.0;
+        if (isset($raw['absence_cutoff_hours']) && $raw['absence_cutoff_hours'] !== '' && is_numeric($raw['absence_cutoff_hours'])) {
+            $absenceCutoffHours = round(min(24, max(0.5, (float) $raw['absence_cutoff_hours'])), 2);
+        }
+
         return [
             'enabled' => (bool) ($raw['enabled'] ?? false),
             'default_slot_capacity' => $defaultCap,
             'default_queue_start_from' => $defaultQueueStart,
+            'absence_cutoff_hours' => $absenceCutoffHours,
             'shifts' => $shifts,
             'doctors' => $doctors,
         ];

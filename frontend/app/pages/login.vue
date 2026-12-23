@@ -122,8 +122,12 @@ const toast = useToast()
 const email = ref('')
 const password = ref('')
 
-const resolveTargetRoute = (superAdmin: boolean) => {
+const resolveTargetRoute = (role?: string | null) => {
   const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+  if (role === 'doctor') {
+    return '/doctor'
+  }
+  const superAdmin = role === 'super_admin'
   if (superAdmin && redirect.startsWith('/admin')) {
     return redirect
   }
@@ -137,7 +141,7 @@ onMounted(async () => {
   hydrateToken()
   const existing = await fetchMe()
   if (existing && isAuthenticated.value) {
-    await navigateTo(resolveTargetRoute(isSuperAdmin.value), { replace: true })
+    await navigateTo(resolveTargetRoute(existing.role), { replace: true })
   }
 })
 
@@ -145,8 +149,7 @@ const onSubmit = async () => {
   try {
     const res = await login(email.value.trim(), password.value)
     toast.success('مرحباً بك مجدداً!')
-    const superAdmin = res.user?.role === 'super_admin'
-    await navigateTo(resolveTargetRoute(superAdmin), { replace: true })
+    await navigateTo(resolveTargetRoute(res.user?.role), { replace: true })
   } catch {
     // error displayed cleanly in alert box
   }

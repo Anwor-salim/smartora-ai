@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\CompanyDentalController;
 use App\Http\Controllers\Api\CompanyModulesController;
 use App\Http\Controllers\Api\CompanyStadiumController;
 use App\Http\Controllers\Api\ClinicPortalController;
+use App\Http\Controllers\Api\DoctorPortalController;
 use App\Http\Controllers\Api\StadiumPortalController;
 use App\Http\Controllers\Api\StorefrontController;
 use App\Http\Controllers\Api\WebhookController;
@@ -200,6 +201,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
         Route::get('/clinic-doctors', [CompanyController::class, 'clinicDoctors']);
         Route::put('/clinic-doctors', [CompanyController::class, 'updateClinicDoctors']);
+        Route::post('/doctors/{doctorId}/account', [DoctorPortalController::class, 'upsertDoctorAccount']);
+        Route::get('/doctor-absences', [DoctorPortalController::class, 'adminIndex']);
+        Route::post('/doctor-absences/{id}/acknowledge', [DoctorPortalController::class, 'adminAcknowledge']);
+        Route::post('/doctor-absences/{id}/cancel', [DoctorPortalController::class, 'adminCancel']);
 
         // Dedicated Stadium Booking Management
         Route::get('/stadiums/config', [CompanyStadiumController::class, 'config']);
@@ -353,5 +358,11 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/messenger/sendpulse/disconnect', [CompanyChannelsController::class, 'disconnectSendpulseMessenger']);
             Route::post('/messenger/sendpulse/simulate', [CompanyChannelsController::class, 'simulateSendpulseMessengerMessage']);
         });
+    });
+
+    // Doctor Self-Service Portal (email + password authenticated doctor accounts)
+    Route::prefix('doctor')->group(function () {
+        Route::get('/dashboard', [DoctorPortalController::class, 'dashboard']);
+        Route::post('/absences', [DoctorPortalController::class, 'submitAbsence']);
     });
 });

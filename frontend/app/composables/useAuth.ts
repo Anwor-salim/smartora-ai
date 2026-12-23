@@ -16,6 +16,7 @@ export interface AuthUser {
   name: string
   email: string
   role: string
+  doctor_id?: string | null
   phone?: string | null
   company_id: number | null
   company: AuthCompany | null
@@ -34,6 +35,7 @@ export const useAuth = () => {
   const isAuthenticated = computed(() => Boolean(token.value && user.value))
   const activeCompany = computed(() => user.value?.company ?? null)
   const isSuperAdmin = computed(() => user.value?.role === 'super_admin')
+  const isDoctor = computed(() => user.value?.role === 'doctor')
 
   const hasChannel = (key: string): boolean => {
     const channels = activeCompany.value?.enabled_channels
@@ -154,6 +156,7 @@ export const useAuth = () => {
     isAuthenticated,
     activeCompany,
     isSuperAdmin,
+    isDoctor,
     hasChannel,
     hasModule,
     hydrateToken,

@@ -14,6 +14,7 @@ class User extends Authenticatable
 
     protected $fillable = [
         'company_id',
+        'doctor_id',
         'name',
         'email',
         'password',
@@ -45,6 +46,11 @@ class User extends Authenticatable
     public function isCompanyAdmin(): bool
     {
         return $this->role === 'company_admin';
+    }
+
+    public function isDoctor(): bool
+    {
+        return $this->role === 'doctor';
     }
 
     public function canBookReservedSlots(): bool

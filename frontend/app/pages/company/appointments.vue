@@ -540,7 +540,7 @@
     </template>
 
     <!-- ==================== VIEW 2: UNIFIED BOOKING & DEPOSIT SETTINGS ==================== -->
-    <template v-else>
+    <template v-else-if="activeView === 'settings'">
       <div v-if="settingsLoading" class="rounded-2xl border border-gray-100 bg-white p-10 text-center text-sm font-bold text-slate-400">
         جاري تحميل إعدادات الحجز والعربون...
       </div>
